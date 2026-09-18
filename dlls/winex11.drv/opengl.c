@@ -617,8 +617,10 @@ static BOOL window_wants_argb( HWND hwnd )
 
 static BOOL x11drv_egl_surface_create( HWND hwnd, int format, struct opengl_drawable **drawable )
 {
+    EGLint attribs[3], *attrib = attribs;
     struct opengl_drawable *previous;
     struct client_surface *client;
+    struct wgl_pixel_format desc;
     struct gl_drawable *gl;
     int visual_format = format;
     Window window;
@@ -642,6 +644,16 @@ static BOOL x11drv_egl_surface_create( HWND hwnd, int format, struct opengl_draw
     }
 
     if ((previous = *drawable) && previous->format == format) return TRUE;
+
+    p_egl_describe_pixel_format( format, &desc );
+
+    if (desc.framebuffer_srgb_capable)
+    {
+        *attrib++ = EGL_GL_COLORSPACE;
+        *attrib++ = EGL_GL_COLORSPACE_SRGB;
+    }
+    *attrib++ = EGL_NONE;
+
     if (!(window = x11drv_client_surface_create( hwnd, visual_format, &client ))) return FALSE;
     gl = opengl_drawable_create( sizeof(*gl), &x11drv_egl_surface_funcs, format, client );
     client_surface_release( client );
