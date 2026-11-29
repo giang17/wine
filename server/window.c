@@ -2206,6 +2206,21 @@ static struct region *expose_window( struct window *win, const struct rectangle 
 
 
 /* set the window and client rectangles, updating the update region if necessary */
+/* invalidate the windows of other processes in a window tree: what they drew is not in the
+ * surface of the process that owns the top-level window, so it does not move with a window */
+static void redraw_foreign_windows( struct window *win, struct process *owner )
+{
+    struct window *child;
+
+    if (win->thread && win->thread->process != owner)
+    {
+        redraw_window( win, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN, 0 );
+        return;
+    }
+    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
+        if (is_visible( child )) redraw_foreign_windows( child, owner );
+}
+
 static void set_window_pos( struct window *win, struct window *previous,
                             unsigned int swp_flags, const struct rectangle *window_rect,
                             const struct rectangle *client_rect, const struct rectangle *visible_rect,
@@ -2314,6 +2329,13 @@ static void set_window_pos( struct window *win, struct window *previous,
     else crop_children_update_region( win, NULL );
 
     if (swp_flags & SWP_NOREDRAW) goto done;  /* do not repaint anything */
+
+    if (!is_toplevel( win ) && (window_rect->left != old_window_rect.left ||
+                                window_rect->top != old_window_rect.top))
+    {
+        struct window *top = get_top_clipping_window( win );
+        if (top->thread) redraw_foreign_windows( win, top->thread->process );
+    }
 
     /* expose the whole non-client area if it changed in any way */
 
