@@ -1025,6 +1025,7 @@ typedef volatile struct
     unsigned int         changed_bits;
     unsigned int         internal_bits;
     int                  hooks_count[NB_HOOKS];
+    unsigned int         hooks_serial;
 } queue_shm_t;
 
 typedef volatile struct
@@ -7240,6 +7241,6 @@ union generic_reply
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 989
+#define SERVER_PROTOCOL_VERSION 990
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
