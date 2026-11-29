@@ -2877,6 +2877,131 @@ BOOL WINAPI NtUserSetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alph
     return ret;
 }
 
+/* a layered child window has no host window: the bitmap it gives to UpdateLayeredWindow
+ * is kept and drawn into the surface of its top-level window */
+static void draw_layered_child( HWND hwnd, const RECT *dirty )
+{
+    BLENDFUNCTION blend;
+    HDC hdc, hdc_src;
+    HBITMAP bitmap;
+    COLORREF key;
+    UINT flags;
+    BITMAP bm;
+    RECT rect;
+    WND *win;
+
+    if (!(win = get_win_ptr( hwnd )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+    bitmap = win->layered_bitmap;
+    blend = win->layered_blend;
+    key = win->layered_key;
+    flags = win->layered_flags;
+    release_win_ptr( win );
+
+    if (!bitmap || !NtGdiExtGetObjectW( bitmap, sizeof(bm), &bm )) return;
+    SetRect( &rect, 0, 0, bm.bmWidth, bm.bmHeight );
+    if (dirty && !intersect_rect( &rect, &rect, dirty )) return;
+
+    if (!(hdc_src = NtGdiCreateCompatibleDC( 0 ))) return;
+    NtGdiSelectBitmap( hdc_src, bitmap );
+    if ((hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW | DCX_CLIPSIBLINGS )))
+    {
+        int width = rect.right - rect.left, height = rect.bottom - rect.top;
+
+        if (flags & ULW_ALPHA)
+            NtGdiAlphaBlend( hdc, rect.left, rect.top, width, height, hdc_src, rect.left, rect.top,
+                             width, height, *(DWORD *)&blend, 0 );
+        else if (flags & ULW_COLORKEY)
+            NtGdiTransparentBlt( hdc, rect.left, rect.top, width, height, hdc_src, rect.left, rect.top,
+                                 width, height, key );
+        else
+            NtGdiBitBlt( hdc, rect.left, rect.top, width, height, hdc_src, rect.left, rect.top,
+                         SRCCOPY, 0, 0 );
+        NtUserReleaseDC( hwnd, hdc );
+    }
+    NtGdiDeleteObjectApp( hdc_src );
+}
+
+/* a child window drawn by UpdateLayeredWindow is not asked to paint, its bitmap is drawn again */
+BOOL paint_layered_child( HWND hwnd )
+{
+    BOOL layered;
+    WND *win;
+
+    if (!(win = get_win_ptr( hwnd )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+    layered = win->layered_bitmap && (win->dwExStyle & WS_EX_LAYERED);
+    release_win_ptr( win );
+    if (!layered || NtUserGetLayeredWindowAttributes( hwnd, NULL, NULL, NULL )) return FALSE;
+
+    draw_layered_child( hwnd, NULL );
+    NtUserRedrawWindow( hwnd, NULL, 0, RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE |
+                        RDW_NOINTERNALPAINT | RDW_NOCHILDREN );
+    return TRUE;
+}
+
+static BOOL update_layered_child( HWND hwnd, UINT swp_flags, struct window_rects *new_rects, HDC hdc_src,
+                                  const POINT *pts_src, COLORREF key, const BLENDFUNCTION *blend, DWORD flags,
+                                  const RECT *dirty )
+{
+    static const BLENDFUNCTION opaque = { AC_SRC_OVER, 0, 255, 0 };
+    RECT rect = new_rects->window, src_rect, surface_rect;
+    HBITMAP bitmap, old_bitmap = 0;
+    struct window_surface *surface;
+    struct window_rects old_rects;
+    BITMAP bm;
+    HDC hdc;
+    WND *win;
+
+    get_window_rects( hwnd, COORDS_PARENT, &old_rects, get_thread_dpi() );
+    if (!EqualRect( &old_rects.window, &new_rects->window ))
+    {
+        surface = get_window_surface( hwnd, swp_flags, FALSE, new_rects, &surface_rect );
+        apply_window_pos( hwnd, 0, swp_flags, surface, new_rects, NULL );
+        if (surface) window_surface_release( surface );
+        dirty = NULL;
+    }
+    OffsetRect( &rect, -rect.left, -rect.top );
+    if (!hdc_src || IsRectEmpty( &rect ) || NtUserWindowFromDC( hdc_src ) == hwnd) return TRUE;
+
+    if (!(win = get_win_ptr( hwnd )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+    bitmap = win->layered_bitmap;
+    release_win_ptr( win );
+
+    if (!bitmap || !NtGdiExtGetObjectW( bitmap, sizeof(bm), &bm ) ||
+        bm.bmWidth != rect.right || bm.bmHeight != rect.bottom)
+    {
+        old_bitmap = bitmap;
+        if (!(bitmap = NtGdiCreateCompatibleBitmap( hdc_src, rect.right, rect.bottom ))) return FALSE;
+        dirty = NULL;
+    }
+    if (dirty && !intersect_rect( &rect, &rect, dirty )) return TRUE;
+
+    src_rect = rect;
+    if (pts_src) OffsetRect( &src_rect, pts_src->x, pts_src->y );
+    NtGdiTransformPoints( hdc_src, (POINT *)&src_rect, (POINT *)&src_rect, 2, NtGdiDPtoLP );
+
+    if ((hdc = NtGdiCreateCompatibleDC( 0 )))
+    {
+        NtGdiSelectBitmap( hdc, bitmap );
+        NtGdiBitBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                     hdc_src, src_rect.left, src_rect.top, SRCCOPY, 0, 0 );
+        NtGdiDeleteObjectApp( hdc );
+    }
+
+    if ((win = get_win_ptr( hwnd )) && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
+    {
+        win->layered_bitmap = bitmap;
+        win->layered_blend = blend ? *blend : opaque;
+        win->layered_key = key;
+        win->layered_flags = flags;
+        release_win_ptr( win );
+    }
+    if (old_bitmap) NtGdiDeleteObjectApp( old_bitmap );
+
+    draw_layered_child( hwnd, &rect );
+    flush_window_surfaces( FALSE );
+    return TRUE;
+}
+
 /*****************************************************************************
  *           UpdateLayeredWindow (win32u.@)
  */
@@ -2937,6 +3062,9 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
     TRACE( "window %p new_rects %s, dirty %s, pts_src %s, flags %#x, hdc_src %p\n", hwnd,
            debugstr_window_rects( &new_rects ), wine_dbgstr_rect( dirty ),
            pts_src ? wine_dbgstr_point( pts_src ) : "(null)", (int)flags, hdc_src );
+
+    if (NtUserGetAncestor( hwnd, GA_PARENT ) != get_desktop_window())
+        return update_layered_child( hwnd, swp_flags, &new_rects, hdc_src, pts_src, key, blend, flags, dirty );
 
     surface = get_window_surface( hwnd, swp_flags, TRUE, &new_rects, &surface_rect );
     apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
@@ -5914,6 +6042,7 @@ LRESULT destroy_window( HWND hwnd )
 {
     struct list drawables = LIST_INIT( drawables );
     struct window_surface *surface;
+    HBITMAP layered_bitmap;
     HMENU menu = 0, sys_menu;
     WND *win;
     HWND *children, toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
@@ -5966,6 +6095,8 @@ LRESULT destroy_window( HWND hwnd )
     NtUserDestroyCursor( win->hIconSmall2, 0 );
     surface = win->surface;
     win->surface = NULL;
+    layered_bitmap = win->layered_bitmap;
+    win->layered_bitmap = 0;
     list_move_tail( &swapchains, &win->opengl_swapchains );
     release_win_ptr( win );
 
@@ -5978,6 +6109,7 @@ LRESULT destroy_window( HWND hwnd )
         register_window_surface( surface, NULL );
         window_surface_release( surface );
     }
+    if (layered_bitmap) NtGdiDeleteObjectApp( layered_bitmap );
 
     free_opengl_swapchains( &swapchains );
     detach_client_surfaces( hwnd );
@@ -6090,6 +6222,7 @@ void destroy_thread_windows(void)
         struct opengl_drawable *current_drawable;
         struct opengl_drawable *unused_drawable;
         struct window_surface *surface;
+        HBITMAP layered_bitmap;
         struct destroy_entry *next;
     } *entry, *free_list = NULL;
     HWND capture = get_capture(), toplevel = NtUserGetAncestor( capture, GA_ROOT );
@@ -6120,6 +6253,7 @@ void destroy_thread_windows(void)
         tmp.current_drawable = win->current_drawable;
         tmp.unused_drawable = win->unused_drawable;
         tmp.surface = win->surface;
+        tmp.layered_bitmap = win->layered_bitmap;
         *entry = tmp;
 
         entry->next = free_list;
@@ -6158,6 +6292,7 @@ void destroy_thread_windows(void)
             register_window_surface( entry->surface, NULL );
             window_surface_release( entry->surface );
         }
+        if (entry->layered_bitmap) NtGdiDeleteObjectApp( entry->layered_bitmap );
         free( entry );
     }
 }
