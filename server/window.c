@@ -1612,6 +1612,38 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
 }
 
 
+/* subtract the client area of the pixel format windows below a window from its region,
+ * in window coordinates */
+static int clip_pixel_format_descendants( struct window *parent, struct region *parent_clip,
+                                          struct region *region, int offset_x, int offset_y )
+{
+    struct window *ptr;
+    struct region *clip;
+    int ret = 1;
+
+    LIST_FOR_EACH_ENTRY( ptr, &parent->children, struct window, entry )
+    {
+        if (!is_visible( ptr )) continue;
+        if (!(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))) continue;
+        if (!(clip = create_empty_region())) return 0;
+        set_region_rect( clip, &ptr->client_rect );
+        if (ptr->win_region && !intersect_window_region( clip, ptr )) ret = 0;
+        if (ret)
+        {
+            offset_region( clip, offset_x, offset_y );
+            if (!intersect_region( clip, clip, parent_clip )) ret = 0;
+        }
+        if (ret && (ptr->paint_flags & PAINT_HAS_PIXEL_FORMAT) && !subtract_region( region, region, clip ))
+            ret = 0;
+        if (ret) ret = clip_pixel_format_descendants( ptr, clip, region, offset_x + ptr->client_rect.left,
+                                                      offset_y + ptr->client_rect.top );
+        free_region( clip );
+        if (!ret) return 0;
+    }
+    return 1;
+}
+
+
 /* compute the visible surface region of a window, in parent coordinates */
 static struct region *get_surface_region( struct window *win )
 {
@@ -3254,6 +3286,23 @@ DECL_HANDLER(get_visible_region)
     if ((region = get_visible_region( win, req->flags )))
     {
         struct rectangle *data;
+
+        /* a process that doesn't own the surface draws straight into the top-level window,
+         * keep it out of the pixel format windows below */
+        if (!top->thread || top->thread->process != current->process)
+        {
+            struct region *clip = create_empty_region();
+            int offset_x = win->client_rect.left - win->window_rect.left;
+            int offset_y = win->client_rect.top - win->window_rect.top;
+
+            if (clip)
+            {
+                set_region_rect( clip, &win->client_rect );
+                offset_region( clip, -win->window_rect.left, -win->window_rect.top );
+                clip_pixel_format_descendants( win, clip, region, offset_x, offset_y );
+                free_region( clip );
+            }
+        }
         map_win_region_to_screen( win, region );
         data = get_region_data_and_free( region, get_reply_max_size(), &reply->total_size );
         if (data) set_reply_data_ptr( data, reply->total_size );
