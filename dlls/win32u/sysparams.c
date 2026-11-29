@@ -7465,6 +7465,7 @@ static void thread_detach(void)
 
     free( thread_info->rawinput );
 
+    free_thread_hook_chains();
     cleanup_imm_thread();
     NtClose( thread_info->server_queue );
     if (thread_info->idle_event) NtClose( thread_info->idle_event );
