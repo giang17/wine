@@ -962,6 +962,19 @@ This is the recommended branch. What it changes, by subsystem:
   no longer called. A Winelib test program whose C++ frame calls a function that raises an
   exception overflowed its stack and now reaches the unhandled exception filter;
   `ntdll:exception` gives the same results before and after
+- **ntdll (read-only views under `mlockall()`)**: a read-only view of a section that was
+  mapped while `mlockall(MCL_FUTURE)` was in effect did not follow later writes to the
+  section. On Linux such a view is a private mapping, and Wine created it readable and
+  writable; the kernel fills a locked writable private mapping with copies of its pages,
+  which no longer change with the file. The view is now mapped without write access, as on
+  the other platforms, and stays a private mapping (from Kuenec, giang17/wine pull request
+  36). The shared session memory of win32u is such a view in every process, and upstream
+  WineASIO calls `mlockall(MCL_FUTURE)` when the host initialises the driver; the report
+  is FL Studio 2026 ending at random after "Failed to get shared session object for window
+  class". A test program that maps a read-only view after the call and writes through a
+  writable view of the same section read the old content before and reads the new one
+  now; `ntdll:virtual`, `ntdll:file`, `kernel32:virtual` and `kernel32:file` have 0
+  failures before and after on both architectures
 - **Per-pixel alpha for GPU-painted layered windows**: `DwmExtendFrameIntoClientArea`
   with `margins = -1` asks for full glass, which on Windows makes the client area
   per-pixel alpha capable. Wine stubbed it, so a plugin dragging a bitmap around — Serum
