@@ -2369,6 +2369,11 @@ static bool is_dpi_awareness_compatible( struct window *win, struct window *othe
     return awareness == NTUSER_DPI_CONTEXT_GET_AWARENESS( other->shared->dpi_context );
 }
 
+static bool is_same_process( const struct window *win, const struct window *other )
+{
+    return !win->thread || !other->thread || win->thread->process == other->thread->process;
+}
+
 
 /* destroy a window */
 void free_window_handle( struct window *win )
@@ -2577,8 +2582,9 @@ DECL_HANDLER(set_parent)
     if (!(win = get_window( req->handle ))) return;
     if (req->parent && !(parent = get_window( req->parent ))) return;
 
-    /* reparenting to a window with a different DPI awareness isn't allowed */
-    if (parent && !is_desktop_window( parent ) && !is_dpi_awareness_compatible( win, parent ))
+    /* reparenting within a process to a window with a different DPI awareness isn't allowed */
+    if (parent && !is_desktop_window( parent ) && is_same_process( win, parent ) &&
+        !is_dpi_awareness_compatible( win, parent ))
     {
         set_error( STATUS_INVALID_STATE_TRANSITION );
         return;
