@@ -5,7 +5,7 @@ matching WineHQ bug report where one exists and the state of upstream Wine.
 The list covers fixes that were checked against upstream; it is not complete.
 PATCHES.md describes every change of the fork.
 
-As of 2026-11-28: branch `d2d1-dcomp-11.0` at `20978dc39c8`, upstream master
+As of 2026-11-30: branch `d2d1-dcomp-11.0` at `bd635115748`, upstream master
 at `wine-11.23`.
 
 None of the fork's own fixes is submitted to WineHQ: Wine's Clean-Room
@@ -51,6 +51,7 @@ there, or, where it does not or upstream changed the functions involved since
 | ntdll | The first-fit walk in `find_free_block()` is linear; Dorico 6: 399 steps per call, 9.9 with the fix | `e55692cfad7` | - |
 | ntdll | The DWARF decoder does not read the operand of `DW_CFA_GNU_args_size` and decodes the rest of the frame as nonsense; an exception through a C++ frame of a Winelib program (yabridge) overflows the stack | `8d2e41a959d` | [60350](https://bugs.winehq.org/show_bug.cgi?id=60350) |
 | ntdll | The personality routine of a C++ frame in a Winelib module (`__gxx_personality_v0`) is called as an exception handler, and the dispatcher faults on its answer | `dc37c197a28` | - |
+| ntdll | On Linux a read-only section view is a writable private mapping; mapped while mlockall(MCL_FUTURE) is in effect (WineASIO) it is filled with copies of its pages and stops following the section, the shared session memory of win32u included | `bd635115748` | - |
 | iphlpapi | `GetAdaptersInfo()` reports an estimated buffer size; Nuendo 15's ADR API network setup fails | `ef6039d796a` | - |
 | include | On i386, `IP_ADAPTER_INFO` is 648 bytes instead of 640 since `time_t` became 64-bit in Wine 11.19 | `028829b7497` | - |
 | server | The pointer stays invisible after `ShowCursor(TRUE)` when a null cursor was set while it was hidden (WebView2 sliders) | `bd76fa41cc6` | - |
