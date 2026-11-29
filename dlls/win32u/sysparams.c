@@ -7644,6 +7644,7 @@ static void thread_detach(void)
 
     free( thread_info->rawinput );
 
+    free_thread_hook_chains();
     cleanup_imm_thread();
     cleanup_opengl_thread();
     NtClose( thread_info->server_queue );

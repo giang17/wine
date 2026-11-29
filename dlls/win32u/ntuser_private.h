@@ -123,6 +123,9 @@ struct user_thread_info
     WORD                          hook_call_depth;        /* Number of recursively called hook procs */
     WORD                          hook_unicode;           /* Is current hook unicode? */
     HHOOK                         hook;                   /* Current hook */
+    struct hook_chain            *hook_chain;             /* Cached chain of the current hook */
+    UINT                          hook_index;             /* Index of the current hook in its chain */
+    struct hook_chain           **hook_chains;            /* Cached hook chains */
     struct received_message_info *receive_info;           /* Message being currently received */
     UINT                          message_time;           /* value for GetMessageTime */
     UINT                          message_pos;            /* value for GetMessagePos */
