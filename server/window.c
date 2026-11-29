@@ -403,6 +403,21 @@ static int link_window( struct window *win, struct window *previous )
     return old_prev != win->entry.prev;
 }
 
+/* tell the other processes owning pixel format windows below this one that they have moved */
+static void notify_pixel_format_children( struct window *win )
+{
+    struct window *child;
+
+    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
+    {
+        if (!(child->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))) continue;
+        if ((child->paint_flags & PAINT_HAS_PIXEL_FORMAT) && child->thread &&
+            child->thread->process != current->process)
+            post_message( child->handle, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
+        notify_pixel_format_children( child );
+    }
+}
+
 /* change the parent of a window (or unlink the window if the new parent is NULL) */
 static int set_parent_window( struct window *win, struct window *parent )
 {
@@ -2125,6 +2140,12 @@ static void set_window_pos( struct window *win, struct window *previous,
     win->surface_rect = *surface_rect;
     win->client_rect  = *client_rect;
     if (!(swp_flags & SWP_NOZORDER) && win->parent) zorder_changed |= link_window( win, previous );
+
+    if ((win->paint_flags & PAINT_PIXEL_FORMAT_CHILD) &&
+        (memcmp( window_rect, &old_window_rect, sizeof(old_window_rect) ) ||
+         memcmp( client_rect, &old_client_rect, sizeof(old_client_rect) )))
+        notify_pixel_format_children( win );
+
     if (swp_flags & SWP_SHOWWINDOW) win->style |= WS_VISIBLE;
     else if (swp_flags & SWP_HIDEWINDOW) win->style &= ~WS_VISIBLE;
 
