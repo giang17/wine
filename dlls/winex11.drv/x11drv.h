@@ -388,6 +388,7 @@ struct x11drv_client_surface
     LONG blit_pending;   /* an offscreen present blit went to the top-level since the last VisibilityNotify */
     LONG reblitting;     /* x11drv_client_surface_reblit() is presenting this surface */
     LONG offscreen_hidden; /* the surface renders offscreen only because its window is not visible */
+    LONG presented;      /* an offscreen frame has been copied to the top-level window */
     XID damage;          /* XDamage object on the offscreen client window, see x11drv_client_surface_wait() (init.c) */
     BOOL damage_missed;  /* the last wait timed out, wait again only once a damage event is seen */
 };

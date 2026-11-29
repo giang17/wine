@@ -411,7 +411,8 @@ static void x11drv_client_surface_detach( struct client_surface *client )
     }
 }
 
-static void client_surface_update_geometry( HWND hwnd, struct x11drv_client_surface *surface )
+/* returns whether the surface only moved */
+static BOOL client_surface_update_geometry( HWND hwnd, struct x11drv_client_surface *surface )
 {
     RECT rect = surface->client.raw ? surface->client.monitor_rect : surface->client.virtual_rect;
     XWindowChanges changes = surface->changes;
@@ -426,12 +427,13 @@ static void client_surface_update_geometry( HWND hwnd, struct x11drv_client_surf
     if (changes.y != surface->changes.y) mask |= CWY;
     if (changes.width != surface->changes.width) mask |= CWWidth;
     if (changes.height != surface->changes.height) mask |= CWHeight;
-    if (!mask) return;
+    if (!mask) return FALSE;
 
     surface->changes = changes;
     TRACE( "client window %p/%lx, requesting position %d,%d size %d,%d mask %#x\n", hwnd,
            surface->window, changes.x, changes.y, changes.width, changes.height, mask );
     XConfigureWindow( gdi_display, surface->window, mask, &changes );
+    return !(mask & (CWWidth | CWHeight));
 }
 
 /* A host Vulkan present returns before its frame has reached the composite-
@@ -727,10 +729,14 @@ static void client_surface_update_offscreen( HWND hwnd, struct x11drv_client_sur
     NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ALLCHILDREN );
 }
 
+static void X11DRV_client_surface_present( struct client_surface *client, HDC hdc );
+
 static void x11drv_client_surface_update( struct client_surface *client )
 {
     struct x11drv_client_surface *surface = impl_from_client_surface( client );
     HWND hwnd = client->hwnd;
+    BOOL moved;
+    HDC hdc;
 
     /* The surface is on the client surface list before its X window exists
      * (client_surface_create() publishes it, the window is created after).  An
@@ -739,8 +745,16 @@ static void x11drv_client_surface_update( struct client_surface *client )
      * client_surface_redirect_offscreen(). */
     if (!surface->window) return;
 
-    client_surface_update_geometry( hwnd, surface );
+    moved = client_surface_update_geometry( hwnd, surface );
     client_surface_update_offscreen( hwnd, surface );
+
+    /* the last frame of an offscreen surface is only in the top-level window, where the surface
+     * was: copy it again, an application that draws on demand does not draw after a move */
+    if (!moved || !InterlockedCompareExchange( &surface->presented, 0, 0 )) return;
+    if (!InterlockedCompareExchange( &client->offscreen, 0, 0 )) return;
+    if (!(hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE ))) return;
+    X11DRV_client_surface_present( client, hdc );
+    NtUserReleaseDC( hwnd, hdc );
 }
 
 /* Track which client window a top-level was last presented through, so a switch
@@ -808,6 +822,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
     NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
                      surface->hdc_src, 0, 0, rect_src.right - rect_src.left, rect_src.bottom - rect_src.top, SRCCOPY, 0 );
     XFlush( gdi_display );
+    InterlockedExchange( &surface->presented, TRUE );
 
     /* The top-level may not be viewable yet - the window manager is still
      * mapping its frame - and the server then drops the blit.  Remember that
