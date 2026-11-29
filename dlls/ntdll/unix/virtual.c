@@ -2198,13 +2198,14 @@ static NTSTATUS map_file_into_view( struct file_view *view, int fd, size_t start
     else
     {
         /* changes to the file are not guaranteed to be visible in read-only MAP_PRIVATE mappings,
-         * but they are on Linux so we take advantage of it */
+         * but they are on Linux so we take advantage of it, as long as the mapping is never writable:
+         * locked memory (mlockall) populates a writable private mapping with copies of the pages */
 #ifdef __linux__
         flags |= MAP_PRIVATE;
 #else
         flags |= MAP_SHARED;
-        prot &= ~PROT_WRITE;
 #endif
+        prot &= ~PROT_WRITE;
     }
 
     map_size = ROUND_SIZE( start, size, page_mask );
