@@ -388,6 +388,7 @@ struct x11drv_client_surface
     LONG blit_pending;   /* an offscreen present blit went to the top-level since the last VisibilityNotify */
     LONG reblitting;     /* x11drv_client_surface_reblit() is presenting this surface */
     LONG offscreen_hidden; /* the surface renders offscreen only because its window is not visible */
+    LONG presented;      /* an offscreen frame has been copied to the top-level window */
     BOOL vulkan;         /* a Vulkan surface, created without a pixel format */
     XID damage;          /* XDamage object on the offscreen client window, see x11drv_client_surface_wait() */
     BOOL damage_missed;  /* the last wait timed out, wait again only once a damage event is seen */
@@ -446,7 +447,8 @@ static void x11drv_client_surface_detach( struct client_surface *client )
     }
 }
 
-static void client_surface_update_geometry( HWND hwnd, struct x11drv_client_surface *surface )
+/* returns whether the surface only moved */
+static BOOL client_surface_update_geometry( HWND hwnd, struct x11drv_client_surface *surface )
 {
     UINT dpi = NtUserGetDpiForWindow( hwnd ); /* use window DPI here, DPI scaling is handled through offscreen presentation */
     HWND origin = hwnd, toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
@@ -456,7 +458,7 @@ static void client_surface_update_geometry( HWND hwnd, struct x11drv_client_surf
     RECT rect;
 
     if (NtUserGetPresentRect( hwnd, &rect, dpi )) OffsetRect( &rect, -rect.left, -rect.top );
-    else if (!NtUserGetClientRect( hwnd, &rect, dpi )) return;
+    else if (!NtUserGetClientRect( hwnd, &rect, dpi )) return FALSE;
     else NtUserMapWindowPoints( origin, toplevel, (POINT *)&rect, 2, dpi );
 
     if ((data = get_win_data( toplevel )))
@@ -477,12 +479,13 @@ static void client_surface_update_geometry( HWND hwnd, struct x11drv_client_surf
     if (changes.y != surface->changes.y) mask |= CWY;
     if (changes.width != surface->changes.width) mask |= CWWidth;
     if (changes.height != surface->changes.height) mask |= CWHeight;
-    if (!mask) return;
+    if (!mask) return FALSE;
 
     surface->changes = changes;
     TRACE( "client window %p/%lx, requesting position %d,%d size %d,%d mask %#x\n", hwnd,
            surface->window, changes.x, changes.y, changes.width, changes.height, mask );
     XConfigureWindow( gdi_display, surface->window, mask, &changes );
+    return !(mask & (CWWidth | CWHeight));
 }
 
 /* A host Vulkan present returns before its frame has reached the composite-
@@ -772,10 +775,14 @@ static void client_surface_update_offscreen( HWND hwnd, struct x11drv_client_sur
     NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ALLCHILDREN );
 }
 
+static void X11DRV_client_surface_present( struct client_surface *client, HDC hdc );
+
 static void x11drv_client_surface_update( struct client_surface *client )
 {
     struct x11drv_client_surface *surface = impl_from_client_surface( client );
     HWND hwnd = client->hwnd;
+    BOOL moved;
+    HDC hdc;
 
     TRACE( "%s\n", debugstr_client_surface( client ) );
 
@@ -786,8 +793,16 @@ static void x11drv_client_surface_update( struct client_surface *client )
      * client_surface_redirect_offscreen(). */
     if (!surface->window) return;
 
-    client_surface_update_geometry( hwnd, surface );
+    moved = client_surface_update_geometry( hwnd, surface );
     client_surface_update_offscreen( hwnd, surface );
+
+    /* the last frame of an offscreen surface is only in the top-level window, where the surface
+     * was: copy it again, an application that draws on demand does not draw after a move */
+    if (!moved || !InterlockedCompareExchange( &surface->presented, 0, 0 )) return;
+    if (!InterlockedCompareExchange( &client->offscreen, 0, 0 )) return;
+    if (!(hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE ))) return;
+    X11DRV_client_surface_present( client, hdc );
+    NtUserReleaseDC( hwnd, hdc );
 }
 
 /* Track which client window a top-level was last presented through, so a switch
@@ -874,6 +889,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
     NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
                      surface->hdc_src, 0, 0, surface->rect.right, surface->rect.bottom, SRCCOPY, 0 );
     XFlush( gdi_display );
+    InterlockedExchange( &surface->presented, TRUE );
 
     /* The top-level may not be viewable yet - the window manager is still
      * mapping its frame - and the server then drops the blit.  Remember that
