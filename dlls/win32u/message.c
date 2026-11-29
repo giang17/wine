@@ -2392,6 +2392,7 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     if (!is_current_thread_window( hwnd )) return 0;
     if (!thread_info->client_info) return 0;
+    if (msg == WM_PAINT && !wparam && paint_layered_child( hwnd )) return 0;
 
     prev_source = thread_info->client_info->msg_source;
     thread_info->client_info->msg_source = msg_source_unavailable;
@@ -4118,6 +4119,7 @@ LRESULT WINAPI NtUserDispatchMessage( const MSG *msg )
     }
 
     if (!msg->hwnd) return 0;
+    if (msg->message == WM_PAINT && !msg->wParam && paint_layered_child( msg->hwnd )) return 0;
 
     spy_enter_message( SPY_DISPATCHMESSAGE, msg->hwnd, msg->message, msg->wParam, msg->lParam );
 

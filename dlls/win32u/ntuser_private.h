@@ -65,6 +65,10 @@ typedef struct tagWND
     BOOL               has_icons;     /* window's icons have been initialized */
     HIMC               imc;           /* window's input context */
     struct window_surface *surface;   /* Window surface if any */
+    HBITMAP            layered_bitmap; /* bitmap a child window gave to UpdateLayeredWindow */
+    BLENDFUNCTION      layered_blend; /* blend function of the layered bitmap */
+    COLORREF           layered_key;   /* color key of the layered bitmap */
+    UINT               layered_flags; /* ULW_* flags of the layered bitmap */
     struct opengl_drawable *current_drawable; /* current GL client surface for this window */
     struct opengl_drawable *unused_drawable; /* unused GL client surface for this window */
     struct list        opengl_swapchains; /* swapchains created by other processes on this window */
