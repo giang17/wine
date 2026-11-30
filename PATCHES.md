@@ -1188,13 +1188,31 @@ This is the recommended branch. What it changes, by subsystem:
   the popup was missing from 40 single frames of a 30 s capture at 60 fps while the mouse
   moved over it; put together in the pixmap it is in all 1800 frames of two 30 s captures
   without mouse movement, and under the mouse it no longer blinks (observed at the screen,
-  not captured). Two differences remain: a
-  layered child that paints itself and never
-  calls `UpdateLayeredWindow()` shows (Windows shows nothing), and below a top-level
-  window of another process there is no surface to compose over, the bitmap is drawn
-  through the window DC there as in the pull request: a second half transparent update
-  blends over the first, and the picture stays when the other process ends without
-  destroying the window. The DC of the parent does not return the bitmap, as on Windows.
+  not captured). Below a top-level window of another process (a plug-in editor in the
+  window of its host) the process of the child cannot reach the surface. It drew the
+  bitmap through the window DC there: a second half transparent update blended over the
+  first, and the picture stayed when the process ended without destroying the window. The
+  bitmap is now in a section that the server hands to the process that owns the top-level
+  window (server protocol 935); that process is told when the bitmap, the place or the
+  visibility of the child changes and when the child is gone, and composes the bitmap as
+  it does for its own children; a window of the child's process that presents through a
+  client surface blends it over its frames. Measured against Windows 10 with a host and a
+  client process (`projects/layered-foreign-670` in the workspace, 32 result lines, 30 of
+  them screen pixels, two Windows runs the same): 18 lines differed before, 2 differ now,
+  in 3 of 3 runs. A half transparent red child of the host's blue top-level window reads `7f0080`
+  after an opaque update (before `0000ff`) and `007f80` when the host repaints green
+  (`0000ff`), and the place shows the parent when the client ends without
+  `DestroyWindow()` (before the picture of the child); below a child window of the host
+  it reads `7f7fff`, then `007f80` (before `3f3fff`, `1f1fff`); below an OpenGL window of
+  the client it follows the frames (`7f0080` over blue, before `007f80`) and the frame
+  shows after it is hidden (before `003fc0`); moved with `SetParent()` into the host's
+  window and back it shows in both (before it was missing after the way back). Two
+  differences remain: a layered child that paints itself and never calls
+  `UpdateLayeredWindow()` shows (Windows shows nothing), and a layered child inside a GDI
+  window of its own process below a top-level window of another process is still drawn
+  through the window DC, since the output of that window goes straight to the drawable
+  and nothing holds it (a second half transparent update reads `0000ff` there, Windows
+  `7f7fff`). The DC of the parent does not return the bitmap, as on Windows.
   `user32:msg` reports the same 28 lines before and after, `user32:win` no line it did not
   report before; REAPER 7.78 starts, paints and quits as before
 - **win32u**: a mouse capture taken without a menu or move/size loop ends with
@@ -2635,7 +2653,11 @@ This is the recommended branch. What it changes, by subsystem:
   `update_window_state` that window creation already uses) — FL Studio's Browser window,
   open at start with the Sounds tab, went black for ~0.5 s after every activation change
   until it was hidden and shown once, because Chromium's child grew into it after FL had
-  taken the region. A foreign window below a `WS_EX_TRANSPARENT` window of the owner is
+  taken the region. A foreign child that ends with its thread or process is destroyed by
+  the server, which prods the owner as well: before, the last picture of a process that
+  was gone stayed in the window of its host (a green child window of an ended client
+  process in a blue host window read `00ff00` where it had been, now `ff0000` as on
+  Windows 10). A foreign window below a `WS_EX_TRANSPARENT` window of the owner is
   subtracted as well: the transparent window itself does not obscure anything for GDI, but
   the region walk used to skip its whole subtree. WinForms gives a control with
   `BackColor=Transparent` that style, and Power BI Desktop 2.158 hosts each of its WebView2
