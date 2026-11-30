@@ -284,6 +284,8 @@ DECL_HANDLER(set_fd_name_info);
 DECL_HANDLER(set_fd_eof_info);
 DECL_HANDLER(get_window_layered_info);
 DECL_HANDLER(set_window_layered_info);
+DECL_HANDLER(set_window_layered_bitmap);
+DECL_HANDLER(get_window_layered_bitmap);
 DECL_HANDLER(alloc_user_handle);
 DECL_HANDLER(free_user_handle);
 DECL_HANDLER(set_cursor);
@@ -595,6 +597,8 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
     (req_handler)req_set_fd_eof_info,
     (req_handler)req_get_window_layered_info,
     (req_handler)req_set_window_layered_info,
+    (req_handler)req_set_window_layered_bitmap,
+    (req_handler)req_get_window_layered_bitmap,
     (req_handler)req_alloc_user_handle,
     (req_handler)req_free_user_handle,
     (req_handler)req_set_cursor,
@@ -2225,6 +2229,28 @@ C_ASSERT( offsetof(struct set_window_layered_info_request, color_key) == 16 );
 C_ASSERT( offsetof(struct set_window_layered_info_request, alpha) == 20 );
 C_ASSERT( offsetof(struct set_window_layered_info_request, flags) == 24 );
 C_ASSERT( sizeof(struct set_window_layered_info_request) == 32 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, handle) == 12 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, mapping) == 16 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, width) == 20 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, height) == 24 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, flags) == 28 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, color_key) == 32 );
+C_ASSERT( offsetof(struct set_window_layered_bitmap_request, blend) == 36 );
+C_ASSERT( sizeof(struct set_window_layered_bitmap_request) == 40 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_request, handle) == 12 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_request, serial) == 16 );
+C_ASSERT( sizeof(struct get_window_layered_bitmap_request) == 24 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, mapping) == 8 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, serial) == 12 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, width) == 16 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, height) == 20 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, flags) == 24 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, color_key) == 28 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, blend) == 32 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, parent) == 36 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, window) == 40 );
+C_ASSERT( offsetof(struct get_window_layered_bitmap_reply, visible) == 56 );
+C_ASSERT( sizeof(struct get_window_layered_bitmap_reply) == 64 );
 C_ASSERT( offsetof(struct alloc_user_handle_request, type) == 12 );
 C_ASSERT( sizeof(struct alloc_user_handle_request) == 16 );
 C_ASSERT( offsetof(struct alloc_user_handle_reply, handle) == 8 );

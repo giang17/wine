@@ -1172,7 +1172,7 @@ struct mapping *create_fd_mapping( struct object *root, const struct unicode_str
     return NULL;
 }
 
-static struct mapping *get_mapping_obj( struct process *process, obj_handle_t handle, unsigned int access )
+struct mapping *get_mapping_obj( struct process *process, obj_handle_t handle, unsigned int access )
 {
     return (struct mapping *)get_handle_obj( process, handle, access, &mapping_ops );
 }
