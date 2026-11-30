@@ -843,16 +843,22 @@ This is the recommended branch. What it changes, by subsystem:
 - **robocopy**: implemented in place of the stub that returned 16 and did nothing. It copies
   a directory (`/S`, `/E` for the tree), removes what the source does not have (`/PURGE`,
   `/MIR`), moves (`/MOV`, `/MOVE`), excludes (`/XO`, `/XF`, `/XD`, by name with wildcards or
-  by full path), retries a failed copy (`/R:n`, `/W:n`), takes file patterns after the two
-  directories and the logging switches `/NS /NC /NFL /NDL /NP /NJS /NJH`, and returns
+  by full path), copies a file that differs only in its attributes (`/IT`), accepts `/IS`
+  and `/MT[:n]` (the copy runs in one thread), retries a failed copy (`/R:n`, `/W:n`), takes
+  file patterns after the two directories and the logging switches
+  `/NS /NC /NFL /NDL /NP /NJS /NJH`, and returns
   robocopy's exit code mask (1 copied, 2 extra files or directories, 4 mismatch, 8 failed,
   16 fatal). Any other option still ends with 16 and changes nothing. Waves Central 17.1.5
   clears its cache with a batch script that saves two folders with `robocopy ... /e` and
   mirrors an empty folder over `AppData\Local\Waves Audio` with `robocopy ... /mir`; with
-  the stub nothing was deleted (6.0 GB after one product installation). 67 calls give the
+  the stub nothing was deleted (6.0 GB after one product installation). The post-install
+  scripts of Plugin Alliance plug-ins (Installation Manager 1.4.0, e.g. DS Audio Tantra 2 and
+  Thorn) move the presets out of `%TEMP%` with `robocopy ... /E /MOVE /MT ... /is /it`; with
+  the three switches rejected as invalid parameters no preset arrived. 80 calls give the
   same exit code and the same tree afterwards (names, sizes, attributes, write times) as
-  robocopy on Windows 10 22H2, with the 64-bit and the 32-bit program; the console output is
-  English and follows robocopy's layout without being byte-identical (issues 597, 598)
+  robocopy on Windows 10 22H2, with the 64-bit and the 32-bit program; before the three
+  switches 11 of them ended with 16. The console output is English and follows robocopy's
+  layout without being byte-identical (issues 597, 598, 674)
 - **ntdll / kernelbase / wineserver**: the hidden and system attributes of a file stay where
   Windows keeps them. `SetFileTime()` (`FileBasicInformation` with `FileAttributes` 0, which
   means "unchanged") removed them and made a read-only file writable; `CopyFile()` dropped
