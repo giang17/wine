@@ -55,6 +55,7 @@ extern BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, i
 extern void set_layered_child_pos( HWND hwnd, HWND parent, const RECT *rect, BOOL visible );
 extern void remove_layered_child( HWND hwnd );
 extern void invalidate_layered_child( HWND hwnd, BOOL flush );
+extern void present_client_surfaces( HWND toplevel );
 extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
 extern void inherit_window_surface_bits( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
                                         const RECT *old_visible_rect, const RECT *rects );

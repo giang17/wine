@@ -416,6 +416,31 @@ void update_client_surfaces( HWND hwnd )
     pthread_mutex_unlock( &surfaces_lock );
 }
 
+/* present the last frame of the offscreen client surfaces below a top-level window again, see
+ * invalidate_layered_child() */
+void present_client_surfaces( HWND toplevel )
+{
+    struct client_surface *surface, *list[16];
+    UINT count = 0, i;
+
+    pthread_mutex_lock( &surfaces_lock );
+    LIST_FOR_EACH_ENTRY( surface, &client_surfaces, struct client_surface, entry )
+    {
+        if (!surface->hwnd || !InterlockedCompareExchange( &surface->offscreen, 0, 0 )) continue;
+        if (NtUserGetAncestor( surface->hwnd, GA_ROOT ) != toplevel) continue;
+        if (count == ARRAY_SIZE(list)) break;
+        client_surface_add_ref( surface );
+        list[count++] = surface;
+    }
+    pthread_mutex_unlock( &surfaces_lock );
+
+    for (i = 0; i < count; i++)
+    {
+        client_surface_present( list[i] );
+        client_surface_release( list[i] );
+    }
+}
+
 void *client_surface_create( const struct client_surface_funcs *funcs, HWND hwnd, int format, BOOL raw )
 {
     HWND toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
