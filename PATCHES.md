@@ -1112,6 +1112,21 @@ This is the recommended branch. What it changes, by subsystem:
   hidden window of the own thread gave 0 and gives 1, a visible one, windows of another
   thread and an invalid handle are unchanged. Flow Motion's editor opens in REAPER and
   can be operated
+- **win32u / wineserver (hook chains)**: a thread keeps the hooks it calls for a hook id
+  and asks the wineserver only when the hooks of its queue change; the server counts every
+  change in the queue's shared memory (from Kuenec, giang17/wine pull request 36).
+  Calling a hook took a server request to start the chain, one for each
+  `CallNextHookEx()` and one to finish. FL Studio 2026 sends itself thousands of messages
+  per second, and a plug-in that sets a `WH_CALLWNDPROC` hook on its thread puts a hook
+  call on each: with the editor of Minimal Audio Current open, 9211 `WH_CALLWNDPROC` calls
+  per second (REAPER: 81). FL's main thread went from 14.4 to 11.2 % of one core, the
+  wineserver from 8.0 to 4.5 %, the main thread's context switches from 25900 to 7800 per
+  second (devel branch, NVIDIA). `SendMessage()` to a window of the own thread with one
+  `WH_CALLWNDPROC` hook takes 0.61 µs instead of 10.62 µs (0.35 µs without a hook). The
+  order of calls in a chain whose hooks remove themselves is the same as before and as on
+  Windows 10; low-level and WinEvent hooks are not cached. `user32:msg` reports the same 28
+  lines before and after, `user32:input` the same apart from one line that varies between
+  runs
 - **win32u**: a mouse capture taken without a menu or move/size loop ends with
   `WM_CANCELMODE` when the window manager moves, resizes or changes the state of a window
   of that thread, unless a mouse button is held. The press on the window manager frame
