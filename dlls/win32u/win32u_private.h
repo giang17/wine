@@ -49,6 +49,11 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s
 extern struct window_surface *get_driver_window_surface( struct window_surface *surface, UINT monitor_dpi );
 extern void erase_now( HWND hwnd, UINT rdw_flags );
 extern void flush_window_surfaces( BOOL idle );
+extern BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, int height, const RECT *rect,
+                                      COLORREF key, const BLENDFUNCTION *blend, UINT flags );
+extern void set_layered_child_pos( HWND hwnd, HWND parent, const RECT *rect, BOOL visible );
+extern void remove_layered_child( HWND hwnd );
+extern void invalidate_layered_child( HWND hwnd, BOOL flush );
 extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
 extern void inherit_window_surface_bits( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
                                         const RECT *old_visible_rect, const RECT *rects );

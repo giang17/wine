@@ -60,6 +60,7 @@ static pthread_mutex_t surfaces_lock = PTHREAD_MUTEX_INITIALIZER;
  * Remember the surface an erase went to and hold its flushes back while the
  * window's thread still has paint work queued, for a bounded time. */
 static BOOL get_update_flags( HWND hwnd, HWND *child, UINT *flags );
+static void flush_window_surface( struct window_surface *surface, BOOL compose );
 static pthread_mutex_t erase_hold_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct window_surface *erase_hold_surface;  /* identity only, never dereferenced */
 static DWORD erase_hold_until;
@@ -219,7 +220,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
                                     window_surface->alpha_bits, window_surface->alpha_mask );
     }
 
-    window_surface_flush( surface->target_surface );
+    flush_window_surface( surface->target_surface, FALSE ); /* the stretched bits hold the layered children */
     return TRUE;
 }
 
@@ -666,7 +667,327 @@ static BOOL surface_flush_held( struct window_surface *surface )
     return held;
 }
 
-W32KAPI void window_surface_flush( struct window_surface *surface )
+/* A child window that was given a bitmap through UpdateLayeredWindow() shows that bitmap over
+ * everything its top-level window draws, and nothing of its own GDI output (measured on
+ * Windows 10: over the parent's current content also when the parent has WS_CLIPCHILDREN,
+ * over a sibling that is above it in the Z order, and the DC of the parent does not return
+ * the bitmap).  The bitmap is kept here and composed over the bits of the top-level's
+ * surface while they are flushed; the surface itself never holds it. */
+struct layered_child
+{
+    struct list   entry;
+    HWND          hwnd;
+    HWND          parent;
+    RECT          rect;        /* window rect relative to the parent's client area */
+    BOOL          visible;
+    UINT          flags;       /* ULW_* flags */
+    BLENDFUNCTION blend;
+    COLORREF      key;
+    int           width;
+    int           height;
+    DWORD        *bits;        /* top-down, 32 bpp */
+};
+
+struct layered_saved
+{
+    struct list entry;
+    RECT        rect;
+    DWORD       bits[1];
+};
+
+static struct list layered_children = LIST_INIT( layered_children );
+static pthread_mutex_t layered_children_lock = PTHREAD_MUTEX_INITIALIZER;
+static LONG layered_children_count;
+
+static struct layered_child *find_layered_child( HWND hwnd )
+{
+    struct layered_child *child;
+
+    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+        if (child->hwnd == hwnd) return child;
+    return NULL;
+}
+
+/* visible part of the client area of a layered child's parent in screen coordinates, with the
+ * top-level window whose surface it is drawn to and the screen rectangle of that surface */
+static RGNDATA *get_layered_parent_region( HWND parent, HWND *top_win, RECT *top_rect, RECT *client_rect )
+{
+    RGNDATA *data = NULL;
+    NTSTATUS status;
+    size_t size = 256;
+
+    do
+    {
+        if (!(data = malloc( sizeof(*data) + size - 1 ))) return NULL;
+
+        SERVER_START_REQ( get_visible_region )
+        {
+            req->window = wine_server_user_handle( parent );
+            req->flags  = 0;
+            wine_server_set_reply( req, data->Buffer, size );
+            if (!(status = wine_server_call( req )))
+            {
+                data->rdh.dwSize   = sizeof(data->rdh);
+                data->rdh.iType    = RDH_RECTANGLES;
+                data->rdh.nCount   = wine_server_reply_size( reply ) / sizeof(RECT);
+                data->rdh.nRgnSize = wine_server_reply_size( reply );
+                *top_win     = wine_server_ptr_handle( reply->top_win );
+                *top_rect    = wine_server_get_rect( reply->top_rect );
+                *client_rect = wine_server_get_rect( reply->win_rect );
+            }
+            else size = reply->total_size;
+        }
+        SERVER_END_REQ;
+        if (status)
+        {
+            free( data );
+            data = NULL;
+        }
+    } while (status == STATUS_BUFFER_OVERFLOW);
+
+    return data;
+}
+
+static inline DWORD blend_layered_pixel( DWORD dst, DWORD src, const struct layered_child *child, DWORD key )
+{
+    UINT r = (src >> 16) & 0xff, g = (src >> 8) & 0xff, b = src & 0xff, a = 255;
+
+    if ((child->flags & ULW_COLORKEY) && (src & 0xffffff) == key) return dst;
+    if (child->flags & ULW_ALPHA)
+    {
+        UINT alpha = child->blend.SourceConstantAlpha;
+
+        if (child->blend.AlphaFormat & AC_SRC_ALPHA) a = src >> 24;
+        if (alpha != 255)
+        {
+            r = (r * alpha + 127) / 255;
+            g = (g * alpha + 127) / 255;
+            b = (b * alpha + 127) / 255;
+            a = (a * alpha + 127) / 255;
+        }
+        if (a != 255)
+        {
+            r = min( 255, r + (((dst >> 16) & 0xff) * (255 - a) + 127) / 255 );
+            g = min( 255, g + (((dst >> 8) & 0xff) * (255 - a) + 127) / 255 );
+            b = min( 255, b + ((dst & 0xff) * (255 - a) + 127) / 255 );
+        }
+    }
+    return (dst & 0xff000000) | (r << 16) | (g << 8) | b;
+}
+
+static inline DWORD *get_surface_row( const BITMAPINFO *info, void *bits, int y )
+{
+    int height = abs( info->bmiHeader.biHeight );
+    if (info->bmiHeader.biHeight > 0) y = height - 1 - y;
+    return (DWORD *)bits + y * info->bmiHeader.biWidth;
+}
+
+/* blend the layered children of a top-level window over the dirty part of its surface bits;
+ * the pixels they cover are saved and put back by restore_layered_children() after the flush */
+static void compose_layered_children( struct window_surface *surface, const RECT *dirty, const BITMAPINFO *info,
+                                      void *bits, struct list *saved_list )
+{
+    RECT surface_rect = { 0, 0, info->bmiHeader.biWidth, abs( info->bmiHeader.biHeight ) };
+    struct layered_child *child;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    if (info->bmiHeader.biBitCount != 32) return;
+    if (info->bmiHeader.biCompression == BI_BITFIELDS)
+    {
+        const DWORD *masks = (const DWORD *)info->bmiColors;
+        if (masks[0] != 0xff0000 || masks[1] != 0x00ff00 || masks[2] != 0x0000ff) return;
+    }
+    else if (info->bmiHeader.biCompression != BI_RGB) return;
+
+    pthread_mutex_lock( &layered_children_lock );
+    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+    {
+        DWORD key = (GetRValue( child->key ) << 16) | (GetGValue( child->key ) << 8) | GetBValue( child->key );
+        RECT top_rect, client_rect, child_rect, *rects;
+        RGNDATA *data;
+        HWND top_win;
+        UINT i;
+
+        if (!child->visible || !child->bits) continue;
+        if (!(data = get_layered_parent_region( child->parent, &top_win, &top_rect, &client_rect ))) continue;
+        if (top_win != surface->hwnd)
+        {
+            free( data );
+            continue;
+        }
+
+        /* the child in the coordinates of the surface bits */
+        child_rect = child->rect;
+        OffsetRect( &child_rect, client_rect.left - top_rect.left, client_rect.top - top_rect.top );
+        child_rect.right = min( child_rect.right, child_rect.left + child->width );
+        child_rect.bottom = min( child_rect.bottom, child_rect.top + child->height );
+
+        rects = (RECT *)data->Buffer;
+        for (i = 0; i < data->rdh.nCount; i++)
+        {
+            struct layered_saved *saved;
+            RECT rect = rects[i];
+            int x, y, width;
+
+            OffsetRect( &rect, -top_rect.left, -top_rect.top );
+            if (!intersect_rect( &rect, &rect, &child_rect )) continue;
+            if (!intersect_rect( &rect, &rect, dirty )) continue;
+            if (!intersect_rect( &rect, &rect, &surface_rect )) continue;
+
+            width = rect.right - rect.left;
+            if (!(saved = malloc( offsetof( struct layered_saved, bits[width * (rect.bottom - rect.top)] ) ))) continue;
+            saved->rect = rect;
+            list_add_head( saved_list, &saved->entry );
+
+            for (y = rect.top; y < rect.bottom; y++)
+            {
+                DWORD *dst = get_surface_row( info, bits, y ) + rect.left;
+                const DWORD *src = child->bits + (y - child_rect.top) * child->width + rect.left - child_rect.left;
+
+                memcpy( saved->bits + (y - rect.top) * width, dst, width * sizeof(*dst) );
+                for (x = 0; x < width; x++) dst[x] = blend_layered_pixel( dst[x], src[x], child, key );
+            }
+        }
+        free( data );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+static void restore_layered_children( const BITMAPINFO *info, void *bits, struct list *saved_list )
+{
+    struct layered_saved *saved, *next;
+
+    /* newest first: a pixel covered by two children was saved twice */
+    LIST_FOR_EACH_ENTRY_SAFE( saved, next, saved_list, struct layered_saved, entry )
+    {
+        int y, width = saved->rect.right - saved->rect.left;
+
+        for (y = saved->rect.top; y < saved->rect.bottom; y++)
+            memcpy( get_surface_row( info, bits, y ) + saved->rect.left,
+                    saved->bits + (y - saved->rect.top) * width, width * sizeof(DWORD) );
+        list_remove( &saved->entry );
+        free( saved );
+    }
+}
+
+/* keep the bitmap of a layered child window; bits holds width x height top-down 32 bpp pixels,
+ * of which the rows and columns of rect have changed */
+BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, int height, const RECT *rect,
+                               COLORREF key, const BLENDFUNCTION *blend, UINT flags )
+{
+    struct layered_child *child;
+    RECT update = *rect;
+    DWORD *new_bits = NULL;
+    int y;
+
+    pthread_mutex_lock( &layered_children_lock );
+    if (!(child = find_layered_child( hwnd )))
+    {
+        if (!(child = calloc( 1, sizeof(*child) )))
+        {
+            pthread_mutex_unlock( &layered_children_lock );
+            return FALSE;
+        }
+        child->hwnd = hwnd;
+        list_add_tail( &layered_children, &child->entry );
+        InterlockedIncrement( &layered_children_count );
+    }
+    if (!child->bits || child->width != width || child->height != height)
+    {
+        if (!(new_bits = malloc( width * height * sizeof(*new_bits) )))
+        {
+            pthread_mutex_unlock( &layered_children_lock );
+            return FALSE;
+        }
+        free( child->bits );
+        child->bits = new_bits;
+        child->width = width;
+        child->height = height;
+        SetRect( &update, 0, 0, width, height );
+    }
+    for (y = update.top; y < update.bottom; y++)
+        memcpy( child->bits + y * width + update.left, bits + y * width + update.left,
+                (update.right - update.left) * sizeof(*bits) );
+    child->key = key;
+    child->blend = *blend;
+    child->flags = flags;
+    pthread_mutex_unlock( &layered_children_lock );
+    return TRUE;
+}
+
+/* where a layered child window is: its parent, its window rect in the parent's client area */
+void set_layered_child_pos( HWND hwnd, HWND parent, const RECT *rect, BOOL visible )
+{
+    struct layered_child *child;
+
+    pthread_mutex_lock( &layered_children_lock );
+    if ((child = find_layered_child( hwnd )))
+    {
+        child->parent = parent;
+        child->rect = *rect;
+        child->visible = visible;
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+void remove_layered_child( HWND hwnd )
+{
+    struct layered_child *child;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    pthread_mutex_lock( &layered_children_lock );
+    if ((child = find_layered_child( hwnd )))
+    {
+        list_remove( &child->entry );
+        InterlockedDecrement( &layered_children_count );
+        free( child->bits );
+        free( child );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+/* the place of a layered child window has to be sent to the screen again */
+void invalidate_layered_child( HWND hwnd, BOOL flush )
+{
+    struct window_surface *surface = NULL;
+    RECT rect, top_rect, client_rect, surface_rect;
+    struct layered_child *child;
+    HWND parent = 0, top_win;
+    RGNDATA *data;
+    WND *win;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    pthread_mutex_lock( &layered_children_lock );
+    if ((child = find_layered_child( hwnd )))
+    {
+        parent = child->parent;
+        rect = child->rect;
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+    if (!parent) return;
+
+    if (!(data = get_layered_parent_region( parent, &top_win, &top_rect, &client_rect ))) return;
+    free( data );
+    OffsetRect( &rect, client_rect.left - top_rect.left, client_rect.top - top_rect.top );
+
+    if (!(win = get_win_ptr( top_win )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+    if ((surface = win->surface)) window_surface_add_ref( surface );
+    release_win_ptr( win );
+    if (!surface) return;
+
+    if (surface != &dummy_surface)
+    {
+        window_surface_lock( surface );
+        surface_rect = surface->rect;
+        OffsetRect( &surface_rect, -surface_rect.left, -surface_rect.top );
+        if (intersect_rect( &rect, &rect, &surface_rect )) add_bounds_rect( &surface->bounds, &rect );
+        window_surface_unlock( surface );
+        if (flush) window_surface_flush( surface );
+    }
+    window_surface_release( surface );
+}
+
+static void flush_window_surface( struct window_surface *surface, BOOL compose )
 {
     char color_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
     char shape_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
@@ -696,15 +1017,24 @@ W32KAPI void window_surface_flush( struct window_surface *surface )
         BOOL shape_changed = update_surface_shape( surface, &surface->rect, &dirty, color_info, color_bits );
         void *shape_bits = window_surface_get_shape( surface, shape_info );
 
+        struct list saved = LIST_INIT( saved );
+
         TRACE( "Flushing hwnd %p, surface %p %s, bounds %s, dirty %s\n", surface->hwnd, surface,
                wine_dbgstr_rect( &surface->rect ), wine_dbgstr_rect( &surface->bounds ), wine_dbgstr_rect( &dirty ) );
 
+        if (compose) compose_layered_children( surface, &dirty, color_info, color_bits, &saved );
         if (surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
                                    shape_changed, shape_info, shape_bits ))
             reset_bounds( &surface->bounds );
+        restore_layered_children( color_info, color_bits, &saved );
     }
 
     window_surface_unlock( surface );
+}
+
+W32KAPI void window_surface_flush( struct window_surface *surface )
+{
+    flush_window_surface( surface, TRUE );
 }
 
 W32KAPI void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )

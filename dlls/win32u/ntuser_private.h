@@ -69,6 +69,7 @@ typedef struct tagWND
     HIMC               imc;           /* window's input context */
     struct window_surface *surface;   /* Window surface if any */
     HBITMAP            layered_bitmap; /* bitmap a child window gave to UpdateLayeredWindow */
+    DWORD             *layered_bits;  /* pixels of the layered bitmap, top-down 32 bpp */
     BLENDFUNCTION      layered_blend; /* blend function of the layered bitmap */
     COLORREF           layered_key;   /* color key of the layered bitmap */
     UINT               layered_flags; /* ULW_* flags of the layered bitmap */

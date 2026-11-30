@@ -2281,6 +2281,8 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
     HWND owner_hint, surface_win = 0, toplevel;
     UINT raw_dpi, monitor_dpi, dpi = get_thread_dpi();
     BOOL ret, is_layered, is_child, need_icons = FALSE;
+    BOOL top_local = FALSE, layered_composed = FALSE, layered_visible = FALSE;
+    HWND layered_parent = 0;
     struct window_rects old_rects;
     RECT extra_rects[3];
     struct window_surface *old_surface;
@@ -2294,6 +2296,12 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
 
     if (is_child) monitor_dpi = get_win_monitor_dpi( toplevel, &raw_dpi );
     else monitor_dpi = monitor_dpi_from_rect( new_rects->window, dpi, &raw_dpi );
+
+    if (is_child && (win = get_win_ptr( toplevel )) && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
+    {
+        top_local = TRUE;
+        release_win_ptr( win );
+    }
 
     get_window_rects( hwnd, COORDS_PARENT, &old_rects, dpi );
     if (IsRectEmpty( &valid_rects[0] ) || is_layered) valid_rects = NULL;
@@ -2332,6 +2340,15 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
         valid_rects = NULL;
     }
 
+    /* the bitmap of a layered child window is composed over the surface when it is flushed
+     * (dce.c): what the surface holds at its place belongs to the windows under it and does
+     * not move with it */
+    if ((layered_composed = top_local && win->layered_bitmap))
+    {
+        swp_flags |= SWP_NOCOPYBITS;
+        valid_rects = NULL;
+    }
+
     SERVER_START_REQ( set_window_pos )
     {
         req->handle        = wine_server_user_handle( hwnd );
@@ -2355,6 +2372,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
         if (new_surface) req->paint_flags |= SET_WINPOS_PAINT_SURFACE;
         if (is_layered) req->paint_flags |= SET_WINPOS_LAYERED_WINDOW;
         if (win->clip_clients) req->paint_flags |= SET_WINPOS_PIXEL_FORMAT;
+        if (layered_composed) req->paint_flags |= SET_WINPOS_LAYERED_BITMAP;
 
         if ((ret = !wine_server_call( req )))
         {
@@ -2363,6 +2381,8 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
             win->rects        = *new_rects;
             if ((win->surface = new_surface)) window_surface_add_ref( win->surface );
             surface_win       = wine_server_ptr_handle( reply->surface_win );
+            layered_visible   = (win->dwStyle & WS_VISIBLE) != 0;
+            layered_parent    = win->parent;
             if (get_window_long( win->parent, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL)
             {
                 RECT client = {0};
@@ -2436,6 +2456,14 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
     }
 
     release_win_ptr( win );
+
+    if (ret && layered_composed)
+    {
+        invalidate_layered_child( hwnd, FALSE );  /* the old place */
+        set_layered_child_pos( hwnd, layered_parent, &new_rects->window, layered_visible );
+        invalidate_layered_child( hwnd, FALSE );
+    }
+    else if (ret && is_child) remove_layered_child( hwnd );  /* no longer below a top-level window of this process */
 
     if (ret)
     {
@@ -2707,8 +2735,22 @@ BOOL WINAPI NtUserSetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alph
     return ret;
 }
 
-/* a layered child window has no host window: the bitmap it gives to UpdateLayeredWindow
- * is kept and drawn into the surface of its top-level window */
+/* A layered child window has no host window, the bitmap it gives to UpdateLayeredWindow() is
+ * kept.  Below a top-level window of this process it is composed over that window's surface
+ * when the surface is flushed (dce.c) and the server keeps GDI out of the child. */
+static BOOL layered_child_composed( HWND hwnd )
+{
+    HWND toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
+    WND *win;
+
+    if (!toplevel || toplevel == hwnd) return FALSE;
+    if (!(win = get_win_ptr( toplevel )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+    release_win_ptr( win );
+    return TRUE;
+}
+
+/* below a top-level window of another process there is no surface to compose over: the
+ * bitmap is drawn through the window DC, into that top-level window */
 static void draw_layered_child( HWND hwnd, const RECT *dirty )
 {
     BLENDFUNCTION blend;
@@ -2762,7 +2804,7 @@ BOOL paint_layered_child( HWND hwnd )
     release_win_ptr( win );
     if (!layered || NtUserGetLayeredWindowAttributes( hwnd, NULL, NULL, NULL )) return FALSE;
 
-    draw_layered_child( hwnd, NULL );
+    if (!layered_child_composed( hwnd )) draw_layered_child( hwnd, NULL );
     NtUserRedrawWindow( hwnd, NULL, 0, RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE |
                         RDW_NOINTERNALPAINT | RDW_NOCHILDREN );
     return TRUE;
@@ -2773,64 +2815,101 @@ static BOOL update_layered_child( HWND hwnd, UINT swp_flags, struct window_rects
                                   const RECT *dirty )
 {
     static const BLENDFUNCTION opaque = { AC_SRC_OVER, 0, 255, 0 };
+    BOOL composed = layered_child_composed( hwnd ), moved, first = FALSE, has_source;
     RECT rect = new_rects->window, src_rect, surface_rect;
     HBITMAP bitmap, old_bitmap = 0;
     struct window_surface *surface;
     struct window_rects old_rects;
+    DWORD *bits;
     BITMAP bm;
     HDC hdc;
     WND *win;
 
     get_window_rects( hwnd, COORDS_PARENT, &old_rects, get_thread_dpi() );
-    if (!EqualRect( &old_rects.window, &new_rects->window ))
+    moved = !EqualRect( &old_rects.window, &new_rects->window );
+    OffsetRect( &rect, -rect.left, -rect.top );
+    has_source = hdc_src && !IsRectEmpty( &rect ) && NtUserWindowFromDC( hdc_src ) != hwnd;
+
+    if (has_source)
+    {
+        if (!(win = get_win_ptr( hwnd )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+        bitmap = win->layered_bitmap;
+        bits = win->layered_bits;
+        release_win_ptr( win );
+
+        if (!bitmap || !NtGdiExtGetObjectW( bitmap, sizeof(bm), &bm ) ||
+            bm.bmWidth != rect.right || bm.bmHeight != rect.bottom)
+        {
+            char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+            BITMAPINFO *info = (BITMAPINFO *)buffer;
+
+            memset( info, 0, sizeof(*info) );
+            info->bmiHeader.biSize        = sizeof(info->bmiHeader);
+            info->bmiHeader.biWidth       = rect.right;
+            info->bmiHeader.biHeight      = -rect.bottom; /* top-down */
+            info->bmiHeader.biPlanes      = 1;
+            info->bmiHeader.biBitCount    = 32;
+            info->bmiHeader.biCompression = BI_RGB;
+            info->bmiHeader.biSizeImage   = rect.right * rect.bottom * 4;
+
+            first = !bitmap;
+            old_bitmap = bitmap;
+            if (!(bitmap = NtGdiCreateDIBSection( 0, NULL, 0, info, DIB_RGB_COLORS, 0, 0, 0, (void **)&bits )))
+                return FALSE;
+            dirty = NULL;
+        }
+        if (!dirty || intersect_rect( &rect, &rect, dirty ))
+        {
+            src_rect = rect;
+            if (pts_src) OffsetRect( &src_rect, pts_src->x, pts_src->y );
+            NtGdiTransformPoints( hdc_src, (POINT *)&src_rect, (POINT *)&src_rect, 2, NtGdiDPtoLP );
+
+            if ((hdc = NtGdiCreateCompatibleDC( 0 )))
+            {
+                NtGdiSelectBitmap( hdc, bitmap );
+                NtGdiBitBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                             hdc_src, src_rect.left, src_rect.top, SRCCOPY, 0, 0 );
+                NtGdiDeleteObjectApp( hdc );
+            }
+        }
+        else SetRectEmpty( &rect );
+
+        if ((win = get_win_ptr( hwnd )) && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
+        {
+            win->layered_bitmap = bitmap;
+            win->layered_bits = bits;
+            win->layered_blend = blend ? *blend : opaque;
+            win->layered_key = key;
+            win->layered_flags = flags;
+            release_win_ptr( win );
+        }
+        if (composed)
+            set_layered_child_bitmap( hwnd, bits, new_rects->window.right - new_rects->window.left,
+                                      new_rects->window.bottom - new_rects->window.top, &rect, key,
+                                      blend ? blend : &opaque, flags );
+        if (old_bitmap) NtGdiDeleteObjectApp( old_bitmap );
+    }
+
+    if (moved || (first && composed))
     {
         /* unlike a top-level window it leaves its old place for the parent to draw */
         swp_flags &= ~SWP_NOREDRAW;
         surface = get_window_surface( hwnd, swp_flags, FALSE, new_rects, &surface_rect );
         apply_window_pos( hwnd, 0, swp_flags, surface, new_rects, NULL );
         if (surface) window_surface_release( surface );
-        dirty = NULL;
+        /* the parent has not drawn under a window that clipped it until now */
+        if (first && composed) NtUserRedrawWindow( NtUserGetAncestor( hwnd, GA_PARENT ), &new_rects->window, 0,
+                                                   RDW_INVALIDATE | RDW_ERASE );
+        if (!composed) SetRect( &rect, 0, 0, new_rects->window.right - new_rects->window.left,
+                                new_rects->window.bottom - new_rects->window.top );
     }
-    OffsetRect( &rect, -rect.left, -rect.top );
-    if (!hdc_src || IsRectEmpty( &rect ) || NtUserWindowFromDC( hdc_src ) == hwnd) return TRUE;
 
-    if (!(win = get_win_ptr( hwnd )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
-    bitmap = win->layered_bitmap;
-    release_win_ptr( win );
-
-    if (!bitmap || !NtGdiExtGetObjectW( bitmap, sizeof(bm), &bm ) ||
-        bm.bmWidth != rect.right || bm.bmHeight != rect.bottom)
+    if (composed) invalidate_layered_child( hwnd, TRUE );
+    else if (has_source && !IsRectEmpty( &rect ))
     {
-        old_bitmap = bitmap;
-        if (!(bitmap = NtGdiCreateCompatibleBitmap( hdc_src, rect.right, rect.bottom ))) return FALSE;
-        dirty = NULL;
+        draw_layered_child( hwnd, &rect );
+        flush_window_surfaces( FALSE );
     }
-    if (dirty && !intersect_rect( &rect, &rect, dirty )) return TRUE;
-
-    src_rect = rect;
-    if (pts_src) OffsetRect( &src_rect, pts_src->x, pts_src->y );
-    NtGdiTransformPoints( hdc_src, (POINT *)&src_rect, (POINT *)&src_rect, 2, NtGdiDPtoLP );
-
-    if ((hdc = NtGdiCreateCompatibleDC( 0 )))
-    {
-        NtGdiSelectBitmap( hdc, bitmap );
-        NtGdiBitBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
-                     hdc_src, src_rect.left, src_rect.top, SRCCOPY, 0, 0 );
-        NtGdiDeleteObjectApp( hdc );
-    }
-
-    if ((win = get_win_ptr( hwnd )) && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
-    {
-        win->layered_bitmap = bitmap;
-        win->layered_blend = blend ? *blend : opaque;
-        win->layered_key = key;
-        win->layered_flags = flags;
-        release_win_ptr( win );
-    }
-    if (old_bitmap) NtGdiDeleteObjectApp( old_bitmap );
-
-    draw_layered_child( hwnd, &rect );
-    flush_window_surfaces( FALSE );
     return TRUE;
 }
 
@@ -5834,6 +5913,7 @@ LRESULT destroy_window( HWND hwnd )
     win->surface = NULL;
     layered_bitmap = win->layered_bitmap;
     win->layered_bitmap = 0;
+    win->layered_bits = NULL;
     release_win_ptr( win );
 
     release_opengl_drawables( &drawables );
@@ -5845,7 +5925,11 @@ LRESULT destroy_window( HWND hwnd )
         register_window_surface( surface, NULL );
         window_surface_release( surface );
     }
-    if (layered_bitmap) NtGdiDeleteObjectApp( layered_bitmap );
+    if (layered_bitmap)
+    {
+        remove_layered_child( hwnd );
+        NtGdiDeleteObjectApp( layered_bitmap );
+    }
 
     detach_client_surfaces( hwnd );
     if (win->current_drawable) opengl_drawable_release( win->current_drawable );
@@ -6022,7 +6106,11 @@ void destroy_thread_windows(void)
             register_window_surface( entry->surface, NULL );
             window_surface_release( entry->surface );
         }
-        if (entry->layered_bitmap) NtGdiDeleteObjectApp( entry->layered_bitmap );
+        if (entry->layered_bitmap)
+        {
+            remove_layered_child( entry->handle );
+            NtGdiDeleteObjectApp( entry->layered_bitmap );
+        }
         free( entry );
     }
 }
