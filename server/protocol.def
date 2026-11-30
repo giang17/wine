@@ -2765,6 +2765,7 @@ enum message_type
 #define SET_WINPOS_PAINT_SURFACE    0x01  /* window has a paintable surface */
 #define SET_WINPOS_PIXEL_FORMAT     0x02  /* window has a custom pixel format */
 #define SET_WINPOS_LAYERED_WINDOW   0x04  /* window is drawn with UpdateLayeredWindow */
+#define SET_WINPOS_LAYERED_BITMAP   0x08  /* child window shown as a bitmap composed over the top-level surface */
 
 /* Get the window and client rectangles of a window */
 @REQ(get_window_rectangles)
