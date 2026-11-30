@@ -1147,6 +1147,37 @@ This is the recommended branch. What it changes, by subsystem:
   Windows 10; low-level and WinEvent hooks are not cached. `user32:msg` reports the same 28
   lines before and after, `user32:input` the same apart from one line that varies between
   runs
+- **win32u / wineserver (layered child windows)**: a child window that is given a bitmap
+  through `UpdateLayeredWindow()` shows that bitmap over everything its top-level window
+  draws, as on Windows, and is not asked to paint. Before, such a child got a window
+  surface and a host window of its own: a window procedure that does not validate (the
+  editors of iZotope's plug-ins, according to giang17/wine pull request 36) received
+  `WM_PAINT` without end, 124368 in one second in a test program, and no timer of the
+  thread ran. The bitmap is now kept and blended over the bits of the top-level window's
+  surface for the duration of each flush; the surface never holds it. The server takes the
+  child out of the regions its parent and siblings are clipped by and gives it no visible
+  region (new paint flag, server protocol 991 on this branch). Three commits of the pull request
+  (Kuenec) take the bitmap away from a host window of its own and keep `WM_PAINT` from
+  the window procedure; the composition replaces their drawing into the surface, which
+  left the picture of the parent under a translucent child at what it was at the first
+  update. Measured against Windows 10 with a half transparent red child (`0x80800000`),
+  `COLORREF` values read from the screen: a parent that turns from blue to green shows
+  under the child with and without `WS_CLIPCHILDREN` (`007f80`; before `007f80` without
+  and `7f0080` with it), a parent shown only after the child's first update as well
+  (`7f0080`, before `000080`); six updates read like one; after a move through `pptDst`
+  or `SetWindowPos()` the old place shows the parent; the kept half of a colour-keyed
+  bitmap shows (before the bitmap was missing); the child stays in place when the
+  top-level window moves (before it was gone); it is drawn over a sibling above it in the
+  Z order, and a child of its own does not show. The window procedure gets no `WM_PAINT`
+  and a 50 ms timer fires 20 times in one second (Windows 15). All of these read the same
+  on Windows. Two differences remain: a layered child that paints itself and never
+  calls `UpdateLayeredWindow()` shows (Windows shows nothing), and below a top-level
+  window of another process there is no surface to compose over, the bitmap is drawn
+  through the window DC there as in the pull request: a second half transparent update
+  blends over the first, and the picture stays when the other process ends without
+  destroying the window. The DC of the parent does not return the bitmap, as on Windows.
+  `user32:msg` reports the same 28 lines before and after, `user32:win` no line it did not
+  report before; REAPER 7.78 starts, paints and quits as before
 - **win32u**: a mouse capture taken without a menu or move/size loop ends with
   `WM_CANCELMODE` when the window manager moves, resizes or changes the state of a window
   of that thread, unless a mouse button is held. The press on the window manager frame
