@@ -685,6 +685,7 @@ struct layered_child
     COLORREF      key;
     int           width;
     int           height;
+    HBITMAP       dib;         /* DIB section holding bits */
     DWORD        *bits;        /* top-down, 32 bpp */
 };
 
@@ -894,12 +895,18 @@ BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, int heig
     }
     if (!child->bits || child->width != width || child->height != height)
     {
-        if (!(new_bits = malloc( width * height * sizeof(*new_bits) )))
+        BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB }};
+        HBITMAP dib;
+
+        /* a DIB section, so that the bitmap can be blended over a client surface's frames too,
+         * see window_compose_layered_windows() */
+        if (!(dib = NtGdiCreateDIBSection( 0, NULL, 0, &info, DIB_RGB_COLORS, 0, 0, 0, (void **)&new_bits )))
         {
             pthread_mutex_unlock( &layered_children_lock );
             return FALSE;
         }
-        free( child->bits );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        child->dib = dib;
         child->bits = new_bits;
         child->width = width;
         child->height = height;
@@ -940,7 +947,7 @@ void remove_layered_child( HWND hwnd )
     {
         list_remove( &child->entry );
         InterlockedDecrement( &layered_children_count );
-        free( child->bits );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
         free( child );
     }
     pthread_mutex_unlock( &layered_children_lock );
@@ -970,6 +977,11 @@ void invalidate_layered_child( HWND hwnd, BOOL flush )
     free( data );
     OffsetRect( &rect, client_rect.left - top_rect.left, client_rect.top - top_rect.top );
 
+    /* a window that presents through a client surface shows the bitmap over its frames, which
+     * it composes when it presents (window_compose_layered_windows()): one that draws on demand
+     * has to present its last frame again */
+    present_client_surfaces( top_win );
+
     if (!(win = get_win_ptr( top_win )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
     if ((surface = win->surface)) window_surface_add_ref( surface );
     release_win_ptr( win );
@@ -985,6 +997,101 @@ void invalidate_layered_child( HWND hwnd, BOOL flush )
         if (flush) window_surface_flush( surface );
     }
     window_surface_release( surface );
+}
+
+/* is the layered window above hwnd: a descendant of hwnd, or a descendant of a sibling of hwnd
+ * or of one of its ancestors that lies above it in the Z order */
+static BOOL is_layered_window_above( HWND layered, HWND hwnd, HWND toplevel )
+{
+    HWND ancestor, parent, ptr, next;
+
+    if (NtUserIsChild( hwnd, layered )) return TRUE;
+    for (ancestor = hwnd; ancestor && ancestor != toplevel; ancestor = parent)
+    {
+        parent = NtUserGetAncestor( ancestor, GA_PARENT );
+        for (ptr = layered; ptr && ptr != toplevel; ptr = next)
+        {
+            if ((next = NtUserGetAncestor( ptr, GA_PARENT )) == parent) break;
+        }
+        if (!ptr || ptr == toplevel) continue;
+        if (ptr == ancestor) return FALSE;
+        /* siblings: the layered one is above if ancestor follows it */
+        for (next = NtUserGetWindowRelative( ptr, GW_HWNDNEXT ); next; next = NtUserGetWindowRelative( next, GW_HWNDNEXT ))
+            if (next == ancestor) return TRUE;
+        return FALSE;
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *           window_compose_layered_windows
+ *
+ * Blend the bitmaps of the visible layered child windows that lie above hwnd over hdc, whose
+ * origin is the top left corner of the client area of hwnd.  A window that presents through a
+ * client surface draws past the window surface, where the bitmaps are composed when it is
+ * flushed; its driver calls this for each frame, so that the bitmaps show over the frame as
+ * the DWM does on Windows.  With hdc NULL only tells whether there is anything to blend.
+ */
+BOOL window_compose_layered_windows( HWND hwnd, HDC hdc )
+{
+    struct layered_child *child;
+    HWND toplevel, list[16];
+    UINT dpi, count = 0, i;
+    RECT client;
+    HDC hdc_src;
+
+    BOOL found = FALSE;
+
+    if (!ReadNoFence( &layered_children_count )) return FALSE;
+    if (!(toplevel = NtUserGetAncestor( hwnd, GA_ROOT ))) return FALSE;
+
+    pthread_mutex_lock( &layered_children_lock );
+    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+        if (child->visible && child->dib && count < ARRAY_SIZE(list)) list[count++] = child->hwnd;
+    pthread_mutex_unlock( &layered_children_lock );
+
+    for (i = 0; i < count; i++)
+    {
+        if (NtUserGetAncestor( list[i], GA_ROOT ) != toplevel || !is_layered_window_above( list[i], hwnd, toplevel ))
+            list[i] = 0;
+        else found = TRUE;
+    }
+    if (!found || !hdc) return found;
+
+    dpi = NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI );
+    if (!NtUserGetClientRect( hwnd, &client, dpi )) return TRUE;
+    NtUserMapWindowPoints( hwnd, 0, (POINT *)&client, 2, dpi );
+    if (!(hdc_src = NtGdiCreateCompatibleDC( 0 ))) return TRUE;
+
+    pthread_mutex_lock( &layered_children_lock );
+    for (i = 0; i < count; i++)
+    {
+        RECT rect;
+        HBITMAP old;
+        int width, height;
+
+        if (!list[i] || !(child = find_layered_child( list[i] )) || !child->visible || !child->dib) continue;
+        if (!NtUserGetWindowRect( child->hwnd, &rect, dpi )) continue;
+        OffsetRect( &rect, -client.left, -client.top );
+        width = rect.right - rect.left;
+        height = rect.bottom - rect.top;
+
+        old = NtGdiSelectBitmap( hdc_src, child->dib );
+        if (child->flags & ULW_COLORKEY)
+            NtGdiTransparentBlt( hdc, rect.left, rect.top, width, height, hdc_src, 0, 0,
+                                 child->width, child->height, child->key );
+        else if (child->flags & ULW_ALPHA)
+            NtGdiAlphaBlend( hdc, rect.left, rect.top, width, height, hdc_src, 0, 0,
+                             child->width, child->height, MAKEFOURCC( child->blend.BlendOp, child->blend.BlendFlags,
+                                         child->blend.SourceConstantAlpha, child->blend.AlphaFormat ), 0 );
+        else
+            NtGdiStretchBlt( hdc, rect.left, rect.top, width, height, hdc_src, 0, 0,
+                             child->width, child->height, SRCCOPY, 0 );
+        NtGdiSelectBitmap( hdc_src, old );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+    NtGdiDeleteObjectApp( hdc_src );
+    return TRUE;
 }
 
 static void flush_window_surface( struct window_surface *surface, BOOL compose )
