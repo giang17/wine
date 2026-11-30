@@ -30,6 +30,7 @@
 #include "ntuser.h"
 
 #include "object.h"
+#include "handle.h"
 #include "file.h"
 #include "request.h"
 #include "thread.h"
@@ -88,6 +89,14 @@ struct window
     int              prop_alloc;      /* number of allocated window properties */
     struct property *properties;      /* window properties array */
     window_shm_t    *shared;          /* window in session shared memory */
+    struct mapping  *bitmap_mapping;  /* section holding the bitmap that a layered child window shows */
+    unsigned int     bitmap_serial;   /* serial of that section */
+    int              bitmap_width;    /* width of the bitmap */
+    int              bitmap_height;   /* height of the bitmap */
+    unsigned int     bitmap_flags;    /* ULW_* flags of the bitmap */
+    unsigned int     bitmap_key;      /* color key of the bitmap */
+    unsigned int     bitmap_blend;    /* blend function of the bitmap */
+    unsigned int     bitmap_notified : 1; /* has the owner of the top-level window a change to fetch? */
 };
 
 C_ASSERT( sizeof(window_shm_t) == offsetof(window_shm_t, extra[0]) );
@@ -156,6 +165,7 @@ static void window_destroy( struct object *obj )
     free( win->text );
 
     if (win->shared) free_shared_object( win->shared );
+    if (win->bitmap_mapping) release_object( win->bitmap_mapping );
 }
 
 /* retrieve a pointer to a window from its handle */
@@ -503,6 +513,35 @@ static void attach_parent_thread( struct window *win, bool attach )
     else detach_thread_input( thread->queue, parent->queue, win->desktop );
 }
 
+/* A child window that was given a bitmap through UpdateLayeredWindow() keeps the pixels in a
+ * section (set_window_layered_bitmap).  Below a top-level window of its own process win32u
+ * composes them over the window surface directly; the surface of a top-level window of another
+ * process is out of its reach.  That process is told here that the bitmap, the place or the
+ * visibility of the child has changed, fetches the section (get_window_layered_bitmap) and
+ * composes the bitmap as it does for its own children.  One message is pending at most, unless
+ * forced: the window is about to leave that top-level window. */
+static void notify_layered_bitmap( struct window *win, int force )
+{
+    struct window *top;
+
+    if (!win->bitmap_mapping || !win->thread || !win->parent) return;
+    for (top = win; top->parent && !is_desktop_window( top->parent ); top = top->parent) /* nothing */;
+    if (top == win || !top->thread || top->thread->process == win->thread->process) return;
+    if (win->bitmap_notified && !force) return;
+    win->bitmap_notified = 1;
+    post_message( top->handle, WM_WINE_UPDATELAYEREDCHILD, win->handle, 0 );
+}
+
+/* the same for a window and everything below it */
+static void notify_layered_bitmap_tree( struct window *win )
+{
+    struct window *child;
+
+    notify_layered_bitmap( win, 1 );
+    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
+        notify_layered_bitmap_tree( child );
+}
+
 /* change the parent of a window (or unlink the window if the new parent is NULL) */
 static int set_parent_window( struct window *win, struct window *parent )
 {
@@ -785,6 +824,14 @@ static struct window *create_window( struct window *parent, struct window *owner
     win->prop_alloc     = 0;
     win->properties     = NULL;
     win->shared         = NULL;
+    win->bitmap_mapping = NULL;
+    win->bitmap_serial  = 0;
+    win->bitmap_width   = 0;
+    win->bitmap_height  = 0;
+    win->bitmap_flags   = 0;
+    win->bitmap_key     = 0;
+    win->bitmap_blend   = 0;
+    win->bitmap_notified = 0;
     win->window_rect = win->visible_rect = win->surface_rect = win->client_rect = empty_rect;
     list_init( &win->children );
     list_init( &win->unlinked );
@@ -2431,6 +2478,7 @@ static void set_window_pos( struct window *win, struct window *previous,
 done:
     if (old_vis_rgn) free_region( old_vis_rgn );
     if (exposed_rgn) free_region( exposed_rgn );
+    notify_layered_bitmap( win, 0 );
     clear_error();  /* we ignore out of memory errors once the new rects have been set */
 }
 
@@ -2478,6 +2526,15 @@ void free_window_handle( struct window *win )
     struct window *child, *next;
 
     assert( win->handle );
+
+    /* the owner of a top-level window of another process stops composing its bitmap; this is
+     * also where a window ends that its process left behind */
+    if (win->bitmap_mapping)
+    {
+        notify_layered_bitmap( win, 1 );
+        release_object( win->bitmap_mapping );
+        win->bitmap_mapping = NULL;
+    }
 
     /* hide the window */
     if (is_visible(win))
@@ -2694,7 +2751,8 @@ DECL_HANDLER(set_parent)
     }
     reply->old_parent  = win->parent->handle;
     reply->full_parent = parent ? parent->handle : 0;
-    set_parent_window( win, parent );
+    notify_layered_bitmap_tree( win );  /* the old top-level window */
+    if (set_parent_window( win, parent ) && parent) notify_layered_bitmap_tree( win );
 }
 
 
@@ -3769,4 +3827,80 @@ DECL_HANDLER(set_window_layered_info)
         if (!was_layered) redraw_window( win, 0, RDW_ALLCHILDREN | RDW_INVALIDATE | RDW_ERASE | RDW_FRAME, 0 );
     }
     else set_win32_error( ERROR_INVALID_WINDOW_HANDLE );
+}
+
+
+/* set the bitmap that a child window shows through UpdateLayeredWindow() */
+DECL_HANDLER(set_window_layered_bitmap)
+{
+    static unsigned int serial;
+    struct window *win = get_window( req->handle );
+    struct mapping *mapping;
+
+    if (!win) return;
+    if (!win->thread || win->thread->process != current->process || is_desktop_window( win ))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+        return;
+    }
+    if (!req->mapping)
+    {
+        if (!win->bitmap_mapping) return;
+        notify_layered_bitmap( win, 1 );
+        release_object( win->bitmap_mapping );
+        win->bitmap_mapping = NULL;
+        return;
+    }
+    if (req->width <= 0 || req->height <= 0)
+    {
+        set_error( STATUS_INVALID_PARAMETER );
+        return;
+    }
+    if (!(mapping = get_mapping_obj( current->process, req->mapping, SECTION_MAP_READ ))) return;
+    if (mapping != win->bitmap_mapping)
+    {
+        if (win->bitmap_mapping) release_object( win->bitmap_mapping );
+        win->bitmap_mapping = mapping;
+        if (!++serial) serial++;  /* a caller without a section asks with 0 */
+        win->bitmap_serial = serial;
+    }
+    else release_object( mapping );
+
+    win->bitmap_width  = req->width;
+    win->bitmap_height = req->height;
+    win->bitmap_flags  = req->flags;
+    win->bitmap_key    = req->color_key;
+    win->bitmap_blend  = req->blend;
+    notify_layered_bitmap( win, 0 );
+}
+
+
+/* retrieve the bitmap that a child window of another process shows below a top-level window
+ * of the calling process */
+DECL_HANDLER(get_window_layered_bitmap)
+{
+    struct window *top, *win = get_window( req->handle );
+
+    if (!win) return;
+    win->bitmap_notified = 0;
+    for (top = win; top->parent && !is_desktop_window( top->parent ); top = top->parent) /* nothing */;
+    if (!win->bitmap_mapping || !win->is_linked || top == win ||
+        !top->thread || top->thread->process != current->process)
+    {
+        set_error( STATUS_NOT_FOUND );
+        return;
+    }
+    if (req->serial != win->bitmap_serial &&
+        !(reply->mapping = alloc_handle( current->process, win->bitmap_mapping,
+                                         SECTION_MAP_READ | SECTION_MAP_WRITE, 0 )))
+        return;
+    reply->serial    = win->bitmap_serial;
+    reply->width     = win->bitmap_width;
+    reply->height    = win->bitmap_height;
+    reply->flags     = win->bitmap_flags;
+    reply->color_key = win->bitmap_key;
+    reply->blend     = win->bitmap_blend;
+    reply->parent    = win->parent->handle;
+    reply->window    = win->window_rect;
+    reply->visible   = is_visible( win );
 }

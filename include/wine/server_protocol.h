@@ -5743,6 +5743,50 @@ struct set_window_layered_info_reply
 
 
 
+struct set_window_layered_bitmap_request
+{
+    struct request_header __header;
+    user_handle_t  handle;
+    obj_handle_t   mapping;
+    int            width;
+    int            height;
+    unsigned int   flags;
+    unsigned int   color_key;
+    unsigned int   blend;
+};
+struct set_window_layered_bitmap_reply
+{
+    struct reply_header __header;
+};
+
+
+/* Retrieve the bitmap that a child window of another process shows below a top-level
+ * window of the calling process */
+struct get_window_layered_bitmap_request
+{
+    struct request_header __header;
+    user_handle_t  handle;
+    unsigned int   serial;
+    char __pad_20[4];
+};
+struct get_window_layered_bitmap_reply
+{
+    struct reply_header __header;
+    obj_handle_t   mapping;
+    unsigned int   serial;
+    int            width;
+    int            height;
+    unsigned int   flags;
+    unsigned int   color_key;
+    unsigned int   blend;
+    user_handle_t  parent;
+    struct rectangle window;
+    int            visible;
+    char __pad_60[4];
+};
+
+
+
 struct alloc_user_handle_request
 {
     struct request_header __header;
@@ -6577,6 +6621,8 @@ enum request
     REQ_set_fd_name_info,
     REQ_get_window_layered_info,
     REQ_set_window_layered_info,
+    REQ_set_window_layered_bitmap,
+    REQ_get_window_layered_bitmap,
     REQ_alloc_user_handle,
     REQ_free_user_handle,
     REQ_set_cursor,
@@ -6893,6 +6939,8 @@ union generic_request
     struct set_fd_name_info_request set_fd_name_info_request;
     struct get_window_layered_info_request get_window_layered_info_request;
     struct set_window_layered_info_request set_window_layered_info_request;
+    struct set_window_layered_bitmap_request set_window_layered_bitmap_request;
+    struct get_window_layered_bitmap_request get_window_layered_bitmap_request;
     struct alloc_user_handle_request alloc_user_handle_request;
     struct free_user_handle_request free_user_handle_request;
     struct set_cursor_request set_cursor_request;
@@ -7207,6 +7255,8 @@ union generic_reply
     struct set_fd_name_info_reply set_fd_name_info_reply;
     struct get_window_layered_info_reply get_window_layered_info_reply;
     struct set_window_layered_info_reply set_window_layered_info_reply;
+    struct set_window_layered_bitmap_reply set_window_layered_bitmap_reply;
+    struct get_window_layered_bitmap_reply get_window_layered_bitmap_reply;
     struct alloc_user_handle_reply alloc_user_handle_reply;
     struct free_user_handle_reply free_user_handle_reply;
     struct set_cursor_reply set_cursor_reply;
@@ -7242,6 +7292,6 @@ union generic_reply
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 991
+#define SERVER_PROTOCOL_VERSION 992
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

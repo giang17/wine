@@ -4049,6 +4049,37 @@ struct handle_info
 @END
 
 
+/* Set the bitmap that a child window shows through UpdateLayeredWindow() */
+@REQ(set_window_layered_bitmap)
+    user_handle_t  handle;        /* handle to the window */
+    obj_handle_t   mapping;       /* section holding the pixels (32 bpp, top-down), 0 for none */
+    int            width;         /* width of the bitmap */
+    int            height;        /* height of the bitmap */
+    unsigned int   flags;         /* ULW_* flags */
+    unsigned int   color_key;     /* color key */
+    unsigned int   blend;         /* blend function */
+@END
+
+
+/* Retrieve the bitmap that a child window of another process shows below a top-level
+ * window of the calling process */
+@REQ(get_window_layered_bitmap)
+    user_handle_t  handle;        /* handle to the window */
+    unsigned int   serial;        /* serial of the section that the caller has */
+@REPLY
+    obj_handle_t   mapping;       /* handle to the section if the caller has another one */
+    unsigned int   serial;        /* serial of the section */
+    int            width;         /* width of the bitmap */
+    int            height;        /* height of the bitmap */
+    unsigned int   flags;         /* ULW_* flags */
+    unsigned int   color_key;     /* color key */
+    unsigned int   blend;         /* blend function */
+    user_handle_t  parent;        /* parent window */
+    struct rectangle window;      /* window rectangle (relative to the parent client area) */
+    int            visible;       /* is the window itself visible? */
+@END
+
+
 /* Allocate an arbitrary user handle */
 @REQ(alloc_user_handle)
     unsigned short type;          /* user object type */

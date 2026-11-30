@@ -3211,6 +3211,37 @@ static void dump_set_window_layered_info_request( const struct set_window_layere
     fprintf( stderr, ", flags=%08x", req->flags );
 }
 
+static void dump_set_window_layered_bitmap_request( const struct set_window_layered_bitmap_request *req )
+{
+    fprintf( stderr, " handle=%08x", req->handle );
+    fprintf( stderr, ", mapping=%04x", req->mapping );
+    fprintf( stderr, ", width=%d", req->width );
+    fprintf( stderr, ", height=%d", req->height );
+    fprintf( stderr, ", flags=%08x", req->flags );
+    fprintf( stderr, ", color_key=%08x", req->color_key );
+    fprintf( stderr, ", blend=%08x", req->blend );
+}
+
+static void dump_get_window_layered_bitmap_request( const struct get_window_layered_bitmap_request *req )
+{
+    fprintf( stderr, " handle=%08x", req->handle );
+    fprintf( stderr, ", serial=%08x", req->serial );
+}
+
+static void dump_get_window_layered_bitmap_reply( const struct get_window_layered_bitmap_reply *req )
+{
+    fprintf( stderr, " mapping=%04x", req->mapping );
+    fprintf( stderr, ", serial=%08x", req->serial );
+    fprintf( stderr, ", width=%d", req->width );
+    fprintf( stderr, ", height=%d", req->height );
+    fprintf( stderr, ", flags=%08x", req->flags );
+    fprintf( stderr, ", color_key=%08x", req->color_key );
+    fprintf( stderr, ", blend=%08x", req->blend );
+    fprintf( stderr, ", parent=%08x", req->parent );
+    dump_rectangle( ", window=", &req->window );
+    fprintf( stderr, ", visible=%d", req->visible );
+}
+
 static void dump_alloc_user_handle_request( const struct alloc_user_handle_request *req )
 {
     fprintf( stderr, " type=%04x", req->type );
@@ -3833,6 +3864,8 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_set_fd_name_info_request,
     (dump_func)dump_get_window_layered_info_request,
     (dump_func)dump_set_window_layered_info_request,
+    (dump_func)dump_set_window_layered_bitmap_request,
+    (dump_func)dump_get_window_layered_bitmap_request,
     (dump_func)dump_alloc_user_handle_request,
     (dump_func)dump_free_user_handle_request,
     (dump_func)dump_set_cursor_request,
@@ -4146,6 +4179,8 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     NULL,
     (dump_func)dump_get_window_layered_info_reply,
     NULL,
+    NULL,
+    (dump_func)dump_get_window_layered_bitmap_reply,
     (dump_func)dump_alloc_user_handle_reply,
     NULL,
     (dump_func)dump_set_cursor_reply,
@@ -4459,6 +4494,8 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "set_fd_name_info",
     "get_window_layered_info",
     "set_window_layered_info",
+    "set_window_layered_bitmap",
+    "get_window_layered_bitmap",
     "alloc_user_handle",
     "free_user_handle",
     "set_cursor",
