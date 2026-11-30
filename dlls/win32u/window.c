@@ -2784,6 +2784,8 @@ static BOOL update_layered_child( HWND hwnd, UINT swp_flags, struct window_rects
     get_window_rects( hwnd, COORDS_PARENT, &old_rects, get_thread_dpi() );
     if (!EqualRect( &old_rects.window, &new_rects->window ))
     {
+        /* unlike a top-level window it leaves its old place for the parent to draw */
+        swp_flags &= ~SWP_NOREDRAW;
         surface = get_window_surface( hwnd, swp_flags, FALSE, new_rects, &surface_rect );
         apply_window_pos( hwnd, 0, swp_flags, surface, new_rects, NULL );
         if (surface) window_surface_release( surface );
