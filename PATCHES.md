@@ -1175,8 +1175,9 @@ This is the recommended branch. What it changes, by subsystem:
   OpenGL and its two modal dialogs (trial mode, usage data) into two layered children of
   the GL window, and with the bitmap composed but not clipped the editor stayed on its
   first frame, the dialogs never showed and every click went to the invisible dialog. Now
-  the dialogs show over the window background (on Windows over the dimmed OpenGL picture),
-  can be answered, and the editor is live afterwards. Two differences remain: a layered
+  the dialogs show over the window background instead of over the OpenGL picture (what
+  Windows shows under them is not measured), can be answered, and the editor is live
+  afterwards. Two differences remain: a layered
   child that paints itself and never
   calls `UpdateLayeredWindow()` shows (Windows shows nothing), and below a top-level
   window of another process there is no surface to compose over, the bitmap is drawn
