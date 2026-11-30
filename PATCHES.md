@@ -1170,7 +1170,14 @@ This is the recommended branch. What it changes, by subsystem:
   top-level window moves (before it was gone); it is drawn over a sibling above it in the
   Z order, and a child of its own does not show. The window procedure gets no `WM_PAINT`
   and a 50 ms timer fires 20 times in one second (Windows 15). All of these read the same
-  on Windows. Two differences remain: a layered child that paints itself and never
+  on Windows. A window with its own pixel format presents past the surface, so it keeps
+  such children clipped out of its region: iZotope Aurora 1.2.0 draws its editor through
+  OpenGL and its two modal dialogs (trial mode, usage data) into two layered children of
+  the GL window, and with the bitmap composed but not clipped the editor stayed on its
+  first frame, the dialogs never showed and every click went to the invisible dialog. Now
+  the dialogs show over the window background (on Windows over the dimmed OpenGL picture),
+  can be answered, and the editor is live afterwards. Two differences remain: a layered
+  child that paints itself and never
   calls `UpdateLayeredWindow()` shows (Windows shows nothing), and below a top-level
   window of another process there is no surface to compose over, the bitmap is drawn
   through the window DC there as in the pull request: a second half transparent update
