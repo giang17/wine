@@ -381,6 +381,12 @@ struct x11drv_client_surface
 
     HDC hdc_src;
     HDC hdc_dst;
+    HDC hdc_compose;       /* frame and layered windows above it are put together here, see present (init.c) */
+    Pixmap compose_pixmap;
+    int compose_width;
+    int compose_height;
+    Window depth_window;   /* top-level window whose depth is in window_depth */
+    int window_depth;
     LONG redirected;  /* XCompositeRedirectWindow() is in effect on the client window */
 
     struct list entry;   /* in client_surfaces_x11 (init.c) */
