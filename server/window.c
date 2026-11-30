@@ -1297,9 +1297,10 @@ static inline void map_win_region_to_screen( struct window *win, struct region *
 }
 
 
-/* clip all children of a given window out of the visible region */
+/* clip all children of a given window out of the visible region; keep_layered clips the
+ * children that show a layered bitmap too, see get_visible_region() */
 static struct region *clip_children( struct window *parent, struct window *last,
-                                     struct region *region, int offset_x, int offset_y )
+                                     struct region *region, int offset_x, int offset_y, int keep_layered )
 {
     struct window *ptr;
     struct region *tmp = create_empty_region();
@@ -1310,7 +1311,7 @@ static struct region *clip_children( struct window *parent, struct window *last,
         if (ptr == last) break;
         if (!is_visible( ptr ) || is_transparent( ptr )) continue;
         /* the bitmap of a layered child is composed over the surface, the others draw under it */
-        if (ptr->paint_flags & PAINT_LAYERED_BITMAP) continue;
+        if ((ptr->paint_flags & PAINT_LAYERED_BITMAP) && !keep_layered) continue;
         set_region_rect( tmp, &ptr->visible_rect );
         if (ptr->win_region && !intersect_window_region( tmp, ptr ))
         {
@@ -1417,7 +1418,7 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
 {
     struct region *tmp = NULL, *region;
     const struct window *self = win;
-    int offset_x, offset_y;
+    int offset_x, offset_y, keep_layered;
 
     if (!(region = create_empty_region())) return NULL;
 
@@ -1451,11 +1452,22 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
         if (win->win_region && !intersect_window_region( region, win )) goto error;
     }
 
+    /* A window with its own pixel format presents past the surface, straight to the screen,
+     * while the bitmap of a layered child is composed over the surface when the surface is
+     * flushed (win32u, dce.c).  Each frame would cover the bitmap until the next flush of that
+     * spot, which a window that only redraws on demand never asks for: iZotope's plug-ins draw
+     * their editor through OpenGL and their modal dialogs into two layered children of the GL
+     * window, and the editor stayed on its first frame with the dialogs invisible.  Keep such
+     * children out of the region of the GL window, as before the bitmap was composed: the
+     * bitmap then shows over the surface instead of over the frame. */
+    keep_layered = (win->paint_flags & PAINT_HAS_PIXEL_FORMAT) != 0;
+
     /* clip children */
 
     if (flags & DCX_CLIPCHILDREN)
     {
-        if (!clip_children( win, NULL, region, win->client_rect.left, win->client_rect.top )) goto error;
+        if (!clip_children( win, NULL, region, win->client_rect.left, win->client_rect.top, keep_layered ))
+            goto error;
     }
 
     /* clip siblings of ancestors */
@@ -1470,7 +1482,7 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
             /* we don't clip out top-level siblings as that's up to the native windowing system */
             if (has_clipsiblings( win ))
             {
-                if (!clip_children( win->parent, win, region, 0, 0 )) goto error;
+                if (!clip_children( win->parent, win, region, 0, 0, keep_layered )) goto error;
                 if (is_region_empty( region )) break;
             }
             /* clip to parent client area */
@@ -3477,7 +3489,7 @@ DECL_HANDLER(get_update_region)
         }
         if ((flags & UPDATE_CLIPCHILDREN) && (has_clipchildren( win )))
             clip_children( win, NULL, region, win->client_rect.left - win->window_rect.left,
-                           win->client_rect.top - win->window_rect.top );
+                           win->client_rect.top - win->window_rect.top, FALSE );
         map_win_region_to_screen( win, region );
         if (!(data = get_region_data_and_free( region, get_reply_max_size(),
                                                &reply->total_size ))) return;
