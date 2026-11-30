@@ -1085,6 +1085,26 @@ This is the recommended branch. What it changes, by subsystem:
   WebView2 page, showed only its grey background (WineHQ bug 58921). A child of the
   layered window's own process still shows nothing, since it paints into the layered
   surface that the next `UpdateLayeredWindow()` overwrites
+- **wineserver, winex11**: an OpenGL child window that draws on demand keeps its picture
+  when a window above it in the window tree moves, also when the child belongs to another
+  process (four commits from Kuenec, giang17/wine pull request 36). The frame of an
+  offscreen client surface is only in the top-level window, at the place the surface had.
+  winex11 copies it again when the surface has moved; the server tells the process that
+  owns a pixel format window when an ancestor moved it, keeps the DC of another process
+  out of the pixel format windows below its window, and invalidates the windows of other
+  processes in a subtree that moved. Measured with the test program of the pull request
+  (a frame, a movable form, a panel and a 480x300 OpenGL child that draws once and then on
+  `WM_PAINT`; 60 captured frames per second, a frame counts when the whole picture
+  shows): with the child in the host's process 14 of 180 frames while the form moved,
+  now 180 of 180; with the child in a second process 0 of 180 while the host repainted,
+  0 of 180 while the top-level moved and 0 of 120 afterwards, now 180, 180 and 120 (Xvfb
+  with llvmpipe; on the devel branch with NVIDIA 13 of 180 and 180 of 180 for the first
+  case, 0 and 180, 180, 120 for the second). The pull request names FabFilter Pro-DS in
+  FL Studio, an OpenGL editor in FL Studio's plug-in bridge and the WebView2 panel of
+  iZotope Nectar 4 Voices; these are not installed here and not measured. The opengl32
+  test of rendering into a window of another process, the time until the GDI output of a
+  child of another process shows (0.0 to 0.1 s) and `user32:msg` (28 lines) are the same
+  before and after; `user32:win` reports no line it did not report before
 - **winex11**: a DC on a window whose top-level belongs to another process takes the
   visual that top-level was created with instead of the default one. The xrender picture
   format follows the DC's visual, and a format whose depth differs from the drawable's makes
