@@ -1170,15 +1170,26 @@ This is the recommended branch. What it changes, by subsystem:
   top-level window moves (before it was gone); it is drawn over a sibling above it in the
   Z order, and a child of its own does not show. The window procedure gets no `WM_PAINT`
   and a 50 ms timer fires 20 times in one second (Windows 15). All of these read the same
-  on Windows. A window with its own pixel format presents past the surface, so it keeps
-  such children clipped out of its region: iZotope Aurora 1.2.0 draws its editor through
-  OpenGL and its two modal dialogs (trial mode, usage data) into two layered children of
-  the GL window, and with the bitmap composed but not clipped the editor stayed on its
-  first frame, the dialogs never showed and every click went to the invisible dialog. Now
-  the dialogs show over the window background instead of over the OpenGL picture (what
-  Windows shows under them is not measured), can be answered, and the editor is live
-  afterwards. Two differences remain: a layered
-  child that paints itself and never
+  on Windows. A window that presents through a client surface (OpenGL, Vulkan) draws past
+  the window surface: the bitmaps of the layered windows above it are blended over each of
+  its frames, put together in a pixmap and sent in one blit, and when such a layered window
+  changes its bitmap, place or visibility the last frame is presented again. Measured
+  against Windows 10 with an OpenGL window that presents green, then blue, under a layered
+  child (or a layered sibling above it) of half transparent red, fully transparent and
+  opaque white parts: the 32 screen pixels read the same as on Windows (`007f80`, then
+  `7f0080`; the transparent part shows the frame; after the layered window is hidden the
+  last frame shows although the GL window does not present again). iZotope Aurora 1.2.0
+  draws its editor through OpenGL and its dialogs (trial mode, usage data, options) and
+  its Presets popup into layered children of the GL window: with the bitmap composed only
+  at the surface flush the editor stayed on its first frame, the dialogs never showed and
+  every click went to the invisible dialog; with the layered children clipped out of the
+  GL window the editor under the Presets popup was black. Now the editor shows dimmed
+  under the dialogs and under the popup as drawn. Blended over the window after the frame,
+  the popup was missing from 40 single frames of a 30 s capture at 60 fps while the mouse
+  moved over it; put together in the pixmap it is in all 1800 frames of two 30 s captures
+  without mouse movement, and under the mouse it no longer blinks (observed at the screen,
+  not captured). Two differences remain: a
+  layered child that paints itself and never
   calls `UpdateLayeredWindow()` shows (Windows shows nothing), and below a top-level
   window of another process there is no surface to compose over, the bitmap is drawn
   through the window DC there as in the pull request: a second half transparent update
