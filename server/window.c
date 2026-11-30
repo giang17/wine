@@ -542,6 +542,22 @@ static void notify_layered_bitmap_tree( struct window *win )
         notify_layered_bitmap_tree( child );
 }
 
+/* A visible child window of another process than its top-level window is clipped out of the
+ * surface region of that window (clip_pixel_format_children()), and only the owner takes the
+ * region again.  win32u asks it to when it destroys such a window; one that ends with its
+ * thread is destroyed here.  Without the region the owner repaints the place and its flush
+ * stays clipped there: the last picture of a process that is gone stayed in the window. */
+static void notify_foreign_child_gone( struct window *win )
+{
+    struct window *top;
+
+    if (!win->thread || !win->parent || is_desktop_window( win->parent )) return;
+    if (!is_visible( win->parent )) return;  /* hidden with its parent, which told the owner */
+    for (top = win; top->parent && !is_desktop_window( top->parent ); top = top->parent) /* nothing */;
+    if (!top->thread || top->thread->process == win->thread->process) return;
+    post_message( top->handle, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
+}
+
 /* change the parent of a window (or unlink the window if the new parent is NULL) */
 static int set_parent_window( struct window *win, struct window *parent )
 {
@@ -2541,6 +2557,7 @@ void free_window_handle( struct window *win )
     {
         struct region *vis_rgn = get_visible_region( win, DCX_WINDOW );
 
+        notify_foreign_child_gone( win );
         SHARED_WRITE_BEGIN( win->shared, window_shm_t )
         {
             shared->info.style.ws &= ~WS_VISIBLE;
