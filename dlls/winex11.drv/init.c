@@ -381,6 +381,12 @@ struct x11drv_client_surface
 
     HDC hdc_src;
     HDC hdc_dst;
+    HDC hdc_compose;       /* frame and layered windows above it are put together here, see present */
+    Pixmap compose_pixmap;
+    int compose_width;
+    int compose_height;
+    Window depth_window;   /* top-level window whose depth is in window_depth */
+    int window_depth;
     LONG redirected;  /* XCompositeRedirectWindow() is in effect on the client window */
 
     struct list entry;   /* in client_surfaces_x11 */
@@ -398,6 +404,8 @@ struct x11drv_client_surface
  * the offscreen surfaces presenting into it, see x11drv_client_surface_reblit() */
 static struct list client_surfaces_x11 = LIST_INIT( client_surfaces_x11 );
 static pthread_mutex_t client_surfaces_x11_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void client_surface_free_compose( struct x11drv_client_surface *surface );
 
 static struct x11drv_client_surface *impl_from_client_surface( struct client_surface *client )
 {
@@ -429,6 +437,7 @@ static void x11drv_client_surface_destroy( struct client_surface *client )
     if (surface->colormap != default_colormap) XFreeColormap( gdi_display, surface->colormap );
     if (surface->hdc_dst) NtGdiDeleteObjectApp( surface->hdc_dst );
     if (surface->hdc_src) NtGdiDeleteObjectApp( surface->hdc_src );
+    client_surface_free_compose( surface );
 }
 
 static void x11drv_client_surface_detach( struct client_surface *client )
@@ -743,6 +752,7 @@ static void client_surface_update_offscreen( HWND hwnd, struct x11drv_client_sur
             NtGdiDeleteObjectApp( surface->hdc_src );
             surface->hdc_src = NULL;
         }
+        client_surface_free_compose( surface );
     }
     else client_surface_redirect_offscreen( surface );
 
@@ -828,6 +838,67 @@ static BOOL last_presented_changed( HWND hwnd, Window client_window )
     return changed;
 }
 
+static void client_surface_free_compose( struct x11drv_client_surface *surface )
+{
+    if (surface->hdc_compose) NtGdiDeleteObjectApp( surface->hdc_compose );
+    if (surface->compose_pixmap) XFreePixmap( gdi_display, surface->compose_pixmap );
+    surface->hdc_compose = NULL;
+    surface->compose_pixmap = 0;
+    surface->compose_width = surface->compose_height = 0;
+}
+
+/* blit the frame into a pixmap, blend the layered windows above the client window over it and
+ * blit the result to the top-level; FALSE when the top-level's depth is not the default one (an
+ * XRender picture of the default format on a pixmap of another depth would be a BadMatch, see
+ * set_dc_drawable()) or the pixmap cannot be created */
+static BOOL client_surface_compose( struct x11drv_client_surface *surface, Window window, int width, int height )
+{
+    static const WCHAR displayW[] = {'D','I','S','P','L','A','Y', 0};
+    UNICODE_STRING device_str = RTL_CONSTANT_STRING(displayW);
+    RECT rect = { 0, 0, width, height };
+
+    if (width <= 0 || height <= 0) return FALSE;
+    if (surface->depth_window != window)
+    {
+        XWindowAttributes attr;
+        surface->window_depth = XGetWindowAttributes( gdi_display, window, &attr ) ? attr.depth : 0;
+        surface->depth_window = window;
+    }
+    if (surface->window_depth != default_visual.depth) return FALSE;
+
+    if (surface->compose_width != width || surface->compose_height != height)
+    {
+        client_surface_free_compose( surface );
+        if (!(surface->compose_pixmap = XCreatePixmap( gdi_display, window, width, height, surface->window_depth )))
+            return FALSE;
+        if (!(surface->hdc_compose = NtGdiOpenDCW( &device_str, NULL, NULL, 0, TRUE, NULL, NULL, NULL )))
+        {
+            client_surface_free_compose( surface );
+            return FALSE;
+        }
+        {
+            /* not set_dc_drawable(): XGetWindowAttributes() on a pixmap is a BadWindow; with no
+             * visual the DC keeps the default format, which is the pixmap's depth here */
+            struct x11drv_escape_set_drawable escape =
+            {
+                .code = X11DRV_SET_DRAWABLE,
+                .drawable = surface->compose_pixmap,
+                .dc_rect = rect,
+                .mode = IncludeInferiors,
+            };
+            NtGdiExtEscape( surface->hdc_compose, NULL, 0, X11DRV_ESCAPE, sizeof(escape), (LPSTR)&escape, 0, NULL );
+        }
+        surface->compose_width = width;
+        surface->compose_height = height;
+    }
+
+    NtGdiStretchBlt( surface->hdc_compose, 0, 0, width, height,
+                     surface->hdc_src, 0, 0, surface->rect.right, surface->rect.bottom, SRCCOPY, 0 );
+    window_compose_layered_windows( surface->client.hwnd, surface->hdc_compose );
+    NtGdiBitBlt( surface->hdc_dst, 0, 0, width, height, surface->hdc_compose, 0, 0, SRCCOPY, 0, 0 );
+    return TRUE;
+}
+
 static void X11DRV_client_surface_present( struct client_surface *client, HDC hdc )
 {
     struct x11drv_client_surface *surface = impl_from_client_surface( client );
@@ -886,8 +957,17 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
     if (last_presented_changed( hwnd, surface->window ))
         NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
 
-    NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
-                     surface->hdc_src, 0, 0, surface->rect.right, surface->rect.bottom, SRCCOPY, 0 );
+    /* Layered windows above it show over the frame (window_compose_layered_windows()).  Put the
+     * two together offscreen and send the result in one blit: blended over the window, the
+     * compositor sometimes shows the frame without them, for one frame -- the popups of iZotope
+     * Aurora blinked 40 times in 30 s while the mouse moved over them. */
+    if (!window_compose_layered_windows( hwnd, NULL ) ||
+        !client_surface_compose( surface, window, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top ))
+    {
+        NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
+                         surface->hdc_src, 0, 0, surface->rect.right, surface->rect.bottom, SRCCOPY, 0 );
+        window_compose_layered_windows( hwnd, surface->hdc_dst );
+    }
     XFlush( gdi_display );
     InterlockedExchange( &surface->presented, TRUE );
 
