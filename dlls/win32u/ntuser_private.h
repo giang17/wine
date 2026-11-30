@@ -69,6 +69,8 @@ typedef struct tagWND
     BLENDFUNCTION      layered_blend; /* blend function of the layered bitmap */
     COLORREF           layered_key;   /* color key of the layered bitmap */
     UINT               layered_flags; /* ULW_* flags of the layered bitmap */
+    HBITMAP            layered_under; /* what the surface held before the layered bitmap was drawn */
+    HRGN               layered_under_rgn; /* part of layered_under that has been saved */
     struct opengl_drawable *current_drawable; /* current GL client surface for this window */
     struct opengl_drawable *unused_drawable; /* unused GL client surface for this window */
     struct list        opengl_swapchains; /* swapchains created by other processes on this window */
