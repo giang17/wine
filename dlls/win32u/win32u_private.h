@@ -55,6 +55,8 @@ extern BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, i
 extern void set_layered_child_pos( HWND hwnd, HWND parent, const RECT *rect, BOOL visible );
 extern void remove_layered_child( HWND hwnd );
 extern void invalidate_layered_child( HWND hwnd, BOOL flush );
+extern void update_foreign_layered_child( HWND toplevel, HWND hwnd );
+extern void remove_foreign_layered_children( HWND toplevel );
 extern void present_client_surfaces( HWND toplevel );
 extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
 extern void inherit_window_surface_bits( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
@@ -358,6 +360,7 @@ extern LONG_PTR set_window_long( HWND hwnd, INT offset, UINT size, LONG_PTR newv
                                  BOOL ansi );
 extern void set_window_normal_placement( HWND hwnd, RECT rect );
 extern BOOL paint_layered_child( HWND hwnd );
+extern void update_surface_region( HWND hwnd );
 extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
 extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
 extern void update_window_state( HWND hwnd );

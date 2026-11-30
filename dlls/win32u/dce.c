@@ -678,11 +678,16 @@ static BOOL surface_flush_held( struct window_surface *surface )
  * Windows 10: over the parent's current content also when the parent has WS_CLIPCHILDREN,
  * over a sibling that is above it in the Z order, and the DC of the parent does not return
  * the bitmap).  The bitmap is kept here and composed over the bits of the top-level's
- * surface while they are flushed; the surface itself never holds it. */
+ * surface while they are flushed; the surface itself never holds it.
+ * A child of another process below a top-level window of this one is in the list too: the
+ * server tells of it, and its bitmap is a view of the section that the other process draws
+ * into (update_foreign_layered_child()). */
 struct layered_child
 {
     struct list   entry;
     HWND          hwnd;
+    HWND          toplevel;    /* for a window of another process: the top-level window that was told of it */
+    UINT          serial;      /* for a window of another process: serial of the section behind dib */
     HWND          parent;
     RECT          rect;        /* window rect relative to the parent's client area */
     BOOL          visible;
@@ -959,8 +964,9 @@ void remove_layered_child( HWND hwnd )
     pthread_mutex_unlock( &layered_children_lock );
 }
 
-/* the place of a layered child window has to be sent to the screen again */
-void invalidate_layered_child( HWND hwnd, BOOL flush )
+/* add the place of a layered child window to the bounds of the surface of its top-level
+ * window; returns that surface, if this process has it */
+static struct window_surface *invalidate_layered_child_surface( HWND hwnd, HWND *toplevel )
 {
     struct window_surface *surface = NULL;
     RECT rect, top_rect, client_rect, surface_rect;
@@ -969,7 +975,8 @@ void invalidate_layered_child( HWND hwnd, BOOL flush )
     RGNDATA *data;
     WND *win;
 
-    if (!ReadNoFence( &layered_children_count )) return;
+    *toplevel = 0;
+    if (!ReadNoFence( &layered_children_count )) return NULL;
     pthread_mutex_lock( &layered_children_lock );
     if ((child = find_layered_child( hwnd )))
     {
@@ -977,32 +984,176 @@ void invalidate_layered_child( HWND hwnd, BOOL flush )
         rect = child->rect;
     }
     pthread_mutex_unlock( &layered_children_lock );
-    if (!parent) return;
+    if (!parent) return NULL;
 
-    if (!(data = get_layered_parent_region( parent, &top_win, &top_rect, &client_rect ))) return;
+    if (!(data = get_layered_parent_region( parent, &top_win, &top_rect, &client_rect ))) return NULL;
     free( data );
     OffsetRect( &rect, client_rect.left - top_rect.left, client_rect.top - top_rect.top );
+    *toplevel = top_win;
+
+    if (!(win = get_win_ptr( top_win )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return NULL;
+    if ((surface = win->surface)) window_surface_add_ref( surface );
+    release_win_ptr( win );
+    if (!surface) return NULL;
+
+    if (surface == &dummy_surface)
+    {
+        window_surface_release( surface );
+        return NULL;
+    }
+    window_surface_lock( surface );
+    surface_rect = surface->rect;
+    OffsetRect( &surface_rect, -surface_rect.left, -surface_rect.top );
+    if (intersect_rect( &rect, &rect, &surface_rect )) add_bounds_rect( &surface->bounds, &rect );
+    window_surface_unlock( surface );
+    return surface;
+}
+
+/* the place of a layered child window has to be sent to the screen again */
+void invalidate_layered_child( HWND hwnd, BOOL flush )
+{
+    struct window_surface *surface;
+    HWND toplevel;
+
+    surface = invalidate_layered_child_surface( hwnd, &toplevel );
 
     /* a window that presents through a client surface shows the bitmap over its frames, which
      * it composes when it presents (window_compose_layered_windows()): one that draws on demand
      * has to present its last frame again */
-    present_client_surfaces( top_win );
+    if (toplevel) present_client_surfaces( toplevel );
 
-    if (!(win = get_win_ptr( top_win )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
-    if ((surface = win->surface)) window_surface_add_ref( surface );
-    release_win_ptr( win );
     if (!surface) return;
-
-    if (surface != &dummy_surface)
-    {
-        window_surface_lock( surface );
-        surface_rect = surface->rect;
-        OffsetRect( &surface_rect, -surface_rect.left, -surface_rect.top );
-        if (intersect_rect( &rect, &rect, &surface_rect )) add_bounds_rect( &surface->bounds, &rect );
-        window_surface_unlock( surface );
-        if (flush) window_surface_flush( surface );
-    }
+    if (flush) window_surface_flush( surface );
     window_surface_release( surface );
+}
+
+/***********************************************************************
+ *           update_foreign_layered_child
+ *
+ * A child window of another process that shows a layered bitmap below a top-level window of
+ * this process has a new bitmap, another place, or is gone (the server sends
+ * WM_WINE_UPDATELAYEREDCHILD to the top-level window, notify_layered_bitmap()).  That process
+ * cannot reach the surface: the bitmap is composed here, as for a child of this process.
+ */
+void update_foreign_layered_child( HWND toplevel, HWND hwnd )
+{
+    struct window_surface *old_surface;
+    struct layered_child *child;
+    UINT serial = 0, flags = 0, blend = 0;
+    HWND old_toplevel, parent = 0;
+    BOOL known, found, visible = FALSE;
+    int width = 0, height = 0;
+    HANDLE mapping = 0;
+    DWORD *bits = NULL;
+    COLORREF key = 0;
+    HBITMAP dib = 0;
+    RECT rect = {0};
+
+    old_surface = invalidate_layered_child_surface( hwnd, &old_toplevel );  /* the old place */
+
+    pthread_mutex_lock( &layered_children_lock );
+    if ((known = (child = find_layered_child( hwnd )) != NULL)) serial = child->serial;
+    pthread_mutex_unlock( &layered_children_lock );
+
+    SERVER_START_REQ( get_window_layered_bitmap )
+    {
+        req->handle = wine_server_user_handle( hwnd );
+        req->serial = serial;
+        if ((found = !wine_server_call( req )))
+        {
+            mapping = wine_server_ptr_handle( reply->mapping );
+            serial  = reply->serial;
+            width   = reply->width;
+            height  = reply->height;
+            flags   = reply->flags;
+            key     = reply->color_key;
+            blend   = reply->blend;
+            parent  = wine_server_ptr_handle( reply->parent );
+            rect    = wine_server_get_rect( reply->window );
+            visible = reply->visible;
+        }
+    }
+    SERVER_END_REQ;
+
+    if (mapping)
+    {
+        BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB }};
+
+        /* the pixels are those of the other process: it draws, this one reads */
+        dib = NtGdiCreateDIBSection( 0, mapping, 0, &info, DIB_RGB_COLORS, 0, 0, 0, (void **)&bits );
+        NtClose( mapping );
+        if (!dib) found = FALSE;
+    }
+
+    pthread_mutex_lock( &layered_children_lock );
+    child = find_layered_child( hwnd );
+    if (found && !child && dib && (child = calloc( 1, sizeof(*child) )))
+    {
+        child->hwnd = hwnd;
+        list_add_tail( &layered_children, &child->entry );
+        InterlockedIncrement( &layered_children_count );
+    }
+    if (found && child)
+    {
+        if (dib)
+        {
+            if (child->dib) NtGdiDeleteObjectApp( child->dib );
+            child->dib = dib;
+            child->bits = bits;
+            child->width = width;
+            child->height = height;
+            child->serial = serial;
+            dib = 0;
+        }
+        child->toplevel = toplevel;
+        child->parent = parent;
+        child->rect = rect;
+        child->visible = visible;
+        child->flags = flags;
+        child->key = key;
+        memcpy( &child->blend, &blend, sizeof(child->blend) );
+    }
+    else if (child)
+    {
+        list_remove( &child->entry );
+        InterlockedDecrement( &layered_children_count );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        free( child );
+        child = NULL;
+    }
+    found = child != NULL;
+    pthread_mutex_unlock( &layered_children_lock );
+    if (dib) NtGdiDeleteObjectApp( dib );
+
+    /* a window that shows a layered bitmap is not clipped out of the surface region, any other
+     * window of another process is */
+    if (known != found) update_surface_region( toplevel );
+
+    if (found) invalidate_layered_child( hwnd, TRUE );
+    if (old_surface)
+    {
+        if (!found && old_toplevel) present_client_surfaces( old_toplevel );
+        window_surface_flush( old_surface );  /* nothing left to do if it was flushed above */
+        window_surface_release( old_surface );
+    }
+}
+
+/* a top-level window is gone, and with it the windows of other processes below it */
+void remove_foreign_layered_children( HWND toplevel )
+{
+    struct layered_child *child, *next;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    pthread_mutex_lock( &layered_children_lock );
+    LIST_FOR_EACH_ENTRY_SAFE( child, next, &layered_children, struct layered_child, entry )
+    {
+        if (child->toplevel != toplevel) continue;
+        list_remove( &child->entry );
+        InterlockedDecrement( &layered_children_count );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        free( child );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
 }
 
 /* is the layered window above hwnd: a descendant of hwnd, or a descendant of a sibling of hwnd
