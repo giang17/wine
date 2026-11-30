@@ -35,6 +35,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(robocopy);
 #define EXIT_FAILED   8
 #define EXIT_FATAL    16
 
+/* attributes whose difference makes a file "Tweaked" for /IT; measured for read-only and
+ * hidden, the archive bit is left out */
+#define TWEAK_ATTRS (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+
 struct name_list
 {
     WCHAR **names;
@@ -80,6 +84,9 @@ static struct
     BOOL move_files;      /* /MOV */
     BOOL move_dirs;       /* /MOVE */
     BOOL exclude_older;   /* /XO */
+    BOOL include_same;    /* /IS */
+    BOOL include_tweaked; /* /IT */
+    unsigned int threads; /* /MT[:n], 0 = not given */
     BOOL no_size;         /* /NS */
     BOOL no_class;        /* /NC */
     BOOL no_file_list;    /* /NFL */
@@ -481,9 +488,18 @@ static void process_file( const struct entry *entry, const WCHAR *src_dir, const
             exit_code |= EXIT_MISMATCH;
             goto done;
         }
-        if (!cmp && size == entry->size) goto done;
-        if (cmp < 0 && options.exclude_older) goto done;
-        class = cmp > 0 ? L"Newer" : cmp < 0 ? L"Older" : L"Changed";
+        if (!cmp && size == entry->size)
+        {
+            /* /IT copies a file whose attributes differ ("Tweaked"); /IS alone copies
+             * nothing more for a file with the same size, time and attributes */
+            if (!options.include_tweaked || !((entry->attrs ^ dst_attrs) & TWEAK_ATTRS)) goto done;
+            class = L"Tweaked";
+        }
+        else
+        {
+            if (cmp < 0 && options.exclude_older) goto done;
+            class = cmp > 0 ? L"Newer" : cmp < 0 ? L"Older" : L"Changed";
+        }
     }
 
     if (!*dst_created)
@@ -667,6 +683,9 @@ static void output_header(void)
     if (options.mirror) output( L"/MIR " );
     if (options.move_dirs) output( L"/MOVE " );
     else if (options.move_files) output( L"/MOV " );
+    if (options.include_same) output( L"/IS " );
+    if (options.include_tweaked) output( L"/IT " );
+    if (options.threads) output( L"/MT:%u ", options.threads );
     if (options.no_progress) output( L"/NP " );
     if (options.exclude_older) output( L"/XO " );
     output( L"/R:%u /W:%u \r\n\r\n", options.retries, options.wait );
@@ -703,7 +722,7 @@ static void output_usage(void)
             L"        destination :: Destination Dir  (drive:\\path or \\\\server\\share\\path).\r\n"
             L"               /MIR :: Mirror a complete directory tree.\r\n\r\n"
             L"    Supported options: /S /E /PURGE /MIR /MOV /MOVE /XO /XF file... /XD dir...\r\n"
-            L"                       /R:n /W:n /NS /NC /NFL /NDL /NP /NJS /NJH\r\n\r\n"
+            L"                       /IS /IT /MT[:n] /R:n /W:n /NS /NC /NFL /NDL /NP /NJS /NJH\r\n\r\n"
             L"****  /MIR can DELETE files as well as copy them !\r\n" );
 }
 
@@ -734,6 +753,8 @@ static BOOL parse_option( const WCHAR *arg, struct name_list **list )
         { L"/np",  &options.no_progress },
         { L"/njs", &options.no_summary },
         { L"/njh", &options.no_header },
+        { L"/is",  &options.include_same },
+        { L"/it",  &options.include_tweaked },
     };
     unsigned int i;
 
@@ -755,6 +776,13 @@ static BOOL parse_option( const WCHAR *arg, struct name_list **list )
     else if (!wcsicmp( arg, L"/xd" )) *list = &options.exclude_dirs;
     else if (!wcsnicmp( arg, L"/r:", 3 )) return parse_number( arg + 3, &options.retries );
     else if (!wcsnicmp( arg, L"/w:", 3 )) return parse_number( arg + 3, &options.wait );
+    else if (!wcsicmp( arg, L"/mt" )) options.threads = 8;
+    else if (!wcsnicmp( arg, L"/mt:", 4 ))
+    {
+        /* the copy runs in one thread; the count only shows in the header, clamped to 1..128 */
+        if (!parse_number( arg + 4, &options.threads )) return FALSE;
+        options.threads = max( 1, min( options.threads, 128 ) );
+    }
     else return FALSE;
     return TRUE;
 }
