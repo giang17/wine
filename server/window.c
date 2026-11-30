@@ -106,7 +106,8 @@ static const struct object_ops window_ops =
 /* flags that can be set by the client */
 #define PAINT_HAS_SURFACE        SET_WINPOS_PAINT_SURFACE
 #define PAINT_HAS_PIXEL_FORMAT   SET_WINPOS_PIXEL_FORMAT
-#define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT)
+#define PAINT_LAYERED_BITMAP     SET_WINPOS_LAYERED_BITMAP
+#define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT | PAINT_LAYERED_BITMAP)
 /* flags only manipulated by the server */
 #define PAINT_INTERNAL           0x0010  /* internal WM_PAINT pending */
 #define PAINT_ERASE              0x0020  /* needs WM_ERASEBKGND */
@@ -1308,6 +1309,8 @@ static struct region *clip_children( struct window *parent, struct window *last,
     {
         if (ptr == last) break;
         if (!is_visible( ptr ) || is_transparent( ptr )) continue;
+        /* the bitmap of a layered child is composed over the surface, the others draw under it */
+        if (ptr->paint_flags & PAINT_LAYERED_BITMAP) continue;
         set_region_rect( tmp, &ptr->visible_rect );
         if (ptr->win_region && !intersect_window_region( tmp, ptr ))
         {
@@ -1398,6 +1401,17 @@ static inline struct window *get_top_clipping_window( struct window *win )
 }
 
 
+/* A child window that was given a bitmap through UpdateLayeredWindow() shows that bitmap
+ * and nothing else: win32u composes it over the surface of the top-level window when the
+ * surface is flushed.  Neither the window nor the windows below it draw into the surface. */
+static int is_below_layered_bitmap( const struct window *win )
+{
+    for ( ; win->parent && !is_desktop_window( win->parent ); win = win->parent)
+        if (win->paint_flags & PAINT_LAYERED_BITMAP) return 1;
+    return 0;
+}
+
+
 /* compute the visible region of a window, in window coordinates */
 static struct region *get_visible_region( struct window *win, unsigned int flags )
 {
@@ -1410,6 +1424,8 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
     /* first check if all ancestors are visible */
 
     if (!is_visible( win )) return region;  /* empty region */
+
+    if (is_below_layered_bitmap( win )) return region;  /* empty region */
 
     if (is_desktop_window( win ))
     {
