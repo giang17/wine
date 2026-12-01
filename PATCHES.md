@@ -842,9 +842,15 @@ This is the recommended branch. What it changes, by subsystem:
   terminated (issue 596)
 - **robocopy**: implemented in place of the stub that returned 16 and did nothing. It copies
   a directory (`/S`, `/E` for the tree), removes what the source does not have (`/PURGE`,
-  `/MIR`), moves (`/MOV`, `/MOVE`), excludes (`/XO`, `/XF`, `/XD`, by name with wildcards or
-  by full path), copies a file that differs only in its attributes (`/IT`), accepts `/IS`
-  and `/MT[:n]` (the copy runs in one thread), retries a failed copy (`/R:n`, `/W:n`), takes
+  `/MIR`), moves (`/MOV`, `/MOVE`), excludes (`/XO`, `/XN`, `/XC` for an older, a newer and
+  a changed file -- same time, other size -- and `/XF`, `/XD` by name with wildcards or by
+  full path; an excluded file stays in the source with `/MOV`, `/MOVE`), copies a file that
+  differs only in its attributes (`/IT`), accepts `/IS` and `/MT[:n]` (the copy runs in one
+  thread), accepts `/COPY:DATSOUX`, `/DCOPY:DATEX` and `/COPYALL` (data, attributes and times
+  are copied in any case; with the security flag a file with the same size and time is
+  copied again as "Changed", like on Windows; the auditing flag ends with 16 unless the
+  process can enable `SeSecurityPrivilege`, which a Wine process always can, so Wine behaves
+  like an elevated administrator), retries a failed copy (`/R:n`, `/W:n`), takes
   file patterns after the two directories and the logging switches
   `/NS /NC /NFL /NDL /NP /NJS /NJH`, and returns
   robocopy's exit code mask (1 copied, 2 extra files or directories, 4 mismatch, 8 failed,
@@ -854,11 +860,16 @@ This is the recommended branch. What it changes, by subsystem:
   the stub nothing was deleted (6.0 GB after one product installation). The post-install
   scripts of Plugin Alliance plug-ins (Installation Manager 1.4.0, e.g. DS Audio Tantra 2 and
   Thorn) move the presets out of `%TEMP%` with `robocopy ... /E /MOVE /MT ... /is /it`; with
-  the three switches rejected as invalid parameters no preset arrived. 80 calls give the
-  same exit code and the same tree afterwards (names, sizes, attributes, write times) as
-  robocopy on Windows 10 22H2, with the 64-bit and the 32-bit program; before the three
-  switches 11 of them ended with 16. The console output is English and follows robocopy's
-  layout without being byte-identical (issues 597, 598, 674)
+  the three switches rejected as invalid parameters no preset arrived. With "All plugins"
+  installed, 53 of 67 calls use `/E /MOVE /MT ... /xo /xc /xn` (Lindell, Unfiltered Audio
+  with the Battalion sample library, Louder Than Liftoff, Swivel, fiedler, Knif, Pro Audio
+  DSP, Manley, THX, bx_oberhausen) and 3 `/COPYALL` (the NKS files of Battalion); they ended with 16 at
+  `/xc` and `/COPYALL` and moved nothing. 104 calls give the same exit code and the same
+  tree afterwards (names, sizes, attributes, write times) as robocopy on Windows 10 22H2 run
+  as an elevated administrator, with the 64-bit and the 32-bit program; before `/XN`, `/XC`,
+  `/COPY`, `/DCOPY` and `/COPYALL` 22 of them ended with 16. Not elevated, Windows ends the
+  six calls with `/COPYALL` or `/COPY:...U` with 16. The console output is English and
+  follows robocopy's layout without being byte-identical (issues 597, 598, 674, 675)
 - **ntdll / kernelbase / wineserver**: the hidden and system attributes of a file stay where
   Windows keeps them. `SetFileTime()` (`FileBasicInformation` with `FileAttributes` 0, which
   means "unchanged") removed them and made a read-only file writable; `CopyFile()` dropped
