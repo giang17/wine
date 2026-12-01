@@ -84,9 +84,14 @@ static struct
     BOOL move_files;      /* /MOV */
     BOOL move_dirs;       /* /MOVE */
     BOOL exclude_older;   /* /XO */
+    BOOL exclude_newer;   /* /XN */
+    BOOL exclude_changed; /* /XC */
     BOOL include_same;    /* /IS */
     BOOL include_tweaked; /* /IT */
     unsigned int threads; /* /MT[:n], 0 = not given */
+    BOOL copy_all;        /* /COPYALL */
+    WCHAR copy_flags[8];  /* /COPY:flags, empty = not given */
+    WCHAR dcopy_flags[8]; /* /DCOPY:flags, empty = not given */
     BOOL no_size;         /* /NS */
     BOOL no_class;        /* /NC */
     BOOL no_file_list;    /* /NFL */
@@ -97,6 +102,12 @@ static struct
     unsigned int retries; /* /R:n */
     unsigned int wait;    /* /W:n */
 } options;
+
+/* a flag of /COPY:, /COPYALL stands for DATSOU */
+static BOOL copy_flag( WCHAR flag )
+{
+    return options.copy_all || wcschr( options.copy_flags, flag );
+}
 
 static struct counters dir_stats, file_stats, byte_stats;
 static int exit_code;
@@ -490,14 +501,21 @@ static void process_file( const struct entry *entry, const WCHAR *src_dir, const
         }
         if (!cmp && size == entry->size)
         {
+            /* with the security flag Windows copies such a file again and lists it as
+             * changed, also without /IS and /IT */
+            if (copy_flag( 'S' )) class = L"Changed";
             /* /IT copies a file whose attributes differ ("Tweaked"); /IS alone copies
              * nothing more for a file with the same size, time and attributes */
-            if (!options.include_tweaked || !((entry->attrs ^ dst_attrs) & TWEAK_ATTRS)) goto done;
-            class = L"Tweaked";
+            else if (!options.include_tweaked || !((entry->attrs ^ dst_attrs) & TWEAK_ATTRS)) goto done;
+            else class = L"Tweaked";
         }
         else
         {
+            /* /XO, /XN and /XC skip an older, a newer and a changed file (same time, other
+             * size); a skipped file stays in the source with /MOV and /MOVE */
             if (cmp < 0 && options.exclude_older) goto done;
+            if (cmp > 0 && options.exclude_newer) goto done;
+            if (!cmp && options.exclude_changed) goto done;
             class = cmp > 0 ? L"Newer" : cmp < 0 ? L"Older" : L"Changed";
         }
     }
@@ -678,7 +696,9 @@ static void output_header(void)
     if (options.no_summary) output( L"/NJS " );
     if (options.subdirs) output( L"/S " );
     if (options.empty_subdirs) output( L"/E " );
-    output( L"/DCOPY:DA /COPY:DAT " );
+    if (options.copy_all) output( L"/COPYALL " );
+    else output( L"/DCOPY:%ls /COPY:%ls ", options.dcopy_flags[0] ? options.dcopy_flags : L"DA",
+                 options.copy_flags[0] ? options.copy_flags : L"DAT" );
     if (options.purge) output( L"/PURGE " );
     if (options.mirror) output( L"/MIR " );
     if (options.move_dirs) output( L"/MOVE " );
@@ -688,6 +708,8 @@ static void output_header(void)
     if (options.threads) output( L"/MT:%u ", options.threads );
     if (options.no_progress) output( L"/NP " );
     if (options.exclude_older) output( L"/XO " );
+    if (options.exclude_newer) output( L"/XN " );
+    if (options.exclude_changed) output( L"/XC " );
     output( L"/R:%u /W:%u \r\n\r\n", options.retries, options.wait );
     output( L"------------------------------------------------------------------------------\r\n\r\n" );
 }
@@ -721,8 +743,9 @@ static void output_usage(void)
             L"             source :: Source Directory (drive:\\path or \\\\server\\share\\path).\r\n"
             L"        destination :: Destination Dir  (drive:\\path or \\\\server\\share\\path).\r\n"
             L"               /MIR :: Mirror a complete directory tree.\r\n\r\n"
-            L"    Supported options: /S /E /PURGE /MIR /MOV /MOVE /XO /XF file... /XD dir...\r\n"
-            L"                       /IS /IT /MT[:n] /R:n /W:n /NS /NC /NFL /NDL /NP /NJS /NJH\r\n\r\n"
+            L"    Supported options: /S /E /PURGE /MIR /MOV /MOVE /XO /XN /XC /XF file... /XD dir...\r\n"
+            L"                       /IS /IT /MT[:n] /COPY:flags /DCOPY:flags /COPYALL /R:n /W:n\r\n"
+            L"                       /NS /NC /NFL /NDL /NP /NJS /NJH\r\n\r\n"
             L"****  /MIR can DELETE files as well as copy them !\r\n" );
 }
 
@@ -736,6 +759,21 @@ static BOOL parse_number( const WCHAR *str, unsigned int *value )
     return TRUE;
 }
 
+/* the copy flags of /COPY: and /DCOPY:; Wine copies data, attributes and times in either case */
+static BOOL parse_copy_flags( const WCHAR *str, const WCHAR *valid, WCHAR *flags, unsigned int size )
+{
+    unsigned int i;
+
+    if (!*str || wcslen( str ) >= size) return FALSE;
+    for (i = 0; str[i]; i++)
+    {
+        if (!wcschr( valid, towupper( str[i] ) )) return FALSE;
+        flags[i] = towupper( str[i] );
+    }
+    flags[i] = 0;
+    return TRUE;
+}
+
 static BOOL parse_option( const WCHAR *arg, struct name_list **list )
 {
     static const struct
@@ -746,6 +784,9 @@ static BOOL parse_option( const WCHAR *arg, struct name_list **list )
     flags[] =
     {
         { L"/xo",  &options.exclude_older },
+        { L"/xn",  &options.exclude_newer },
+        { L"/xc",  &options.exclude_changed },
+        { L"/copyall", &options.copy_all },
         { L"/ns",  &options.no_size },
         { L"/nc",  &options.no_class },
         { L"/nfl", &options.no_file_list },
@@ -777,6 +818,10 @@ static BOOL parse_option( const WCHAR *arg, struct name_list **list )
     else if (!wcsnicmp( arg, L"/r:", 3 )) return parse_number( arg + 3, &options.retries );
     else if (!wcsnicmp( arg, L"/w:", 3 )) return parse_number( arg + 3, &options.wait );
     else if (!wcsicmp( arg, L"/mt" )) options.threads = 8;
+    else if (!wcsnicmp( arg, L"/copy:", 6 ))
+        return parse_copy_flags( arg + 6, L"DATSOUX", options.copy_flags, ARRAY_SIZE(options.copy_flags) );
+    else if (!wcsnicmp( arg, L"/dcopy:", 7 ))
+        return parse_copy_flags( arg + 7, L"DATEX", options.dcopy_flags, ARRAY_SIZE(options.dcopy_flags) );
     else if (!wcsnicmp( arg, L"/mt:", 4 ))
     {
         /* the copy runs in one thread; the count only shows in the header, clamped to 1..128 */
@@ -785,6 +830,22 @@ static BOOL parse_option( const WCHAR *arg, struct name_list **list )
     }
     else return FALSE;
     return TRUE;
+}
+
+static BOOL enable_privilege( const WCHAR *name )
+{
+    TOKEN_PRIVILEGES privs;
+    HANDLE token;
+    BOOL ret;
+
+    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token )) return FALSE;
+    privs.PrivilegeCount = 1;
+    privs.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    ret = LookupPrivilegeValueW( NULL, name, &privs.Privileges[0].Luid ) &&
+          AdjustTokenPrivileges( token, FALSE, &privs, 0, NULL, NULL ) &&
+          GetLastError() != ERROR_NOT_ALL_ASSIGNED;
+    CloseHandle( token );
+    return ret;
 }
 
 int __cdecl wmain( int argc, WCHAR *argv[] )
@@ -831,6 +892,16 @@ int __cdecl wmain( int argc, WCHAR *argv[] )
     }
 
     if (!options.no_header) output_header();
+
+    /* copying auditing information needs the right to manage auditing, which only an
+     * elevated administrator has */
+    if (copy_flag( 'U' ) && !enable_privilege( L"SeSecurityPrivilege" ))
+    {
+        output( L"ERROR : You do not have the Manage Auditing user right.\r\n"
+                L"*****  You need this to copy auditing information (/COPY:U or /COPYALL).\r\n\r\n" );
+        output_usage();
+        return EXIT_FATAL;
+    }
 
     attrs = GetFileAttributesW( options.source );
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
