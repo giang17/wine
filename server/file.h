@@ -185,6 +185,7 @@ extern struct object *create_user_data_mapping( struct object *root, struct unic
 extern struct mapping *create_session_mapping( struct object *root, struct unicode_str name,
                                                unsigned int attr, const struct security_descriptor *sd );
 extern void set_session_mapping( struct mapping *mapping );
+extern struct mapping *get_mapping_obj( struct process *process, obj_handle_t handle, unsigned int access );
 
 extern session_shm_t *shared_session;
 extern volatile void *alloc_shared_object( mem_size_t shm_size );

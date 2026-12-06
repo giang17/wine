@@ -22,6 +22,7 @@
 
 #include <assert.h>
 #include <stdarg.h>
+#include <stdlib.h>
 
 #include "ntstatus.h"
 #include "windef.h"
@@ -29,6 +30,7 @@
 #include "ntuser.h"
 
 #include "object.h"
+#include "handle.h"
 #include "file.h"
 #include "request.h"
 #include "thread.h"
@@ -76,6 +78,7 @@ struct window
     unsigned int     is_layered : 1;  /* has layered info been set? */
     unsigned int     is_orphan : 1;   /* is window orphaned */
     unsigned int     set_foreground : 1;/* has window been foreground once */
+    unsigned int     dpi_unset : 1;   /* created before the process DPI awareness was set */
     unsigned int     color_key;       /* color key for a layered window */
     unsigned int     alpha;           /* alpha value for a layered window */
     unsigned int     layered_flags;   /* flags for a layered window */
@@ -86,6 +89,14 @@ struct window
     int              prop_alloc;      /* number of allocated window properties */
     struct property *properties;      /* window properties array */
     window_shm_t    *shared;          /* window in session shared memory */
+    struct mapping  *bitmap_mapping;  /* section holding the bitmap that a layered child window shows */
+    unsigned int     bitmap_serial;   /* serial of that section */
+    int              bitmap_width;    /* width of the bitmap */
+    int              bitmap_height;   /* height of the bitmap */
+    unsigned int     bitmap_flags;    /* ULW_* flags of the bitmap */
+    unsigned int     bitmap_key;      /* color key of the bitmap */
+    unsigned int     bitmap_blend;    /* blend function of the bitmap */
+    unsigned int     bitmap_notified : 1; /* has the owner of the top-level window a change to fetch? */
 };
 
 C_ASSERT( sizeof(window_shm_t) == offsetof(window_shm_t, extra[0]) );
@@ -104,7 +115,8 @@ static const struct object_ops window_ops =
 /* flags that can be set by the client */
 #define PAINT_HAS_SURFACE        SET_WINPOS_PAINT_SURFACE
 #define PAINT_HAS_PIXEL_FORMAT   SET_WINPOS_PIXEL_FORMAT
-#define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT)
+#define PAINT_LAYERED_BITMAP     SET_WINPOS_LAYERED_BITMAP
+#define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT | PAINT_LAYERED_BITMAP)
 /* flags only manipulated by the server */
 #define PAINT_INTERNAL           0x0010  /* internal WM_PAINT pending */
 #define PAINT_ERASE              0x0020  /* needs WM_ERASEBKGND */
@@ -153,6 +165,7 @@ static void window_destroy( struct object *obj )
     free( win->text );
 
     if (win->shared) free_shared_object( win->shared );
+    if (win->bitmap_mapping) release_object( win->bitmap_mapping );
 }
 
 /* retrieve a pointer to a window from its handle */
@@ -473,6 +486,21 @@ static void set_window_monitor_dpi( struct window *win )
         sync_parent_monitor_dpi( child );
 }
 
+/* tell the other processes owning pixel format windows below this one that they have moved */
+static void notify_pixel_format_children( struct window *win )
+{
+    struct window *child;
+
+    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
+    {
+        if (!(child->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))) continue;
+        if ((child->paint_flags & PAINT_HAS_PIXEL_FORMAT) && child->thread &&
+            child->thread->process != current->process)
+            post_message( child->handle, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
+        notify_pixel_format_children( child );
+    }
+}
+
 /* attach or detach the parent window thread input if necessary */
 static void attach_parent_thread( struct window *win, bool attach )
 {
@@ -483,6 +511,51 @@ static void attach_parent_thread( struct window *win, bool attach )
     /* if parent belongs to a different thread and the window isn't top-level, attach / detach the two threads */
     if (attach) attach_thread_input( thread->queue, parent->queue );
     else detach_thread_input( thread->queue, parent->queue, win->desktop );
+}
+
+/* A child window that was given a bitmap through UpdateLayeredWindow() keeps the pixels in a
+ * section (set_window_layered_bitmap).  Below a top-level window of its own process win32u
+ * composes them over the window surface directly; the surface of a top-level window of another
+ * process is out of its reach.  That process is told here that the bitmap, the place or the
+ * visibility of the child has changed, fetches the section (get_window_layered_bitmap) and
+ * composes the bitmap as it does for its own children.  One message is pending at most, unless
+ * forced: the window is about to leave that top-level window. */
+static void notify_layered_bitmap( struct window *win, int force )
+{
+    struct window *top;
+
+    if (!win->bitmap_mapping || !win->thread || !win->parent) return;
+    for (top = win; top->parent && !is_desktop_window( top->parent ); top = top->parent) /* nothing */;
+    if (top == win || !top->thread || top->thread->process == win->thread->process) return;
+    if (win->bitmap_notified && !force) return;
+    win->bitmap_notified = 1;
+    post_message( top->handle, WM_WINE_UPDATELAYEREDCHILD, win->handle, 0 );
+}
+
+/* the same for a window and everything below it */
+static void notify_layered_bitmap_tree( struct window *win )
+{
+    struct window *child;
+
+    notify_layered_bitmap( win, 1 );
+    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
+        notify_layered_bitmap_tree( child );
+}
+
+/* A visible child window of another process than its top-level window is clipped out of the
+ * surface region of that window (clip_pixel_format_children()), and only the owner takes the
+ * region again.  win32u asks it to when it destroys such a window; one that ends with its
+ * thread is destroyed here.  Without the region the owner repaints the place and its flush
+ * stays clipped there: the last picture of a process that is gone stayed in the window. */
+static void notify_foreign_child_gone( struct window *win )
+{
+    struct window *top;
+
+    if (!win->thread || !win->parent || is_desktop_window( win->parent )) return;
+    if (!is_visible( win->parent )) return;  /* hidden with its parent, which told the owner */
+    for (top = win; top->parent && !is_desktop_window( top->parent ); top = top->parent) /* nothing */;
+    if (!top->thread || top->thread->process == win->thread->process) return;
+    post_message( top->handle, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
 }
 
 /* change the parent of a window (or unlink the window if the new parent is NULL) */
@@ -502,14 +575,30 @@ static int set_parent_window( struct window *win, struct window *parent )
 
     if (parent)
     {
-        attach_parent_thread( win, false );
+        /* Windows attaches the thread input of a cross-thread parent for WS_CHILD
+         * windows only: a WS_POPUP window given a parent through SetParent() keeps
+         * its own input, and its activation deactivates the other thread's window
+         * through the foreground switch without waiting for that thread.  Attached,
+         * that window became the "previous" of set_active_window() and the
+         * deactivation a synchronous send -- FL Studio's ilbridge.exe reparents its
+         * plug-in window into FL's frame while FL's main thread waits for the
+         * bridge, and both sat there forever (WineHQ 44827).  Attach and detach are
+         * gated alike, so a popup that was never attached is not detached either
+         * (detach_thread_input would set an error on the request). */
+        bool child = is_child( win );
+
+        if (child) attach_parent_thread( win, false );
         if (win->parent) release_object( win->parent );
         win->parent = (struct window *)grab_object( parent );
-        attach_parent_thread( win, true );
+        if (child) attach_parent_thread( win, true );
         link_window( win, WINPTR_TOP );
 
         if (is_desktop_window( parent )) set_window_monitor_dpi( win );
-        else sync_parent_monitor_dpi( win );
+        else
+        {
+            sync_parent_monitor_dpi( win );
+            win->dpi_unset = parent->dpi_unset;
+        }
 
         if (win->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))
             update_pixel_format_flags( win );
@@ -743,6 +832,7 @@ static struct window *create_window( struct window *parent, struct window *owner
     win->is_layered     = 0;
     win->is_orphan      = 0;
     win->set_foreground = 0;
+    win->dpi_unset      = 0;
     win->text           = NULL;
     win->text_len       = 0;
     win->paint_flags    = 0;
@@ -750,6 +840,14 @@ static struct window *create_window( struct window *parent, struct window *owner
     win->prop_alloc     = 0;
     win->properties     = NULL;
     win->shared         = NULL;
+    win->bitmap_mapping = NULL;
+    win->bitmap_serial  = 0;
+    win->bitmap_width   = 0;
+    win->bitmap_height  = 0;
+    win->bitmap_flags   = 0;
+    win->bitmap_key     = 0;
+    win->bitmap_blend   = 0;
+    win->bitmap_notified = 0;
     win->window_rect = win->visible_rect = win->surface_rect = win->client_rect = empty_rect;
     list_init( &win->children );
     list_init( &win->unlinked );
@@ -1029,7 +1127,14 @@ static void get_window_list( struct desktop *desktop, struct window *win, struct
     }
     else if (!is_desktop_window( win ))  /* siblings starting from specified window */
     {
-        for (child = win; child; child = get_next_window( child ))
+        /* A window that is not linked into its parent's z-order sits in the
+         * parent's unlinked list (set_parent_window() with a NULL parent, the
+         * first step of destroying it from another thread).  Walking from there
+         * towards the end of the children list never gets there: it loops
+         * through the unlinked list, and the server with it. */
+        append_window_to_list( win, thread, 0, handles, count, max_count );
+        if (!win->is_linked) return;
+        for (child = get_next_window( win ); child; child = get_next_window( child ))
             append_window_to_list( child, thread, 0, handles, count, max_count );
     }
     else  /* desktop window siblings */
@@ -1263,6 +1368,8 @@ static struct region *clip_children( struct window *parent, struct window *last,
     {
         if (ptr == last) break;
         if (!is_visible( ptr ) || is_transparent( ptr )) continue;
+        /* the bitmap of a layered child is composed over the surface, the others draw under it */
+        if (ptr->paint_flags & PAINT_LAYERED_BITMAP) continue;
         set_region_rect( tmp, &ptr->visible_rect );
         if (ptr->win_region && !intersect_window_region( tmp, ptr ))
         {
@@ -1299,6 +1406,51 @@ static void set_region_visible_rect( struct region *region, struct window *win )
 }
 
 
+/* a layered window without layered attributes is painted through UpdateLayeredWindow() only */
+static inline int is_ulw_window( const struct window *win )
+{
+    return is_layered( win ) && !win->is_layered;
+}
+
+
+/* A window painted through UpdateLayeredWindow() hands out a one-pixel surface
+ * rect (win32u, apply_window_pos()), which keeps GDI out of it and out of its
+ * children: on Windows such a window shows the bitmap given to
+ * UpdateLayeredWindow() and none of their GDI content.  A child with
+ * WS_EX_NOREDIRECTIONBITMAP has no GDI content on Windows to begin with; the DWM
+ * composes its DirectComposition tree over the layered image (measured on
+ * Windows 10).  Here dcomp delivers that tree with GDI, and a child of another
+ * process paints straight into the top-level's drawable, which the owner's
+ * surface flush leaves alone (clip_pixel_format_children()).  WebView2's GPU
+ * process owns such a child in NinjaTrader 8's WPF chat window.  A child of the
+ * owner's own process would paint into the layered surface instead, which the
+ * next UpdateLayeredWindow() overwrites, so that case keeps the clip. */
+static int composes_over_layered_ancestor( const struct window *win, const struct window *ancestor )
+{
+    if (!(win->shared->info.style.ex & WS_EX_NOREDIRECTIONBITMAP) || !is_ulw_window( ancestor )) return 0;
+    if (!win->thread || !ancestor->thread) return 0;
+    return win->thread->process != ancestor->thread->process;
+}
+
+
+/* set the region to the client rect of an ancestor that clips win, in the ancestor's
+ * parent-relative coordinates; the one-pixel surface rect of a layered ancestor does
+ * not clip a child that composes over it, see composes_over_layered_ancestor() */
+static void set_region_ancestor_client_rect( struct region *region, struct window *ancestor,
+                                             const struct window *win )
+{
+    struct rectangle rect;
+
+    if (!composes_over_layered_ancestor( win, ancestor ))
+    {
+        set_region_client_rect( region, ancestor );
+        return;
+    }
+    intersect_rect( &rect, &ancestor->window_rect, &ancestor->client_rect );
+    set_region_rect( region, &rect );
+}
+
+
 /* get the top-level window to clip against for a given window */
 static inline struct window *get_top_clipping_window( struct window *win )
 {
@@ -1308,10 +1460,22 @@ static inline struct window *get_top_clipping_window( struct window *win )
 }
 
 
+/* A child window that was given a bitmap through UpdateLayeredWindow() shows that bitmap
+ * and nothing else: win32u composes it over the surface of the top-level window when the
+ * surface is flushed.  Neither the window nor the windows below it draw into the surface. */
+static int is_below_layered_bitmap( const struct window *win )
+{
+    for ( ; win->parent && !is_desktop_window( win->parent ); win = win->parent)
+        if (win->paint_flags & PAINT_LAYERED_BITMAP) return 1;
+    return 0;
+}
+
+
 /* compute the visible region of a window, in window coordinates */
 static struct region *get_visible_region( struct window *win, unsigned int flags )
 {
     struct region *tmp = NULL, *region;
+    const struct window *self = win;
     int offset_x, offset_y;
 
     if (!(region = create_empty_region())) return NULL;
@@ -1319,6 +1483,8 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
     /* first check if all ancestors are visible */
 
     if (!is_window_visible( win )) return region;  /* empty region */
+
+    if (is_below_layered_bitmap( win )) return region;  /* empty region */
 
     if (is_desktop_window( win ))
     {
@@ -1330,7 +1496,7 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
 
     if ((flags & DCX_PARENTCLIP) && !is_desktop_window( win->parent ))
     {
-        set_region_client_rect( region, win->parent );
+        set_region_ancestor_client_rect( region, win->parent, win );
         offset_region( region, -win->parent->client_rect.left, -win->parent->client_rect.top );
     }
     else if (flags & DCX_WINDOW)
@@ -1371,7 +1537,7 @@ static struct region *get_visible_region( struct window *win, unsigned int flags
             offset_x += win->client_rect.left;
             offset_y += win->client_rect.top;
             offset_region( region, win->client_rect.left, win->client_rect.top );
-            set_region_client_rect( tmp, win );
+            set_region_ancestor_client_rect( tmp, win, self );
             if (win->win_region && !intersect_window_region( tmp, win )) goto error;
             if (!intersect_region( region, region, tmp )) goto error;
             if (is_region_empty( region )) break;
@@ -1388,9 +1554,46 @@ error:
 }
 
 
+/* A child window never gets a window surface of its own, it draws into the one
+ * of its top-level ancestor.  That only holds while both live in the same
+ * process: for a child of a foreign process update_visible_region() cannot
+ * reach that surface at all, since get_win_ptr( top_win ) returns
+ * WND_OTHER_PROCESS and no surface is bound to the DC.  Its drawing then falls
+ * through to the graphics driver, which hands out the top-level's drawable
+ * across the process boundary, so the child paints straight into it while the
+ * owner still collects into its surface and flushes with a delay.  The surface
+ * holds no content for the child's area, so every flush overlapping it
+ * overwrites the child's pixels with the owner's background.
+ *
+ * This is the same problem a GL or Vulkan child has, and it gets the same
+ * treatment: subtract the child's client rect from the surface region, which
+ * the graphics driver turns into a clip on the flush.  Only the client rect is
+ * subtracted, so the non-client frame around the child stays with the owner.
+ *
+ * WINE_DISABLE_FOREIGN_CHILD_CLIP=1 restores the previous behaviour. */
+static int foreign_child_clip_disabled(void)
+{
+    static int disabled = -1;
+
+    if (disabled < 0)
+    {
+        const char *str = getenv( "WINE_DISABLE_FOREIGN_CHILD_CLIP" );
+        disabled = (str && atoi( str )) ? 1 : 0;
+    }
+    return disabled;
+}
+
+static int child_draws_from_foreign_process( struct window *child, struct process *owner )
+{
+    if (foreign_child_clip_disabled()) return 0;
+    if (!owner || !child->thread) return 0;
+    return child->thread->process != owner;
+}
+
 /* clip all children with a custom pixel format out of the visible region */
 static struct region *clip_pixel_format_children( struct window *parent, struct region *parent_clip,
-                                                  struct region *region, int offset_x, int offset_y )
+                                                  struct region *region, int offset_x, int offset_y,
+                                                  struct process *owner, const struct window *top )
 {
     struct window *ptr;
     struct region *clip = create_empty_region();
@@ -1399,14 +1602,80 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
 
     LIST_FOR_EACH_ENTRY_REV( ptr, &parent->children, struct window, entry )
     {
-        if (!is_visible( ptr ) || is_transparent( ptr )) continue;
+        if (!is_visible( ptr )) continue;
+        /* A window that shows a layered bitmap has no GDI content of its own: its area belongs to
+         * the windows below it, which the walk has already added where they draw into the
+         * surface.  Adding its rect would give the surface the client area of a pixel format
+         * window below it back, and each flush would cover that window's frames with the
+         * surface background; the bitmap goes over those frames when they are presented
+         * (win32u, window_compose_layered_windows()). */
+        if (ptr->paint_flags & PAINT_LAYERED_BITMAP) continue;
+        /* A transparent child does not obscure its parent for GDI painting, but a
+         * child that presents through its own pixel format still owns its client
+         * pixels: skipping it here leaves that area in the surface region, and the
+         * next flush that covers it overwrites what was presented there.  JUCE's
+         * OpenGL native window carries WS_EX_TRANSPARENT (windowIgnoresMouseClicks),
+         * so an embedded JUCE editor flickered with the host's background whenever
+         * the host repainted its whole window.  The same holds for a child that
+         * composes over a layered top-level from another process: Chromium's
+         * "Intermediate D3D Window" carries WS_EX_TRANSPARENT.
+         *
+         * A transparent child still has to be descended into, though: a foreign
+         * window below it draws into our drawable just the same.  WinForms gives a
+         * control with BackColor=Transparent WS_EX_TRANSPARENT, and Power BI Desktop
+         * hosts each of its WebView2 views in such a control; skipping the whole
+         * subtree left the browser windows in the surface region, so the full-window
+         * erase of the form's Refresh() on every step of its own title-bar drag was
+         * flushed over what the GPU process had drawn there.  The transparent child
+         * itself is neither added nor subtracted, only its subtree is walked. */
+        if (is_transparent( ptr ) &&
+            !(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD)) &&
+            !composes_over_layered_ancestor( ptr, top ))
+        {
+            if (foreign_child_clip_disabled()) continue;
+            set_region_rect( clip, &ptr->client_rect );
+            if (ptr->win_region && !intersect_window_region( clip, ptr )) break;
+            offset_region( clip, offset_x, offset_y );
+            if (!intersect_region( clip, clip, parent_clip )) break;
+            if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
+                                             offset_y + ptr->client_rect.top, owner, top ))
+                break;
+            continue;
+        }
+
         /* add the visible rect */
         set_region_rect( clip, &ptr->visible_rect );
         if (ptr->win_region && !intersect_window_region( clip, ptr )) break;
         offset_region( clip, offset_x, offset_y );
         if (!intersect_region( clip, clip, parent_clip )) break;
         if (!union_region( region, region, clip )) break;
-        if (!(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))) continue;
+
+        /* a child of a foreign process draws into our drawable behind our back,
+         * exactly like a pixel format child - subtract it for the same reason.
+         * The whole foreign subtree lives inside the rect removed here, so there
+         * is nothing below it left to clip. */
+        if (child_draws_from_foreign_process( ptr, owner ))
+        {
+            set_region_rect( clip, &ptr->client_rect );
+            if (ptr->win_region && !intersect_window_region( clip, ptr )) break;
+            offset_region( clip, offset_x, offset_y );
+            if (!intersect_region( clip, clip, parent_clip )) break;
+            if (!subtract_region( region, region, clip )) break;
+            continue;
+        }
+
+        /* The descent below is normally taken only for a subtree known to hold a
+         * pixel format child, since PAINT_PIXEL_FORMAT_CHILD is maintained on the
+         * parents.  There is no equivalent flag for "a foreign window hangs below
+         * me", and a foreign child need not be a direct child of the top-level,
+         * so descend unconditionally.  This costs one tree walk per surface
+         * region recomputation - server-local pointer chasing on geometry
+         * changes, not per frame.  A parent flag maintained like
+         * PAINT_PIXEL_FORMAT_CHILD would avoid it and is the natural next step if
+         * this ever shows up in a profile. */
+        if (!(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD)) &&
+            foreign_child_clip_disabled())
+            continue;
 
         /* subtract the client rect if it uses a custom pixel format */
         set_region_rect( clip, &ptr->client_rect );
@@ -1417,11 +1686,43 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
             break;
 
         if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
-                                         offset_y + ptr->client_rect.top ))
+                                         offset_y + ptr->client_rect.top, owner, top ))
             break;
     }
     free_region( clip );
     return region;
+}
+
+
+/* subtract the client area of the pixel format windows below a window from its region,
+ * in window coordinates */
+static int clip_pixel_format_descendants( struct window *parent, struct region *parent_clip,
+                                          struct region *region, int offset_x, int offset_y )
+{
+    struct window *ptr;
+    struct region *clip;
+    int ret = 1;
+
+    LIST_FOR_EACH_ENTRY( ptr, &parent->children, struct window, entry )
+    {
+        if (!is_visible( ptr )) continue;
+        if (!(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))) continue;
+        if (!(clip = create_empty_region())) return 0;
+        set_region_rect( clip, &ptr->client_rect );
+        if (ptr->win_region && !intersect_window_region( clip, ptr )) ret = 0;
+        if (ret)
+        {
+            offset_region( clip, offset_x, offset_y );
+            if (!intersect_region( clip, clip, parent_clip )) ret = 0;
+        }
+        if (ret && (ptr->paint_flags & PAINT_HAS_PIXEL_FORMAT) && !subtract_region( region, region, clip ))
+            ret = 0;
+        if (ret) ret = clip_pixel_format_descendants( ptr, clip, region, offset_x + ptr->client_rect.left,
+                                                      offset_y + ptr->client_rect.top );
+        free_region( clip );
+        if (!ret) return 0;
+    }
+    return 1;
 }
 
 
@@ -1440,7 +1741,16 @@ static struct region *get_surface_region( struct window *win )
     set_region_rect( clip, &win->client_rect );
     if (win->win_region && !intersect_window_region( clip, win )) goto error;
 
-    if ((win->paint_flags & PAINT_HAS_PIXEL_FORMAT) && !subtract_region( region, region, clip ))
+    /* A layered window without layered attributes shows what UpdateLayeredWindow()
+     * put into its surface and nothing else.  A client window that a swap chain
+     * created on it is rendered offscreen (winex11, needs_offscreen_rendering()),
+     * so its pixel format does not take the client area away from the surface:
+     * WPF renders such a window through Direct3D 9 and hands each frame to
+     * UpdateLayeredWindow().  Children drawn by another process or through their
+     * own pixel format are still subtracted below; NinjaTrader 8's chat window
+     * is a WPF layered window around a WebView2 child of another process. */
+    if ((win->paint_flags & PAINT_HAS_PIXEL_FORMAT) && !is_ulw_window( win ) &&
+        !subtract_region( region, region, clip ))
         goto error;
 
     /* clip children */
@@ -1452,7 +1762,8 @@ static struct region *get_surface_region( struct window *win )
     }
     else offset_x = offset_y = 0;
 
-    if (!clip_pixel_format_children( win, clip, region, offset_x, offset_y )) goto error;
+    if (!clip_pixel_format_children( win, clip, region, offset_x, offset_y,
+                                     win->thread ? win->thread->process : NULL, win )) goto error;
 
     free_region( clip );
     return region;
@@ -1977,6 +2288,21 @@ static struct region *expose_window( struct window *win, const struct rectangle 
 
 
 /* set the window and client rectangles, updating the update region if necessary */
+/* invalidate the windows of other processes in a window tree: what they drew is not in the
+ * surface of the process that owns the top-level window, so it does not move with a window */
+static void redraw_foreign_windows( struct window *win, struct process *owner )
+{
+    struct window *child;
+
+    if (win->thread && win->thread->process != owner)
+    {
+        redraw_window( win, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN, 0 );
+        return;
+    }
+    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
+        if (is_visible( child )) redraw_foreign_windows( child, owner );
+}
+
 static void set_window_pos( struct window *win, struct window *previous,
                             unsigned int swp_flags, const struct rectangle *window_rect,
                             const struct rectangle *client_rect, const struct rectangle *visible_rect,
@@ -2003,6 +2329,11 @@ static void set_window_pos( struct window *win, struct window *previous,
     win->surface_rect = *surface_rect;
     win->client_rect  = *client_rect;
     if (!(swp_flags & SWP_NOZORDER) && win->parent) zorder_changed |= link_window( win, previous );
+
+    if ((win->paint_flags & PAINT_PIXEL_FORMAT_CHILD) &&
+        (memcmp( window_rect, &old_window_rect, sizeof(old_window_rect) ) ||
+         memcmp( client_rect, &old_client_rect, sizeof(old_client_rect) )))
+        notify_pixel_format_children( win );
 
     SHARED_WRITE_BEGIN( win->shared, window_shm_t )
     {
@@ -2081,6 +2412,13 @@ static void set_window_pos( struct window *win, struct window *previous,
 
     if (swp_flags & SWP_NOREDRAW) goto done;  /* do not repaint anything */
 
+    if (!is_toplevel( win ) && (window_rect->left != old_window_rect.left ||
+                                window_rect->top != old_window_rect.top))
+    {
+        struct window *top = get_top_clipping_window( win );
+        if (top->thread) redraw_foreign_windows( win, top->thread->process );
+    }
+
     /* expose the whole non-client area if it changed in any way */
 
     if (swp_flags & SWP_NOCOPYBITS)
@@ -2152,6 +2490,7 @@ static void set_window_pos( struct window *win, struct window *previous,
 done:
     if (old_vis_rgn) free_region( old_vis_rgn );
     if (exposed_rgn) free_region( exposed_rgn );
+    notify_layered_bitmap( win, 0 );
     clear_error();  /* we ignore out of memory errors once the new rects have been set */
 }
 
@@ -2195,11 +2534,21 @@ void free_window_handle( struct window *win )
 
     assert( win->handle );
 
+    /* the owner of a top-level window of another process stops composing its bitmap; this is
+     * also where a window ends that its process left behind */
+    if (win->bitmap_mapping)
+    {
+        notify_layered_bitmap( win, 1 );
+        release_object( win->bitmap_mapping );
+        win->bitmap_mapping = NULL;
+    }
+
     /* hide the window */
     if (is_window_visible(win))
     {
         struct region *vis_rgn = get_visible_region( win, DCX_WINDOW );
 
+        notify_foreign_child_gone( win );
         SHARED_WRITE_BEGIN( win->shared, window_shm_t )
         {
             shared->info.style.ws &= ~WS_VISIBLE;
@@ -2329,7 +2678,7 @@ DECL_HANDLER(create_window)
     if (!atom) atom = find_atom( table, cls_name );
 
     if (!(win = create_window( parent, owner, atom, req->class_instance,
-                               req->dpi_context, req->dpi, req->scale )))
+                               req->dpi_context & ~NTUSER_DPI_CONTEXT_FLAG_PROCESS, req->dpi, req->scale )))
         return;
     info.wndproc = get_class_wndproc( win->class, &ansi );
 
@@ -2345,6 +2694,10 @@ DECL_HANDLER(create_window)
         }
     }
     SHARED_WRITE_END;
+
+    /* a window created while the process DPI awareness is unset takes the awareness once it is set
+     * (set_process_dpi_awareness); a child follows its parent */
+    win->dpi_unset = is_toplevel( win ) ? !!(req->dpi_context & NTUSER_DPI_CONTEXT_FLAG_PROCESS) : win->parent->dpi_unset;
 
     reply->handle      = win->handle;
     reply->parent      = win->parent ? win->parent->handle : 0;
@@ -2405,7 +2758,39 @@ DECL_HANDLER(set_parent)
     }
     reply->old_parent  = win->parent->handle;
     reply->full_parent = parent ? parent->handle : 0;
-    set_parent_window( win, parent );
+    notify_layered_bitmap_tree( win );  /* the old top-level window */
+    if (set_parent_window( win, parent ) && parent) notify_layered_bitmap_tree( win );
+}
+
+
+/* set the process DPI awareness context: windows created while it was unset take it now, as on Windows
+ * (Windows 10 22H2, measured: every window of the process created before the call, whatever the thread
+ * context it was created under, reports the process awareness afterwards; a window that already had a
+ * higher awareness keeps it) */
+DECL_HANDLER(set_process_dpi_awareness)
+{
+    unsigned int context = req->dpi_context, awareness = NTUSER_DPI_CONTEXT_GET_AWARENESS( context );
+    struct process *process = current->process;
+    user_handle_t handle = 0;
+    struct window *win, *top;
+
+    /* a per-monitor context is stored as version 1, as for a new window */
+    if (NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( context )) context = NTUSER_DPI_PER_MONITOR_AWARE;
+
+    while ((win = next_user_handle( &handle, NTUSER_OBJ_WINDOW )))
+    {
+        if (!win->dpi_unset) continue;
+        /* the awareness of a child is that of its top-level window, including one of another process */
+        for (top = win; !is_toplevel( top ); top = top->parent) ;
+        if (!top->thread || top->thread->process != process) continue;
+        win->dpi_unset = 0;
+        if (NTUSER_DPI_CONTEXT_GET_AWARENESS( win->shared->dpi_context ) >= awareness) continue;
+        SHARED_WRITE_BEGIN( win->shared, window_shm_t )
+        {
+            shared->dpi_context = context;
+        }
+        SHARED_WRITE_END;
+    }
 }
 
 
@@ -2701,7 +3086,8 @@ DECL_HANDLER(get_class_windows)
         if (!parent) parent = get_desktop_window( current );
         if (!(win = get_window( req->child ))) return;
         if (win->parent != parent) return;
-        if (!(win = get_next_window( win ))) return;
+        /* an unlinked window has no successor in the z-order, see get_window_list() */
+        if (!win->is_linked || !(win = get_next_window( win ))) return;
     }
     else if (parent && !(win = get_first_child( parent ))) return;
 
@@ -2833,8 +3219,8 @@ DECL_HANDLER(set_window_pos)
         if (previous == win) flags |= SWP_NOZORDER;  /* nothing to do */
     }
 
-    /* windows that use UpdateLayeredWindow don't trigger repaints */
-    if (is_layered( win ) && !win->is_layered) flags |= SWP_NOREDRAW;
+    /* top-level windows that use UpdateLayeredWindow don't trigger repaints */
+    if (is_layered( win ) && !win->is_layered && is_toplevel( win )) flags |= SWP_NOREDRAW;
 
     /* window rectangle must be ordered properly */
     if (req->window.right < req->window.left || req->window.bottom < req->window.top)
@@ -3010,6 +3396,23 @@ DECL_HANDLER(get_visible_region)
     if ((region = get_visible_region( win, req->flags )))
     {
         struct rectangle *data;
+
+        /* a process that doesn't own the surface draws straight into the top-level window,
+         * keep it out of the pixel format windows below */
+        if (!top->thread || top->thread->process != current->process)
+        {
+            struct region *clip = create_empty_region();
+            int offset_x = win->client_rect.left - win->window_rect.left;
+            int offset_y = win->client_rect.top - win->window_rect.top;
+
+            if (clip)
+            {
+                set_region_rect( clip, &win->client_rect );
+                offset_region( clip, -win->window_rect.left, -win->window_rect.top );
+                clip_pixel_format_descendants( win, clip, region, offset_x, offset_y );
+                free_region( clip );
+            }
+        }
         map_win_region_to_screen( win, region );
         data = get_region_data_and_free( region, get_reply_max_size(), &reply->total_size );
         if (data) set_reply_data_ptr( data, reply->total_size );
@@ -3198,6 +3601,13 @@ void set_window_rect_visible( user_handle_t window, struct rectangle rect )
             if (!rect_in_region( ptr->win_region, &tmp )) continue;
         }
         /* found a window obscuring the rectangle, now move win above this one */
+        /* never above a window it owns: win32 keeps owned windows above their owner, a window
+         * manager that raised the owner over them disagrees with win32, not the other way round */
+        if (ptr->owner == win->handle) break;
+        /* nor above a window with the same owner when both have WS_EX_APPWINDOW: the X11 driver
+         * gives them no WM_TRANSIENT_FOR, so their order changes only through win32, and under a
+         * compositor a freshly mapped window is exposed in full whatever the stacking */
+        if (win->owner && ptr->owner == win->owner && (win->shared->info.style.ex & ptr->shared->info.style.ex & WS_EX_APPWINDOW)) break;
         /* making sure to not violate the topmost rule */
         if (!is_topmost( ptr ) || is_topmost( win ))
         {
@@ -3424,4 +3834,80 @@ DECL_HANDLER(set_window_layered_info)
         if (!was_layered) redraw_window( win, 0, RDW_ALLCHILDREN | RDW_INVALIDATE | RDW_ERASE | RDW_FRAME, 0 );
     }
     else set_win32_error( ERROR_INVALID_WINDOW_HANDLE );
+}
+
+
+/* set the bitmap that a child window shows through UpdateLayeredWindow() */
+DECL_HANDLER(set_window_layered_bitmap)
+{
+    static unsigned int serial;
+    struct window *win = get_window( req->handle );
+    struct mapping *mapping;
+
+    if (!win) return;
+    if (!win->thread || win->thread->process != current->process || is_desktop_window( win ))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+        return;
+    }
+    if (!req->mapping)
+    {
+        if (!win->bitmap_mapping) return;
+        notify_layered_bitmap( win, 1 );
+        release_object( win->bitmap_mapping );
+        win->bitmap_mapping = NULL;
+        return;
+    }
+    if (req->width <= 0 || req->height <= 0)
+    {
+        set_error( STATUS_INVALID_PARAMETER );
+        return;
+    }
+    if (!(mapping = get_mapping_obj( current->process, req->mapping, SECTION_MAP_READ ))) return;
+    if (mapping != win->bitmap_mapping)
+    {
+        if (win->bitmap_mapping) release_object( win->bitmap_mapping );
+        win->bitmap_mapping = mapping;
+        if (!++serial) serial++;  /* a caller without a section asks with 0 */
+        win->bitmap_serial = serial;
+    }
+    else release_object( mapping );
+
+    win->bitmap_width  = req->width;
+    win->bitmap_height = req->height;
+    win->bitmap_flags  = req->flags;
+    win->bitmap_key    = req->color_key;
+    win->bitmap_blend  = req->blend;
+    notify_layered_bitmap( win, 0 );
+}
+
+
+/* retrieve the bitmap that a child window of another process shows below a top-level window
+ * of the calling process */
+DECL_HANDLER(get_window_layered_bitmap)
+{
+    struct window *top, *win = get_window( req->handle );
+
+    if (!win) return;
+    win->bitmap_notified = 0;
+    for (top = win; top->parent && !is_desktop_window( top->parent ); top = top->parent) /* nothing */;
+    if (!win->bitmap_mapping || !win->is_linked || top == win ||
+        !top->thread || top->thread->process != current->process)
+    {
+        set_error( STATUS_NOT_FOUND );
+        return;
+    }
+    if (req->serial != win->bitmap_serial &&
+        !(reply->mapping = alloc_handle( current->process, win->bitmap_mapping,
+                                         SECTION_MAP_READ | SECTION_MAP_WRITE, 0 )))
+        return;
+    reply->serial    = win->bitmap_serial;
+    reply->width     = win->bitmap_width;
+    reply->height    = win->bitmap_height;
+    reply->flags     = win->bitmap_flags;
+    reply->color_key = win->bitmap_key;
+    reply->blend     = win->bitmap_blend;
+    reply->parent    = win->parent->handle;
+    reply->window    = win->window_rect;
+    reply->visible   = is_visible( win );
 }
