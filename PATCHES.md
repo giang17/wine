@@ -19,7 +19,7 @@ and run stable in production use.
 | Branch | Description |
 |--------|-------------|
 | `d2d1-dcomp-11.0` | **Recommended for stable users.** Full stack on Wine 11.0 stable: D2D1 + DComp + DWrite + WineD3D performance + winex11. Actively maintained. |
-| `d2d1-dcomp-11.<N>` (newest devel) | **Recommended for devel / rolling-release users** (e.g. `wine-tkg-dev`). The same full stack as `d2d1-dcomp-11.0`, rebased onto the latest WineHQ devel tag and rolled forward roughly every 2 weeks. **Use the highest-numbered `d2d1-dcomp-11.*` branch**: it is always the current rolling base; lower-numbered ones are previous snapshots, superseded. Plugin-tested by the maintainer before each push. |
+| `d2d1-dcomp-<version>` (newest devel) | **Recommended for devel / rolling-release users** (e.g. `wine-tkg-dev`). The same full stack as `d2d1-dcomp-11.0`, rebased onto the latest WineHQ devel tag or release candidate and rolled forward with each new one. The branch is named after its base tag: `wine-11.23` gives `d2d1-dcomp-11.23`, `wine-12.0-rc1` gives `d2d1-dcomp-12.0-rc1`. **Use the branch of the newest tag**: it is always the current rolling base; older ones are previous snapshots, superseded. Plugin-tested by the maintainer before each push. |
 | `d2d1-v6` | **Deprecated** (last update 2026-02-14). The original upstream-targeted D2D1-only series; superseded by the D2D1 work in `d2d1-dcomp-11.0`. Kept for reference. |
 
 ## Full Stack (Branch: `d2d1-dcomp-11.0`)

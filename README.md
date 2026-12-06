@@ -23,7 +23,7 @@
 +--[ release info ]----------------------------------------------------------+
 |  repository ...... github.com/giang17/wine                                 |
 |  stable .......... d2d1-dcomp-11.0 on Wine 11.0, default branch            |
-|  rolling ......... d2d1-dcomp-11.<N> on the newest WineHQ devel tag        |
+|  rolling ......... d2d1-dcomp-<version> on the newest WineHQ devel tag     |
 |  release builds .. x86_64 Linux, glibc 2.35+, both PE architectures        |
 |  license ......... GNU LGPL, the same as Wine                              |
 +----------------------------------------------------------------------------+
@@ -110,10 +110,11 @@
 |                       Most users. Stable, maintained, the default branch   |
 |                       and the source of the release builds.                |
 |                                                                            |
-|  d2d1-dcomp-11.<N>    base newest WineHQ devel tag                         |
+|  d2d1-dcomp-<version> base newest WineHQ devel tag                         |
 |                       Rolling-release setups. Rebased onto each devel tag  |
-|                       about every two weeks; always take the highest       |
-|                       number.                                              |
+|                       and release candidate and named after it:            |
+|                       wine-12.0-rc1 gives d2d1-dcomp-12.0-rc1. Always      |
+|                       take the newest.                                     |
 +----------------------------------------------------------------------------+
 
 +--[ verify ]----------------------------------------------------------------+
