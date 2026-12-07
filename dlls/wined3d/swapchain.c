@@ -413,6 +413,58 @@ ULONG CDECL wined3d_swapchain_incref(struct wined3d_swapchain *swapchain)
     return refcount;
 }
 
+/* Contexts hold a bare pointer to the swapchain they last drew to, and the
+ * front and back buffers hold one to the swapchain they belong to.  Neither
+ * is counted, and wined3d_context_gl_activate() copies the texture's pointer
+ * into the context whenever the context is acquired for a texture of another
+ * swapchain.  Both are cleared here before the swapchain is destroyed; a
+ * context whose swapchain is NULL keeps the device context it holds until it
+ * is activated for a live swapchain again.
+ *
+ * This runs on the command stream thread.  Draining the stream and clearing
+ * the contexts on the application's thread leaves a window: the command
+ * stream thread acquires a context on its own account while the stream is
+ * empty (wined3d_cs_flush_idle(), poll_queries()) and for the map queue, each
+ * time for the context's current render target.  When the application's last
+ * draw went to a back buffer of this swapchain, that acquire attached the
+ * context to the swapchain again, after it had been cleared and before
+ * wined3d_swapchain_cleanup() detached the buffers, and the context then
+ * read win_handle, dc and the present rule out of freed memory on every
+ * acquire.
+ *
+ * Pro Tools 2026.11 releases the swapchain of its splash screen right after
+ * the last frame was drawn into the back buffer; the idle flush followed
+ * within the same millisecond, and the start ended with an access violation
+ * in wined3d_swapchain_gdi_present_forced() in 4 of 10 runs.  A program that
+ * releases 200 swapchains that way left 96 to 97 contexts on a freed
+ * swapchain (issue 705).
+ *
+ * With the buffers detached first nothing leads to the swapchain any more,
+ * and the commands of the stream run one after the other, so no acquire can
+ * come between the two steps or read the pointer while it is cleared. */
+static void wined3d_swapchain_detach_cs(void *object)
+{
+    struct wined3d_swapchain *swapchain = object;
+    struct wined3d_device *device = swapchain->device;
+    unsigned int i;
+
+    if (swapchain->front_buffer)
+        wined3d_texture_set_swapchain(swapchain->front_buffer, NULL);
+    if (swapchain->back_buffers)
+    {
+        for (i = 0; i < swapchain->state.desc.backbuffer_count; ++i)
+            wined3d_texture_set_swapchain(swapchain->back_buffers[i], NULL);
+    }
+
+    for (i = 0; i < device->context_count; ++i)
+    {
+        if (device->contexts[i]->swapchain != swapchain)
+            continue;
+        TRACE("Clearing swapchain %p from context %p.\n", swapchain, device->contexts[i]);
+        device->contexts[i]->swapchain = NULL;
+    }
+}
+
 ULONG CDECL wined3d_swapchain_decref(struct wined3d_swapchain *swapchain)
 {
     unsigned int refcount = InterlockedDecrement(&swapchain->ref);
@@ -422,47 +474,14 @@ ULONG CDECL wined3d_swapchain_decref(struct wined3d_swapchain *swapchain)
     if (!refcount)
     {
         struct wined3d_device *device;
-        unsigned int i;
 
         wined3d_mutex_lock();
 
         device = swapchain->device;
         if (device->swapchain_count && device->swapchains[0] == swapchain)
             wined3d_device_uninit_3d(device);
+        wined3d_cs_destroy_object(device->cs, wined3d_swapchain_detach_cs, swapchain);
         wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
-
-        /* Contexts hold a bare pointer to the swapchain they last drew to, set
-         * in wined3d_context_gl_activate() whenever a texture belongs to a
-         * different one.  Nothing used to clear it when the swapchain went
-         * away first, and the context is not destroyed with it: only
-         * wined3d_context_gl_destroy() ever resets the field, which is exactly
-         * where the long-standing FIXME asking for this pointer to disappear
-         * sits.  A context that outlives its swapchain then keeps reading
-         * win_handle and dc out of freed memory on every acquire.
-         *
-         * The reads are not harmless in practice.  What comes back decides the
-         * code path: with a recycled NULL in win_handle the pixel format call
-         * goes through and prints an error per acquire, with garbage in it the
-         * window comparison fails one line earlier and the same defect passes
-         * silently.  A measurement on the same binary produced 6525, 4 and 0
-         * occurrences in three runs for that reason alone.
-         *
-         * Clearing the field here is safe: every reader either tests it first
-         * (wined3d_context_gl_update_window(), wined3d_context_gl_activate())
-         * or runs while the context is being created and the swapchain is
-         * known good (wined3d_context_gl_init()).  A context whose swapchain
-         * is NULL simply keeps the device context it currently holds until it
-         * is activated for a live swapchain again.
-         *
-         * The command stream has been drained above and the wined3d mutex is
-         * held, so no CS work can touch device->contexts while this runs. */
-        for (i = 0; i < device->context_count; ++i)
-        {
-            if (device->contexts[i]->swapchain != swapchain)
-                continue;
-            TRACE("Clearing swapchain %p from context %p.\n", swapchain, device->contexts[i]);
-            device->contexts[i]->swapchain = NULL;
-        }
 
         if (swapchain->dc)
             wined3d_release_dc(swapchain->win_handle, swapchain->dc);
