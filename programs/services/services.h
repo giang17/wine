@@ -64,6 +64,12 @@ struct service_entry
     BOOL marked_for_delete;
     BOOL is_wow64;
     BOOL delayed_autostart;
+    DWORD failure_reset_period;        /* failure actions; the count is 0 if there are none */
+    DWORD failure_action_count;
+    SC_ACTION *failure_actions;
+    DWORD failure_strings_given[2];    /* written to the registry with the actions, see failure_actions_header */
+    LPWSTR reboot_msg;
+    LPWSTR failure_command;
     struct list handles;
 };
 
@@ -87,6 +93,7 @@ DWORD service_create(LPCWSTR name, struct service_entry **entry);
 BOOL validate_service_name(LPCWSTR name);
 BOOL validate_service_config(struct service_entry *entry);
 DWORD save_service_config(struct service_entry *entry);
+DWORD save_service_failure_actions(struct service_entry *entry);
 void free_service_entry(struct service_entry *entry);
 struct service_entry *grab_service(struct service_entry *service);
 void release_service(struct service_entry *service);
