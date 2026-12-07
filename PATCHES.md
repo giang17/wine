@@ -2952,9 +2952,10 @@ This is the recommended branch. What it changes, by subsystem:
   report success like the existing `PowerWriteACValueIndex()`, with the parameter checks and the
   `LocalAlloc()` buffer of Windows, but store no scheme; concrt140 exports the thirteen
   `Concurrency::*EventGuid` data objects with the values of Windows 10; user32 gains
-  `GetPointerFrameTouchInfo()`, `GetPointerFrameTouchInfoHistory()`, `GetPointerPenInfoHistory()`
-  and `SkipPointerFrameMessages()` as stubs like their neighbours (needed by the plug-in
-  Pro Tools Sketch). A static check of the 971 modules under `Program Files\Avid` and
+  `SkipPointerFrameMessages()` as a stub like its neighbours (needed by the plug-in Pro Tools
+  Sketch; `GetPointerFrameTouchInfo()`, `GetPointerFrameTouchInfoHistory()` and
+  `GetPointerPenInfoHistory()`, stubs on the 11.0 branch, are implemented upstream since
+  `564cae8afa3`). A static check of the 971 modules under `Program Files\Avid` and
   `Common Files\Avid` (`scripts/pe-import-check.py`) finds no missing export in such a table
   any more; Pro Tools reaches its dashboard and creates a session (issue 704)
 - **crypt32**: verifying a signature hashes the signed attributes in the order the signer
