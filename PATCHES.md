@@ -91,7 +91,12 @@ This is the recommended branch. What it changes, by subsystem:
   2026.11 creates the bitmap of its windows that way, then drew the NULL bitmap in `WM_PAINT`
   (which faults on Windows as well) and showed black windows. Windows 10 22H2 returns a bitmap
   for all three surface interfaces and `E_INVALIDARG` for `IDXGIResource`; so does the fork now
-  (issue 704)
+  (issue 704). A bitmap shared with bitmap properties took its options from the surface only
+  for the first two interfaces; shared as `IDXGISurface2` it was `TARGET | CANNOT_DRAW`, and
+  `DrawBitmap()` of it left the target unchanged. Pro Tools draws its splash screen into a
+  texture of its own and brings it into the back buffer that way: the splash stayed black.
+  On Windows 10 22H2 a bitmap shared from a render-target texture has the options `TARGET`
+  for all three interfaces and draws; so it does in the fork now (issue 705)
 - **D2D1 straight edges stored as curves**: SVG exports often store a straight edge as a
   cubic Bézier with both control points on the chord. Filled, such a piece became a curve
   triangle of next to no area, and the skirt that carries its antialiasing ramp past the curve
@@ -2889,6 +2894,20 @@ This is the recommended branch. What it changes, by subsystem:
   3.7 and 4.0 % for 14.3 and 14.4 %. KORG's Trinity, which takes the same present path and
   issues the draws of a frame without a pause, is unchanged at 66 frames per second. A
   swap chain that swaps is not flushed. `WINE_D3D_IDLE_FLUSH=0` turns it off (issue 634)
+- **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
+  contexts from it on the command stream thread, before it is destroyed. A context keeps a
+  pointer to the swap chain it last drew to and takes it from the texture whenever it is
+  acquired for a texture of another swap chain. The release drained the command stream and
+  cleared the contexts on the application's thread; the command stream thread, idle from
+  that moment, flushes the context (issue 634) and acquires it for its current render
+  target, and when that was a back buffer of the swap chain being released, the context was
+  attached to it again and read freed memory on every acquire from then on. Pro Tools
+  2026.11 releases the swap chain of its splash screen right after drawing the last frame;
+  with the splash drawn (issue 705, above) it ended during start in 4 of 10 runs with an
+  access violation on the command stream thread, in none of 13 now. A program that releases
+  200 swap chains, each right after a Direct2D draw that was not presented, left 96 to 97
+  contexts on a freed swap chain per run, none in five runs now (64- and 32-bit); the dxgi,
+  d2d1 and d3d9 device tests fail at the same lines as before (issue 705)
 - **opengl32 (WoW64)**: the Vulkan mapping behind a persistently mappable GL buffer is kept
   for the lifetime of the buffer instead of being created and destroyed around every
   `glMapBufferRange()`/`glUnmapBuffer()` pair. 32-bit wined3d does not keep its buffer
