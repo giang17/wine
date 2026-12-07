@@ -606,6 +606,7 @@ typedef BOOL (*x11drv_event_handler)( HWND hwnd, XEvent *event );
 #define MAX_EVENT_HANDLERS 128
 
 extern void X11DRV_register_event_handler( int type, x11drv_event_handler handler, const char *name );
+extern void xdnd_drop( HWND hwnd, Window source, Window target );
 
 extern BOOL X11DRV_ButtonPress( HWND hwnd, XEvent *event );
 extern BOOL X11DRV_ButtonRelease( HWND hwnd, XEvent *event );
@@ -638,7 +639,8 @@ enum x11drv_window_messages
     WM_X11DRV_UPDATE_CLIPBOARD = WM_WINE_FIRST_DRIVER_MSG,
     WM_X11DRV_SET_WIN_REGION,
     WM_X11DRV_DELETE_TAB,
-    WM_X11DRV_ADD_TAB
+    WM_X11DRV_ADD_TAB,
+    WM_X11DRV_XDND_DROP
 };
 
 /* _NET_WM_STATE properties that we keep track of */
