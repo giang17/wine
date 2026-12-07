@@ -311,6 +311,7 @@ static struct if_entry *add_entry( UINT index, char *name )
 static unsigned int update_if_table( void )
 {
     struct if_nameindex *indices, *entry;
+    struct if_entry *cur, *next;
     unsigned int append_count = 0;
 
     indices = if_nameindex();
@@ -318,6 +319,19 @@ static unsigned int update_if_table( void )
     {
         ERR( "if_nameindex failed, errno %d.\n", errno );
         return 0;
+    }
+
+    /* Forget the interfaces that are gone, an index that has another name now included. */
+    LIST_FOR_EACH_ENTRY_SAFE( cur, next, &if_list, struct if_entry, entry )
+    {
+        for (entry = indices; entry->if_index; entry++)
+            if (entry->if_index == cur->if_index && !strcmp( entry->if_name, cur->if_unix_name )) break;
+        if (entry->if_index) continue;
+
+        TRACE( "interface %u %s is gone.\n", cur->if_index, debugstr_a(cur->if_unix_name) );
+        list_remove( &cur->entry );
+        free( cur->if_name );
+        free( cur );
     }
 
     for (entry = indices; entry->if_index; entry++)
@@ -328,6 +342,32 @@ static unsigned int update_if_table( void )
 
     if_freenameindex( indices );
     return append_count;
+}
+
+/* An entry stands for the interface that has both its index and its name. */
+static BOOL entry_is_current( const struct if_entry *entry )
+{
+    char name[IF_NAMESIZE];
+
+    return if_indextoname( entry->if_index, name ) && !strcmp( name, entry->if_unix_name );
+}
+
+static struct if_entry *get_entry_from_index( UINT index )
+{
+    struct if_entry *entry = find_entry_from_index( index );
+
+    if (entry && entry_is_current( entry )) return entry;
+    update_if_table();
+    return find_entry_from_index( index );
+}
+
+static struct if_entry *get_entry_from_luid( const NET_LUID *luid )
+{
+    struct if_entry *entry = find_entry_from_luid( luid );
+
+    if (entry && entry_is_current( entry )) return entry;
+    update_if_table();
+    return find_entry_from_luid( luid );
 }
 
 static void if_counted_string_init( IF_COUNTED_STRING *str, const WCHAR *value )
@@ -544,12 +584,7 @@ static NTSTATUS ifinfo_get_all_parameters( const void *key, UINT key_size, void 
 
     pthread_mutex_lock( &if_list_lock );
 
-    if (!(entry = find_entry_from_luid( (const NET_LUID *)key )))
-    {
-        update_if_table();
-        entry = find_entry_from_luid( (const NET_LUID *)key );
-    }
-    if (entry)
+    if ((entry = get_entry_from_luid( (const NET_LUID *)key )))
     {
         ifinfo_fill_entry( entry, NULL, rw_data, dynamic_data, static_data );
         status = STATUS_SUCCESS;
@@ -608,12 +643,7 @@ static NTSTATUS ifinfo_get_parameter( const void *key, UINT key_size, UINT param
 
     pthread_mutex_lock( &if_list_lock );
 
-    if (!(entry = find_entry_from_luid( (const NET_LUID *)key )))
-    {
-        update_if_table();
-        entry = find_entry_from_luid( (const NET_LUID *)key );
-    }
-    if (entry)
+    if ((entry = get_entry_from_luid( (const NET_LUID *)key )))
     {
         switch (param_type)
         {
@@ -644,12 +674,7 @@ static NTSTATUS index_luid_get_parameter( const void *key, UINT key_size, UINT p
 
     pthread_mutex_lock( &if_list_lock );
 
-    if (!(entry = find_entry_from_index( *(UINT *)key )))
-    {
-        update_if_table();
-        entry = find_entry_from_index( *(UINT *)key );
-    }
-    if (entry)
+    if ((entry = get_entry_from_index( *(UINT *)key )))
     {
         *(NET_LUID *)data = entry->if_luid;
         status = STATUS_SUCCESS;
@@ -670,12 +695,11 @@ BOOL convert_unix_name_to_luid( const char *unix_name, NET_LUID *luid )
     {
         LIST_FOR_EACH_ENTRY( entry, &if_list, struct if_entry, entry )
         {
-            if (!strcmp( entry->if_unix_name, unix_name ))
-            {
-                *luid = entry->if_luid;
-                ret = TRUE;
-                goto done;
-            }
+            if (strcmp( entry->if_unix_name, unix_name )) continue;
+            if (!entry_is_current( entry )) break; /* the name belongs to another interface now */
+            *luid = entry->if_luid;
+            ret = TRUE;
+            goto done;
         }
     } while (!updated++ && update_if_table());
 
@@ -685,31 +709,19 @@ done:
     return ret;
 }
 
-BOOL convert_luid_to_unix_name( const NET_LUID *luid, const char **unix_name )
+/* unix_name must have room for IFNAMSIZ chars; the entry itself may be dropped once the lock is released */
+BOOL convert_luid_to_unix_name( const NET_LUID *luid, char *unix_name )
 {
     struct if_entry *entry;
-    BOOL ret = FALSE;
-    int updated = 0;
 
     pthread_mutex_lock( &if_list_lock );
 
-    do
-    {
-        LIST_FOR_EACH_ENTRY( entry, &if_list, struct if_entry, entry )
-        {
-            if (entry->if_luid.Value == luid->Value)
-            {
-                *unix_name = entry->if_unix_name;
-                ret = TRUE;
-                goto done;
-            }
-        }
-    } while (!updated++ && update_if_table());
+    if ((entry = get_entry_from_luid( luid )))
+        memcpy( unix_name, entry->if_unix_name, sizeof(entry->if_unix_name) );
 
-done:
     pthread_mutex_unlock( &if_list_lock );
 
-    return ret;
+    return entry != NULL;
 }
 
 static const struct module_table tables[] =
