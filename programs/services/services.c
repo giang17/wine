@@ -732,6 +732,109 @@ static BOOL is_root_pnp_service(HDEVINFO set, const struct service_entry *servic
     return FALSE;
 }
 
+/* The network endpoint trigger of a named pipe, NAMED_PIPE_EVENT_GUID. */
+static const GUID named_pipe_event_guid = {0x1f81d131, 0x3fac, 0x4537, {0x9e, 0x0c, 0x7e, 0x7b, 0x0c, 0x2f, 0x4b, 0x55}};
+
+/* Whether a named pipe that a start trigger of the service names does not exist yet. */
+static BOOL service_trigger_pipe_missing(const struct service_entry *service)
+{
+    const BYTE *ptr, *end;
+    DWORD i, j, count;
+
+    if (!service->triggers || service->triggers_size < sizeof(count)) return FALSE;
+    memcpy(&count, service->triggers, sizeof(count));
+    ptr = service->triggers + sizeof(count);
+    end = service->triggers + service->triggers_size;
+
+    for (i = 0; i < count && end - ptr >= sizeof(struct service_trigger); i++)
+    {
+        struct service_trigger trigger;
+        BOOL pipe_trigger;
+
+        memcpy(&trigger, ptr, sizeof(trigger));
+        ptr += sizeof(trigger);
+        pipe_trigger = trigger.type == SERVICE_TRIGGER_TYPE_NETWORK_ENDPOINT
+                && trigger.action == SERVICE_TRIGGER_ACTION_SERVICE_START
+                && IsEqualGUID(&trigger.subtype, &named_pipe_event_guid);
+
+        for (j = 0; j < trigger.item_count && end - ptr >= sizeof(struct service_trigger_item); j++)
+        {
+            static const WCHAR prefix[] = L"\\\\.\\pipe\\";
+            struct service_trigger_item item;
+            WCHAR path[MAX_PATH];
+            DWORD len;
+
+            memcpy(&item, ptr, sizeof(item));
+            ptr += sizeof(item);
+            if (item.size > end - ptr) return FALSE;
+            len = item.size / sizeof(WCHAR);
+            if (pipe_trigger && item.type == SERVICE_TRIGGER_DATA_TYPE_STRING
+                    && len && len < ARRAY_SIZE(path) - ARRAY_SIZE(prefix))
+            {
+                wcscpy(path, prefix);
+                memcpy(path + ARRAY_SIZE(prefix) - 1, ptr, len * sizeof(WCHAR));
+                path[ARRAY_SIZE(prefix) - 1 + len] = 0;
+                if (!WaitNamedPipeW(path, 1) && GetLastError() == ERROR_FILE_NOT_FOUND)
+                {
+                    TRACE("%s: %s does not exist yet\n", debugstr_w(service->name), debugstr_w(path));
+                    return TRUE;
+                }
+            }
+            ptr += item.size;
+        }
+    }
+    return FALSE;
+}
+
+/* On Windows the service control manager starts a service with a named-pipe
+ * start trigger when a client opens the pipe, so the client only opens the
+ * pipe and neither queries nor starts the service.  Triggers are not acted on
+ * here; such a service runs because it is an auto-start service, and the
+ * auto-start services begin with the first process of the prefix.  That
+ * process continues when the started event is set, in parallel with the
+ * initialisation of the services, and a service reports SERVICE_RUNNING long
+ * before its pipe exists.
+ *
+ * PACE License Services registers two pipes that way.  LDSvc.exe reports
+ * SERVICE_RUNNING 3 ms after it has reached its control dispatcher and
+ * creates the pipes 0.58 s later; Pro Tools 2026.11, started as the first
+ * process, opened the pipe 0.45 s after the dispatcher call, once, and showed
+ * "Error 2000: An iLok background component ... is not running" (issue 709).
+ *
+ * So wait, bounded, until the pipes of the start triggers of the running
+ * auto-start services exist before the prefix counts as started -- as after a
+ * Windows boot, where such a service is reachable when the user's first
+ * program runs. */
+static void scmdatabase_wait_trigger_pipes(struct scmdatabase *db)
+{
+    static const DWORD timeout = 5000, interval = 20;
+    ULONGLONG start = GetTickCount64();
+    struct service_entry *service;
+    BOOL missing;
+
+    for (;;)
+    {
+        missing = FALSE;
+        scmdatabase_lock(db);
+        LIST_FOR_EACH_ENTRY(service, &db->services, struct service_entry, entry)
+        {
+            if (service->config.dwStartType != SERVICE_AUTO_START || service->delayed_autostart) continue;
+            if (service->status.dwCurrentState == SERVICE_STOPPED) continue;
+            if ((missing = service_trigger_pipe_missing(service))) break;
+        }
+        scmdatabase_unlock(db);
+
+        if (!missing) break;
+        if (GetTickCount64() - start >= timeout)
+        {
+            WARN("The pipes of the start triggers did not appear within %lu ms.\n", timeout);
+            break;
+        }
+        Sleep(interval);
+    }
+    TRACE("waited %I64u ms\n", GetTickCount64() - start);
+}
+
 static void scmdatabase_autostart_services(struct scmdatabase *db)
 {
     struct service_entry **services_list;
@@ -1641,6 +1744,7 @@ int __cdecl main(int argc, char *argv[])
     if ((err = RPC_Init()) == ERROR_SUCCESS)
     {
         scmdatabase_autostart_services(active_database);
+        scmdatabase_wait_trigger_pipes(active_database);
         process_monitor_thread = CreateThread(NULL, 0, process_monitor_thread_proc, NULL, 0, NULL);
         SetEvent(started_event);
         WaitForSingleObject(exit_event, INFINITE);
