@@ -2925,6 +2925,18 @@ This is the recommended branch. What it changes, by subsystem:
   window whose property names another object Windows no longer releases the registered
   target on revoke, the fork does. Wine merge request 12752 (open as of 07.12.2026)
   reworks the same functions (issue 692)
+- **ole32/combase**: releasing the last stub of an interface no longer hangs a single-threaded
+  apartment while a call on that interface is still running in it. `rpc_unregister_interface()`
+  waited in `RpcServerUnregisterIf()` for the running calls, which the waiting thread itself has
+  to execute; CoDisconnectObject() inside a call followed by the release of another object of the
+  same interface was enough. The InstallShield custom action host `ISBEW64.exe` hung this way
+  during the upgrade of PACE License Support 5.9.0 to 5.10.4 from the Pro Tools 2026.11 setup.
+  Windows 10 22H2 returns from the release at once, completes the running call and fails a
+  later call on the disconnected object with `RPC_E_DISCONNECTED`. When the current thread is a
+  single-threaded apartment or inside an RPC call, and for CoDisconnectObject(), the registration
+  now stays in place and is reused (the RPC runtime keeps a pointer to it). A test program with
+  an out-of-process client gives the results of Windows 10 in 64- and 32-bit code; before, Wine
+  11.0 and the fork hung in the release, and a later call failed with `RPC_S_UNKNOWN_IF` (issue 703)
 - **crypt32**: verifying a signature hashes the signed attributes in the order the signer
   emitted them. The encoder sorts a SET OF into DER order, but a signer may emit the
   attributes unsorted and the signature covers the order it used, so re-encoding produced a
