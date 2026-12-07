@@ -2932,6 +2932,22 @@ This is the recommended branch. What it changes, by subsystem:
   structures, got `ERROR_BUFFER_OVERFLOW`, and crashed on Studio > ADR API network setup.
   The lease times in `IP_ADAPTER_INFO` stay 32-bit in 32-bit code, so the structure keeps
   Windows' 640 bytes there after `time_t` became 64-bit on i386 in Wine 11.19
+- **nsi, netapi32**: every NSI request -- the interface, address and route data behind
+  iphlpapi -- is a round trip into `nsiproxy.sys`, which runs in a `winedevice.exe` process,
+  so even a LUID to index lookup costs about 30 µs where Windows spends a system call. Applications that poll interface data in a loop pay seconds
+  for it: JUCE's `MACAddress::findAllAddresses()` issues about 40 requests per call and
+  reaches `Netbios()` through a `LoadLibrary`/`FreeLibrary` pair, which reloaded netapi32
+  together with iphlpapi, dnsapi, nsi and netutils every time, and the KORG Collection
+  engines (JUCE 5.4.7) call it about 570 times per engine load. netapi32 now stays loaded
+  once it is loaded, as msvcrt, ddraw and winegstreamer do, and `nsi.dll` answers an
+  identical request from a cache for 20 ms: for the NDIS interface and index/LUID tables
+  and the IPv4/IPv6 unicast and forward tables; the neighbour, TCP and UDP tables are not
+  cached. `WINE_NSI_CACHE_MS` sets the lifetime in milliseconds, 0 switches the cache off.
+  One such JUCE call took 5.3 ms, takes 2.0 ms with netapi32 staying loaded and 0.04 ms
+  with the cache (99.7 % hits over 5000 calls). KORG LegacyCell shows its window after
+  4.6 s instead of 13.1 s (8.8 s with netapi32 staying loaded alone), M1 after 2.5 s
+  instead of 7.2 s without the cache. `ipconfig /all` prints the same bytes with and
+  without the cache (issue 313)
 - **nsiproxy.sys, iphlpapi**: the adapter list only grew. The interface table of
   `nsiproxy.sys` added every interface the host reported and never removed one, so each
   interface that had existed since the `winedevice.exe` of the prefix started stayed an
