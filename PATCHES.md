@@ -3607,6 +3607,15 @@ This is the recommended branch. What it changes, by subsystem:
   forced full rescan: media source created, two streams, where the same run aborted before)
 - **windows.security.authentication.web.core**: WebAuthenticationCoreManager
   implementation, for applications that probe the WinRT web-account API on startup
+- **wpnapps**: `Windows.UI.Notifications.ToastNotificationManager` and `ToastNotification` as
+  stubs (backport of the module from Wine 11.20 to 11.23: a3b13e4119a, 59416cf5848,
+  1ffc0ab69ef, 843145ff044, 550275d7029, f343ca6085b, 6845d758102 and 35ac2ef6bc9, with its
+  tests and `notificationactivationcallback.idl`, ef09b8f635f). Without the class
+  `RoGetActivationFactory()` failed, and Pro Tools 2026.11 does not check that result: on
+  every quit `DFW.dll` called `CreateToastNotifierWithId()` through the NULL factory, and
+  Pro Tools ended with an access violation and its crash reporter (15 of 15 quits). With
+  the stub notifier it quits in 2 s without a fault, 3 of 3. An existing prefix gets the two
+  classes registered with its next update (issue 706)
 - **windows.globalization**: `Windows.Globalization.Calendar` for the Gregorian calendar —
   every `ICalendar` field, `Add*` and `*AsString` method with 12- and 24-hour clocks, both
   factory interfaces and `ITimeZoneOnCalendar` with IANA time zone ids, mapped through the
