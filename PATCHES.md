@@ -2940,7 +2940,10 @@ This is the recommended branch. What it changes, by subsystem:
   `GetLastError()` right after the call: with a stale `ERROR_INVALID_HANDLE` there it
   showed "No Internet Connection" and made no request (Wine 11.0, March 2026), so whether
   it went online depended on what an earlier call had left; on this branch it read 0 and
-  was online before the change as well (issue 682)
+  was online before the change as well. `IsDestinationReachableA/W()` returned TRUE without
+  filling the `QOCINFO` or setting the last error; Windows 10 22H2 returns FALSE with
+  `ERROR_CALL_NOT_IMPLEMENTED` and leaves the `QOCINFO` alone, with and without a network,
+  and so do they now (issues 682, 697)
 - **sapi**: the placeholder voice token `Wine Default Voice` carried no attributes, so a
   .NET Framework application enumerating voices got an `InstalledVoice` with `Name == null`
   and `Culture == null`, and every `SpeechSynthesizer.Speak()` failed in the voice matching
