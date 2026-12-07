@@ -3095,6 +3095,16 @@ This is the recommended branch. What it changes, by subsystem:
   the constants and structures of the levels 8, 9 and 12 (issue 701). A new service reports a
   preshutdown timeout of 10000 ms like Windows 10 since 1709 instead of the 180000 ms of
   earlier Windows versions (issue 702)
+- **services**: when the service manager starts, it waits (up to 5 s) until the named pipes
+  that the start triggers of the running auto-start services name exist, before the prefix
+  counts as started. Windows starts a service with such a trigger when a client opens the
+  pipe, so a client only opens the pipe; triggers are not acted on here, the service runs
+  as an auto-start service, and the first program of a prefix ran while the services were
+  still initialising. PACE License Services (iLok) reports `SERVICE_RUNNING` at once and
+  creates its two pipes 0.58 s later; Pro Tools 2026.11, started as the first program,
+  opened the pipe 0.13 s too early, once, and showed "Error 2000: An iLok background
+  component ... is not running". The wait takes 0.33 to 0.39 s here, and 5 of 5 cold starts
+  of Pro Tools reach the dashboard (issue 709)
 - **sapi**: the placeholder voice token `Wine Default Voice` carried no attributes, so a
   .NET Framework application enumerating voices got an `InstalledVoice` with `Name == null`
   and `Culture == null`, and every `SpeechSynthesizer.Speak()` failed in the voice matching
