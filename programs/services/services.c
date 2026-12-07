@@ -134,6 +134,8 @@ void free_service_entry(struct service_entry *entry)
     free(entry->failure_actions);
     free(entry->reboot_msg);
     free(entry->failure_command);
+    free(entry->required_privileges);
+    free(entry->triggers);
     if (entry->process) release_process(entry->process);
     free(entry);
 }
@@ -192,6 +194,140 @@ static void load_failure_actions(HKEY hKey, struct service_entry *entry)
     free(data);
 }
 
+static BYTE *load_reg_binary(HKEY hKey, const WCHAR *name, DWORD *size)
+{
+    DWORD type;
+    BYTE *data;
+
+    *size = 0;
+    if (RegQueryValueExW(hKey, name, NULL, &type, NULL, size) || type != REG_BINARY || !*size) return NULL;
+    if (!(data = malloc(*size))) return NULL;
+    if (RegQueryValueExW(hKey, name, NULL, &type, data, size) || type != REG_BINARY || !*size)
+    {
+        free(data);
+        return NULL;
+    }
+    return data;
+}
+
+static BOOL append_data(BYTE **buffer, DWORD *size, const void *data, DWORD len)
+{
+    BYTE *ptr = realloc(*buffer, *size + len);
+
+    if (!ptr) return FALSE;
+    memcpy(ptr + *size, data, len);
+    *buffer = ptr;
+    *size += len;
+    return TRUE;
+}
+
+/* TriggerInfo\<n> with the values Type, Action, Guid and Data<m>, DataType<m> for the data items */
+static void load_triggers(HKEY hKey, struct service_entry *entry)
+{
+    DWORD i, j, type, size, count = 0, blob_size = 0;
+    BYTE *blob = NULL, *guid, *data;
+    HKEY triggers_key, key;
+    WCHAR name[32];
+
+    if (RegOpenKeyExW(hKey, L"TriggerInfo", 0, KEY_READ, &triggers_key)) return;
+    if (!append_data(&blob, &blob_size, &count, sizeof(count))) goto done;
+
+    for (i = 0; i < 64; i++)
+    {
+        struct service_trigger trigger;
+        DWORD trigger_offset = blob_size;
+
+        swprintf(name, ARRAY_SIZE(name), L"%u", i);
+        if (RegOpenKeyExW(triggers_key, name, 0, KEY_READ, &key)) break;
+
+        memset(&trigger, 0, sizeof(trigger));
+        size = sizeof(DWORD);
+        if (RegQueryValueExW(key, L"Type", NULL, &type, (BYTE *)&trigger.type, &size) || type != REG_DWORD) goto next;
+        size = sizeof(DWORD);
+        if (RegQueryValueExW(key, L"Action", NULL, &type, (BYTE *)&trigger.action, &size) || type != REG_DWORD) goto next;
+        if (!(guid = load_reg_binary(key, L"Guid", &size))) goto next;
+        if (size == sizeof(GUID)) memcpy(&trigger.subtype, guid, sizeof(GUID));
+        free(guid);
+        if (size != sizeof(GUID)) goto next;
+        if (!append_data(&blob, &blob_size, &trigger, sizeof(trigger))) goto next;
+
+        for (j = 0; j < 64; j++)
+        {
+            struct service_trigger_item item;
+            BOOL ret;
+
+            swprintf(name, ARRAY_SIZE(name), L"DataType%u", j);
+            size = sizeof(DWORD);
+            if (RegQueryValueExW(key, name, NULL, &type, (BYTE *)&item.type, &size) || type != REG_DWORD) break;
+            swprintf(name, ARRAY_SIZE(name), L"Data%u", j);
+            if (!(data = load_reg_binary(key, name, &item.size))) break;
+            ret = append_data(&blob, &blob_size, &item, sizeof(item)) && append_data(&blob, &blob_size, data, item.size);
+            free(data);
+            if (!ret) break;
+            trigger.item_count++;
+        }
+        memcpy(blob + trigger_offset, &trigger, sizeof(trigger));
+        count++;
+    next:
+        RegCloseKey(key);
+    }
+
+    if (count)
+    {
+        memcpy(blob, &count, sizeof(count));
+        entry->triggers = blob;
+        entry->triggers_size = blob_size;
+        blob = NULL;
+    }
+done:
+    free(blob);
+    RegCloseKey(triggers_key);
+}
+
+/* the configuration the other levels of ChangeServiceConfig2 set; a value that cannot be read is ignored */
+static void load_service_config2(HKEY hKey, struct service_entry *entry)
+{
+    DWORD type, size, value;
+    BYTE *data;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW(hKey, L"FailureActionsOnNonCrashFailures", NULL, &type, (BYTE *)&value, &size) &&
+        type == REG_DWORD)
+        entry->failure_actions_flag = value != 0;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW(hKey, L"ServiceSidType", NULL, &type, (BYTE *)&value, &size) && type == REG_DWORD &&
+        (value == SERVICE_SID_TYPE_NONE || value == SERVICE_SID_TYPE_UNRESTRICTED || value == SERVICE_SID_TYPE_RESTRICTED))
+        entry->sid_type = value;
+
+    size = 0;
+    if (!RegQueryValueExW(hKey, L"RequiredPrivileges", NULL, &type, NULL, &size) && type == REG_MULTI_SZ &&
+        size > sizeof(WCHAR))
+    {
+        WCHAR *privileges = NULL, *end;
+
+        if (!load_reg_multisz(hKey, L"RequiredPrivileges", FALSE, &privileges) && privileges && privileges[0])
+        {
+            for (end = privileges; *end; end += lstrlenW(end) + 1) /* nothing */;
+            entry->required_privileges = privileges;
+            entry->required_privileges_size = (end + 1 - privileges) * sizeof(WCHAR);
+        }
+        else free(privileges);
+    }
+
+    if ((data = load_reg_binary(hKey, L"PreferredNode", &size)))
+    {
+        if (size == sizeof(USHORT))
+        {
+            memcpy(&entry->preferred_node, data, sizeof(USHORT));
+            entry->has_preferred_node = TRUE;
+        }
+        free(data);
+    }
+
+    load_triggers(hKey, entry);
+}
+
 static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
 {
     DWORD err, value = 0;
@@ -215,6 +351,7 @@ static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
     if (load_reg_dword(hKey, L"DelayedAutoStart", &value) == 0 && value == 1)
         entry->delayed_autostart = TRUE;
     load_failure_actions(hKey, entry);
+    load_service_config2(hKey, entry);
 
     WINE_TRACE("Image path           = %s\n", wine_dbgstr_w(entry->config.lpBinaryPathName) );
     WINE_TRACE("Group                = %s\n", wine_dbgstr_w(entry->config.lpLoadOrderGroup) );
@@ -308,6 +445,95 @@ DWORD save_service_failure_actions(struct service_entry *entry)
 
 cleanup:
     free(data);
+    RegCloseKey(hKey);
+    return err;
+}
+
+/* The values of the levels below are written when they are set and not by save_service_config(),
+ * like the failure actions. */
+DWORD save_service_dword(struct service_entry *entry, const WCHAR *name, DWORD value)
+{
+    DWORD err;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    err = reg_set_dword_value(hKey, name, value);
+    RegCloseKey(hKey);
+    return err;
+}
+
+DWORD save_service_required_privileges(struct service_entry *entry)
+{
+    DWORD err;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    err = reg_set_multisz_value(hKey, L"RequiredPrivileges", entry->required_privileges);
+    RegCloseKey(hKey);
+    return err;
+}
+
+DWORD save_service_preferred_node(struct service_entry *entry)
+{
+    DWORD err;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    if (entry->has_preferred_node)
+        err = RegSetValueExW(hKey, L"PreferredNode", 0, REG_BINARY, (const BYTE *)&entry->preferred_node,
+                             sizeof(entry->preferred_node));
+    else
+    {
+        err = RegDeleteValueW(hKey, L"PreferredNode");
+        if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+    }
+    RegCloseKey(hKey);
+    return err;
+}
+
+DWORD save_service_triggers(struct service_entry *entry)
+{
+    HKEY hKey, triggers_key = NULL, key;
+    DWORD i, j, err, count = 0;
+    const BYTE *ptr;
+    WCHAR name[32];
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    err = RegDeleteTreeW(hKey, L"TriggerInfo");
+    if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+    if (err || !entry->triggers) goto done;
+    if ((err = RegCreateKeyW(hKey, L"TriggerInfo", &triggers_key))) goto done;
+
+    memcpy(&count, entry->triggers, sizeof(count));
+    ptr = entry->triggers + sizeof(count);
+    for (i = 0; i < count && !err; i++)
+    {
+        struct service_trigger trigger;
+
+        memcpy(&trigger, ptr, sizeof(trigger));
+        ptr += sizeof(trigger);
+        swprintf(name, ARRAY_SIZE(name), L"%u", i);
+        if ((err = RegCreateKeyW(triggers_key, name, &key))) break;
+        err = reg_set_dword_value(key, L"Type", trigger.type);
+        if (!err) err = reg_set_dword_value(key, L"Action", trigger.action);
+        if (!err) err = RegSetValueExW(key, L"Guid", 0, REG_BINARY, (const BYTE *)&trigger.subtype, sizeof(GUID));
+        for (j = 0; j < trigger.item_count; j++)
+        {
+            struct service_trigger_item item;
+
+            memcpy(&item, ptr, sizeof(item));
+            ptr += sizeof(item);
+            swprintf(name, ARRAY_SIZE(name), L"Data%u", j);
+            if (!err) err = RegSetValueExW(key, name, 0, REG_BINARY, ptr, item.size);
+            swprintf(name, ARRAY_SIZE(name), L"DataType%u", j);
+            if (!err) err = reg_set_dword_value(key, name, item.type);
+            ptr += item.size;
+        }
+        RegCloseKey(key);
+    }
+
+done:
+    if (triggers_key) RegCloseKey(triggers_key);
     RegCloseKey(hKey);
     return err;
 }

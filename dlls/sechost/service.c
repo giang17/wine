@@ -500,7 +500,24 @@ BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfig2A( SC_HANDLE service, DWORD le
         free( faw.lpRebootMsg );
         free( faw.lpCommand );
     }
-    else if (level == SERVICE_CONFIG_PRESHUTDOWN_INFO || level == SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+    else if (level == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        SERVICE_REQUIRED_PRIVILEGES_INFOA *privs = info;
+        SERVICE_REQUIRED_PRIVILEGES_INFOW privsW;
+
+        privsW.pmszRequiredPrivileges = privs->pmszRequiredPrivileges ? strdup_multi_AtoW( privs->pmszRequiredPrivileges ) : NULL;
+
+        r = ChangeServiceConfig2W( service, level, &privsW );
+
+        free( privsW.pmszRequiredPrivileges );
+    }
+    else if (level == SERVICE_CONFIG_TRIGGER_INFO)
+    {
+        SetLastError( ERROR_NOT_SUPPORTED );
+    }
+    else if (level == SERVICE_CONFIG_PRESHUTDOWN_INFO || level == SERVICE_CONFIG_DELAYED_AUTO_START_INFO ||
+             level == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG || level == SERVICE_CONFIG_SERVICE_SID_INFO ||
+             level == SERVICE_CONFIG_PREFERRED_NODE || level == SERVICE_CONFIG_LAUNCH_PROTECTED)
     {
         r = ChangeServiceConfig2W( service, level, info );
     }
@@ -545,6 +562,33 @@ static DWORD check_failure_actions( const SERVICE_FAILURE_ACTIONSW *actions )
     return ERROR_SUCCESS;
 }
 
+/* what the RPC layer of Windows refuses in a SERVICE_TRIGGER_INFO before it reaches the service manager */
+static DWORD check_trigger_info( const SERVICE_TRIGGER_INFO *info )
+{
+    DWORD i, j;
+
+    if (info->cTriggers > 64) return RPC_S_INVALID_BOUND;
+    if (!info->pTriggers) return info->cTriggers ? RPC_X_BAD_STUB_DATA : ERROR_SUCCESS;
+
+    for (i = 0; i < info->cTriggers; i++)
+    {
+        const SERVICE_TRIGGER *trigger = &info->pTriggers[i];
+
+        if (trigger->cDataItems > 64) return RPC_S_INVALID_BOUND;
+        if (!trigger->pDataItems)
+        {
+            if (trigger->cDataItems) return RPC_X_BAD_STUB_DATA;
+            continue;
+        }
+        for (j = 0; j < trigger->cDataItems; j++)
+        {
+            if (trigger->pDataItems[j].cbData > 1024) return RPC_S_INVALID_BOUND;
+            if (trigger->pDataItems[j].cbData && !trigger->pDataItems[j].pData) return RPC_X_BAD_STUB_DATA;
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
 /******************************************************************************
  *     ChangeServiceConfig2W   (sechost.@)
  */
@@ -569,6 +613,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfig2W( SC_HANDLE service, DWORD le
         else
             rpc_info.descr = info;
         if (level == SERVICE_CONFIG_FAILURE_ACTIONS && info) err = check_failure_actions( info );
+        if (level == SERVICE_CONFIG_TRIGGER_INFO && info) err = check_trigger_info( info );
         if (!err) err = svcctl_ChangeServiceConfig2W( service, rpc_info );
     }
     __EXCEPT(rpc_filter)
@@ -809,6 +854,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2A( SC_HANDLE service, DWORD lev
 
     TRACE( "%p %lu %p %lu %p\n", service, level, buffer, size, ret_size );
 
+    /* no strings in these */
+    if (level == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG || level == SERVICE_CONFIG_SERVICE_SID_INFO ||
+        level == SERVICE_CONFIG_TRIGGER_INFO || level == SERVICE_CONFIG_PREFERRED_NODE ||
+        level == SERVICE_CONFIG_LAUNCH_PROTECTED)
+        return QueryServiceConfig2W( service, level, buffer, size, ret_size );
+
     if (buffer && size)
         bufferW = malloc( size );
 
@@ -864,6 +915,24 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2A( SC_HANDLE service, DWORD lev
                 }
             }
             break;
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            if (buffer && bufferW)
+            {
+                /* the multi-string is converted in place, behind the structure */
+                SERVICE_REQUIRED_PRIVILEGES_INFOA *configA = (SERVICE_REQUIRED_PRIVILEGES_INFOA *)buffer;
+                SERVICE_REQUIRED_PRIVILEGES_INFOW *configW = (SERVICE_REQUIRED_PRIVILEGES_INFOW *)bufferW;
+
+                configA->pmszRequiredPrivileges = NULL;
+                if (configW->pmszRequiredPrivileges)
+                {
+                    DWORD len = (*ret_size - sizeof(*configW)) / sizeof(WCHAR);
+
+                    configA->pmszRequiredPrivileges = (char *)(configA + 1);
+                    WideCharToMultiByte( CP_ACP, 0, configW->pmszRequiredPrivileges, len,
+                                         configA->pmszRequiredPrivileges, len * sizeof(WCHAR), NULL, NULL );
+                }
+            }
+            break;
         case SERVICE_CONFIG_PRESHUTDOWN_INFO:
         case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
             if (buffer && bufferW && *ret_size <= size)
@@ -879,13 +948,126 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2A( SC_HANDLE service, DWORD lev
     return TRUE;
 }
 
+/* SERVICE_CONFIG_TRIGGER_INFO: the service manager returns the triggers without pointers. In the buffer of
+ * the caller the trigger array follows the structure, then for each trigger its item array and its subtype;
+ * the data of the items is placed from the end of the needed size backwards, in the same order. */
+static BOOL query_trigger_info( SC_HANDLE service, BYTE *buffer, DWORD size, DWORD *ret_size )
+{
+    DWORD i, j, err, count, needed = 0, blob_size = 256, total;
+    SERVICE_TRIGGER_SPECIFIC_DATA_ITEM *items;
+    SERVICE_TRIGGER_INFO *info;
+    SERVICE_TRIGGER *triggers;
+    BYTE *blob, *ptr, *fixed, *data;
+
+    for (;;)
+    {
+        if (!(blob = malloc( blob_size )))
+        {
+            SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+            return FALSE;
+        }
+        __TRY
+        {
+            err = svcctl_QueryServiceConfig2W( service, SERVICE_CONFIG_TRIGGER_INFO, blob, blob_size, &needed );
+        }
+        __EXCEPT(rpc_filter)
+        {
+            err = map_exception_code( GetExceptionCode() );
+        }
+        __ENDTRY
+        if (err != ERROR_INSUFFICIENT_BUFFER || needed <= blob_size) break;
+        free( blob );
+        blob_size = needed;
+    }
+    if (err)
+    {
+        free( blob );
+        /* a handle without SERVICE_QUERY_CONFIG gets this error from Windows 10 for this level */
+        SetLastError( err == ERROR_ACCESS_DENIED ? ERROR_INVALID_LEVEL : err );
+        return FALSE;
+    }
+
+    memcpy( &count, blob, sizeof(count) );
+    total = sizeof(*info) + count * sizeof(*triggers);
+    ptr = blob + sizeof(count);
+    for (i = 0; i < count; i++)
+    {
+        struct service_trigger trigger;
+
+        memcpy( &trigger, ptr, sizeof(trigger) );
+        ptr += sizeof(trigger);
+        total += sizeof(GUID) + trigger.item_count * sizeof(*items);
+        for (j = 0; j < trigger.item_count; j++)
+        {
+            struct service_trigger_item item;
+
+            memcpy( &item, ptr, sizeof(item) );
+            ptr += sizeof(item) + item.size;
+            total += item.size;
+        }
+    }
+
+    if (size < total)
+    {
+        free( blob );
+        *ret_size = total;
+        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+        return FALSE;
+    }
+
+    /* the needed size is not returned on success */
+    info = (SERVICE_TRIGGER_INFO *)buffer;
+    triggers = (SERVICE_TRIGGER *)(info + 1);
+    fixed = (BYTE *)(triggers + count);
+    data = buffer + total;
+    info->cTriggers = count;
+    info->pTriggers = count ? triggers : NULL;
+    info->pReserved = NULL;
+    ptr = blob + sizeof(count);
+    for (i = 0; i < count; i++)
+    {
+        struct service_trigger trigger;
+
+        memcpy( &trigger, ptr, sizeof(trigger) );
+        ptr += sizeof(trigger);
+        triggers[i].dwTriggerType = trigger.type;
+        triggers[i].dwAction = trigger.action;
+        triggers[i].cDataItems = trigger.item_count;
+        triggers[i].pDataItems = NULL;
+        if (trigger.item_count)
+        {
+            items = (SERVICE_TRIGGER_SPECIFIC_DATA_ITEM *)fixed;
+            triggers[i].pDataItems = items;
+            fixed += trigger.item_count * sizeof(*items);
+            for (j = 0; j < trigger.item_count; j++)
+            {
+                struct service_trigger_item item;
+
+                memcpy( &item, ptr, sizeof(item) );
+                ptr += sizeof(item);
+                data -= item.size;
+                memcpy( data, ptr, item.size );
+                ptr += item.size;
+                items[j].dwDataType = item.type;
+                items[j].cbData = item.size;
+                items[j].pData = data;
+            }
+        }
+        triggers[i].pTriggerSubtype = (GUID *)fixed;
+        memcpy( fixed, &trigger.subtype, sizeof(GUID) );
+        fixed += sizeof(GUID);
+    }
+    free( blob );
+    return TRUE;
+}
+
 /******************************************************************************
  *     QueryServiceConfig2W   (sechost.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD level, BYTE *buffer,
                                                     DWORD size, DWORD *ret_size )
 {
-    BYTE *bufptr;
+    BYTE *bufptr, dummy[sizeof(DWORD)];
     DWORD err;
 
     TRACE( "%p %lu %p %lu %p\n", service, level, buffer, size, ret_size );
@@ -900,6 +1082,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
     {
     case SERVICE_CONFIG_DESCRIPTION:
     case SERVICE_CONFIG_FAILURE_ACTIONS:
+    case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
         if (!(bufptr = malloc( size )))
         {
             SetLastError( ERROR_NOT_ENOUGH_MEMORY );
@@ -909,6 +1092,15 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
 
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
+    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+    case SERVICE_CONFIG_SERVICE_SID_INFO:
+    case SERVICE_CONFIG_PREFERRED_NODE:
+    case SERVICE_CONFIG_LAUNCH_PROTECTED:
+        /* the call needs a buffer even if the caller only asks for the size */
+        bufptr = buffer ? buffer : dummy;
+        break;
+
+    case SERVICE_CONFIG_TRIGGER_INFO:
         bufptr = buffer;
         break;
 
@@ -920,10 +1112,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
 
     if (!ret_size)
     {
-        if (bufptr != buffer) free( bufptr );
+        if (bufptr != buffer && bufptr != dummy) free( bufptr );
         SetLastError(ERROR_INVALID_ADDRESS);
         return FALSE;
     }
+
+    if (level == SERVICE_CONFIG_TRIGGER_INFO) return query_trigger_info( service, buffer, size, ret_size );
 
     __TRY
     {
@@ -1029,8 +1223,44 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
         free( bufptr );
         break;
     }
+    case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+    {
+        SERVICE_REQUIRED_PRIVILEGES_INFOW *privs = (SERVICE_REQUIRED_PRIVILEGES_INFOW *)buffer;
+        DWORD privs_size;
+
+        if (err != ERROR_SUCCESS && err != ERROR_INSUFFICIENT_BUFFER)
+        {
+            free( bufptr );
+            SetLastError( err );
+            return FALSE;
+        }
+
+        /* the service manager returns the multi-string alone, 0 bytes if there is none */
+        privs_size = *ret_size;
+        *ret_size += sizeof(*privs);
+
+        if (err != ERROR_SUCCESS || size < *ret_size)
+        {
+            free( bufptr );
+            SetLastError( ERROR_INSUFFICIENT_BUFFER );
+            return FALSE;
+        }
+
+        privs->pmszRequiredPrivileges = NULL;
+        if (privs_size)
+        {
+            privs->pmszRequiredPrivileges = (WCHAR *)(privs + 1);
+            memcpy( privs->pmszRequiredPrivileges, bufptr, privs_size );
+        }
+        free( bufptr );
+        break;
+    }
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
+    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+    case SERVICE_CONFIG_SERVICE_SID_INFO:
+    case SERVICE_CONFIG_PREFERRED_NODE:
+    case SERVICE_CONFIG_LAUNCH_PROTECTED:
         return set_error( err );
 
     default:
