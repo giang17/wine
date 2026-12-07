@@ -1264,7 +1264,6 @@ static DWORD adapters_addresses_alloc( ULONG family, ULONG flags, IP_ADAPTER_ADD
     struct nsi_ndis_ifinfo_dynamic *dyn;
     struct nsi_ndis_ifinfo_static *stat;
     DWORD err, i, needed;
-    GUID guid;
     char *str_ptr;
 
     err = NsiAllocateAndGetTable( 1, &NPI_MS_NDIS_MODULEID, NSI_NDIS_IFINFO_TABLE, (void **)&luids, sizeof(*luids),
@@ -1294,8 +1293,7 @@ static DWORD adapters_addresses_alloc( ULONG family, ULONG flags, IP_ADAPTER_ADD
         aa[i].Length = sizeof(*aa);
         aa[i].IfIndex = stat[i].if_index;
         if (i < *count - 1) aa[i].Next = aa + i + 1;
-        ConvertInterfaceLuidToGuid( luids + i, &guid );
-        ConvertGuidToStringA( &guid, str_ptr, CHARS_IN_GUID );
+        ConvertGuidToStringA( &stat[i].if_guid, str_ptr, CHARS_IN_GUID );
         aa[i].AdapterName = str_ptr;
         str_ptr += (CHARS_IN_GUID + 1) & ~1;
         if_counted_string_copy( (WCHAR *)str_ptr, ARRAY_SIZE(stat[i].descr.String), &stat[i].descr );
