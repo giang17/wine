@@ -3137,6 +3137,18 @@ This is the recommended branch. What it changes, by subsystem:
   stopped with "The type initializer for 'System.Net.WebSockets.WebSocketProtocolComponent'
   threw an exception" at `fixme:websocket:WebSocketCreateClientHandle … stub`; its
   simulation data connection now comes up
+- **File drops that open a dialog (winex11)**: an application that shows a modal dialog
+  from `IDropTarget::Drop()` (an import or overwrite prompt after a file is dropped from a
+  file manager) hung in the drop: the dialog appeared unpainted and took neither mouse nor
+  keyboard input. winex11 called `Drop()` from its XdndDrop event handler, and no X event
+  is processed while an event handler runs. The drop is now posted as a driver message and
+  performed from the message loop; `XdndFinished` goes to the source after it, as before.
+  Measured with a test window whose `Drop()` shows a message box and a GTK 3 drag source
+  under KWin: before, and on Wine 11.0, the box answered neither a click nor Return until
+  the process was ended; now the click closes it and the source sees the drag end. A
+  `Drop()` that returns at once and a drop on a `WM_DROPFILES` window behave as before.
+  WineHQ bug 46522 describes the hang for FormatFactory, Audacity, Ableton Live 9 and Total
+  Commander; none of them was tested here (issue 686)
 - **Keyboard input into out-of-process content (wineserver, winex11)**: a process that
   translates keys for a window owned by *another* process now has the whole thread input
   family attached, derives the AltGr modifier from the passed key state rather than from a
