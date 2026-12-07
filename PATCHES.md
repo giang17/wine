@@ -2998,6 +2998,30 @@ This is the recommended branch. What it changes, by subsystem:
   filling the `QOCINFO` or setting the last error; Windows 10 22H2 returns FALSE with
   `ERROR_CALL_NOT_IMPLEMENTED` and leaves the `QOCINFO` alone, with and without a network,
   and so do they now (issues 682, 697)
+- **advapi32 / sechost, services**: `QueryServiceConfig2()` failed with
+  `ERROR_INVALID_LEVEL` for `SERVICE_CONFIG_FAILURE_ACTIONS`, and the service manager
+  dropped the failure actions `ChangeServiceConfig2()` handed it. The custom action of WiX
+  `util:ServiceConfig` reads the failure actions of a service that existed before the
+  installation (a NULL buffer first, then one of the returned size) and aborts with
+  `Failed to get current service config info` on any error other than
+  `ERROR_INSUFFICIENT_BUFFER`; dguedry/vstenv describes that stop for the setup of iLok
+  License Support 6, which was not run here. The service manager now keeps the reset
+  period, the actions, the reboot message and the command, writes them to the registry
+  values `FailureActions`, `RebootMessage` and `FailureCommand` in the format Windows 10
+  writes, and reads them at start -- also a `FailureActions` value an installer wrote
+  itself, so the PACE license service of an existing prefix reports its three restart
+  actions. As measured on Windows 10 22H2 in 64- and 32-bit code: the needed size is the
+  caller's `SERVICE_FAILURE_ACTIONS` (40 or 20 bytes for a service without failure
+  actions) plus actions and strings, laid out in that order; the A function reports the
+  size of the W data; a NULL string keeps the stored string and an empty one deletes it;
+  without `lpsaActions` actions and reset period stay, with it and `cActions` 0 both are
+  deleted; an unknown action type fails with `ERROR_INVALID_PARAMETER`, a restart action
+  on a handle without `SERVICE_START` and a reboot action without the shutdown privilege
+  enabled with `ERROR_ACCESS_DENIED`. The test program's 205 compared lines per
+  architecture match the Windows result, registry values included; before, every query
+  failed and nothing was stored. `sc failure` opens the service with `SERVICE_START` and
+  enables the shutdown privilege, as its restart and reboot actions need. A failing
+  service still triggers none of the actions (issue 683)
 - **sapi**: the placeholder voice token `Wine Default Voice` carried no attributes, so a
   .NET Framework application enumerating voices got an `InstalledVoice` with `Name == null`
   and `Culture == null`, and every `SpeechSynthesizer.Speak()` failed in the voice matching
