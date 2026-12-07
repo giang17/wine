@@ -377,7 +377,37 @@ static void if_counted_string_init( IF_COUNTED_STRING *str, const WCHAR *value )
     memset( (char *)str->String + str->Length, 0, sizeof(str->String) - str->Length );
 }
 
-static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_dynamic *data )
+/* The contents of /proc/net/dev, so that a listing reads the file once and not once per interface. */
+static char *read_net_dev( void )
+{
+#ifdef __linux__
+    size_t size = 4096, len = 0, ret;
+    char *buf, *new_buf;
+    FILE *fp;
+
+    if (!(fp = fopen( "/proc/net/dev", "r" ))) return NULL;
+    if (!(buf = malloc( size )))
+    {
+        fclose( fp );
+        return NULL;
+    }
+    while ((ret = fread( buf + len, 1, size - len - 1, fp )))
+    {
+        len += ret;
+        if (len < size - 1) continue;
+        size *= 2;
+        if (!(new_buf = realloc( buf, size ))) break;
+        buf = new_buf;
+    }
+    fclose( fp );
+    buf[len] = 0;
+    return buf;
+#else
+    return NULL;
+#endif
+}
+
+static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_dynamic *data, const char *net_dev )
 {
     int fd, name_len = strlen( entry->if_unix_name );
     struct ifreq req;
@@ -428,38 +458,37 @@ static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_
 
 #ifdef __linux__
     {
-        FILE *fp;
+        char *buf = NULL;
+        const char *ptr, *next;
 
-        if ((fp = fopen( "/proc/net/dev", "r" )))
+        if (!net_dev) net_dev = buf = read_net_dev();
+
+        for (ptr = net_dev; ptr && *ptr; ptr = next)
         {
-            char buf[512], *ptr;
-
-            while ((ptr = fgets( buf, sizeof(buf), fp )))
+            if ((next = strchr( ptr, '\n' ))) next++;
+            while (*ptr == ' ' || *ptr == '\t') ptr++;
+            if (!ascii_strncasecmp( ptr, entry->if_unix_name, name_len ) && ptr[name_len] == ':')
             {
-                while (*ptr && isspace( *ptr )) ptr++;
-                if (!ascii_strncasecmp( ptr, entry->if_unix_name, name_len ) && ptr[name_len] == ':')
-                {
-                    unsigned long long values[9];
-                    ptr += name_len + 1;
-                    sscanf( ptr, "%llu %llu %llu %llu %*u %*u %*u %llu %llu %llu %llu %llu",
-                            values, values + 1, values + 2, values + 3, values + 4,
-                            values + 5, values + 6, values + 7, values + 8 );
-                    data->in_octets      = values[0];
-                    data->in_ucast_pkts  = values[1];
-                    data->in_errors      = values[2];
-                    data->in_discards    = values[3];
-                    data->in_mcast_pkts  = values[4];
-                    data->out_octets     = values[5];
-                    data->out_ucast_pkts = values[6];
-                    data->out_errors     = values[7];
-                    data->out_discards   = values[8];
-                    /* Some applications check for link speed >= 1000000 */
-                    data->rcv_speed = data->xmit_speed = 1000000;
-                    break;
-                }
+                unsigned long long values[9];
+                ptr += name_len + 1;
+                sscanf( ptr, "%llu %llu %llu %llu %*u %*u %*u %llu %llu %llu %llu %llu",
+                        values, values + 1, values + 2, values + 3, values + 4,
+                        values + 5, values + 6, values + 7, values + 8 );
+                data->in_octets      = values[0];
+                data->in_ucast_pkts  = values[1];
+                data->in_errors      = values[2];
+                data->in_discards    = values[3];
+                data->in_mcast_pkts  = values[4];
+                data->out_octets     = values[5];
+                data->out_ucast_pkts = values[6];
+                data->out_errors     = values[7];
+                data->out_discards   = values[8];
+                /* Some applications check for link speed >= 1000000 */
+                data->rcv_speed = data->xmit_speed = 1000000;
+                break;
             }
-            fclose( fp );
         }
+        free( buf );
     }
 #elif defined(HAVE_SYS_SYSCTL_H) && defined(NET_RT_IFLIST)
     {
@@ -499,7 +528,8 @@ static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_
 }
 
 static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi_ndis_ifinfo_rw *rw,
-                               struct nsi_ndis_ifinfo_dynamic *dyn, struct nsi_ndis_ifinfo_static *stat )
+                               struct nsi_ndis_ifinfo_dynamic *dyn, struct nsi_ndis_ifinfo_static *stat,
+                               const char *net_dev )
 {
     if (key) memcpy( key, &entry->if_luid, sizeof(entry->if_luid) );
 
@@ -514,7 +544,7 @@ static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi
         rw->unk = 0;
     }
 
-    if (dyn) ifinfo_fill_dynamic( entry, dyn );
+    if (dyn) ifinfo_fill_dynamic( entry, dyn, net_dev );
 
     if (stat)
     {
@@ -543,9 +573,12 @@ static NTSTATUS ifinfo_enumerate_all( void *key_data, UINT key_size, void *rw_da
     UINT num = 0;
     NTSTATUS status = STATUS_SUCCESS;
     BOOL want_data = key_size || rw_size || dynamic_size || static_size;
+    char *net_dev = NULL;
 
     TRACE( "%p %d %p %d %p %d %p %d %p\n", key_data, key_size, rw_data, rw_size,
            dynamic_data, dynamic_size, static_data, static_size, count );
+
+    if (dynamic_data && *count) net_dev = read_net_dev();
 
     pthread_mutex_lock( &if_list_lock );
 
@@ -555,7 +588,7 @@ static NTSTATUS ifinfo_enumerate_all( void *key_data, UINT key_size, void *rw_da
     {
         if (num < *count)
         {
-            ifinfo_fill_entry( entry, key_data, rw_data, dynamic_data, static_data );
+            ifinfo_fill_entry( entry, key_data, rw_data, dynamic_data, static_data, net_dev );
             key_data = (BYTE *)key_data + key_size;
             rw_data = (BYTE *)rw_data + rw_size;
             dynamic_data = (BYTE *)dynamic_data + dynamic_size;
@@ -565,6 +598,8 @@ static NTSTATUS ifinfo_enumerate_all( void *key_data, UINT key_size, void *rw_da
     }
 
     pthread_mutex_unlock( &if_list_lock );
+
+    free( net_dev );
 
     if (!want_data || num <= *count) *count = num;
     else status = STATUS_BUFFER_OVERFLOW;
@@ -586,7 +621,7 @@ static NTSTATUS ifinfo_get_all_parameters( const void *key, UINT key_size, void 
 
     if ((entry = get_entry_from_luid( (const NET_LUID *)key )))
     {
-        ifinfo_fill_entry( entry, NULL, rw_data, dynamic_data, static_data );
+        ifinfo_fill_entry( entry, NULL, rw_data, dynamic_data, static_data, NULL );
         status = STATUS_SUCCESS;
     }
 
