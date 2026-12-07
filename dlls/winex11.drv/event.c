@@ -1627,24 +1627,43 @@ static void handle_xdnd_position_event( HWND hwnd, XClientMessageEvent *event )
 }
 
 
-static void handle_xdnd_drop_event( HWND hwnd, XClientMessageEvent *event )
+/***********************************************************************
+ *           xdnd_drop
+ *
+ * Perform the drop announced by an XdndDrop event and tell the source the result.
+ */
+void xdnd_drop( HWND hwnd, Window source, Window target )
 {
+    Display *display = thread_display();
     XClientMessageEvent e;
     UINT effect;
 
     effect = drag_drop_drop( hwnd );
 
-    /* Tell the target we are finished. */
+    TRACE_(xdnd)( "hwnd %p, source %lx, target %lx, effect %#x\n", hwnd, source, target, effect );
+
+    /* Tell the source we are finished. */
     memset( &e, 0, sizeof(e) );
     e.type = ClientMessage;
-    e.display = event->display;
-    e.window = event->data.l[0];
+    e.display = display;
+    e.window = source;
     e.message_type = x11drv_atom(XdndFinished);
     e.format = 32;
-    e.data.l[0] = event->window;
+    e.data.l[0] = target;
     e.data.l[1] = !!effect;
     e.data.l[2] = drop_effect_to_xdnd_action( effect );
-    XSendEvent( event->display, event->data.l[0], False, NoEventMask, (XEvent *)&e );
+    XSendEvent( display, source, False, NoEventMask, (XEvent *)&e );
+    XFlush( display );
+}
+
+
+static void handle_xdnd_drop_event( HWND hwnd, XClientMessageEvent *event )
+{
+    /* IDropTarget::Drop() may show a modal dialog, and no X event is processed while an event
+     * handler runs: the dialog would get neither input nor expose events. Do the drop from
+     * the message loop instead. */
+    if (hwnd && NtUserPostMessage( hwnd, WM_X11DRV_XDND_DROP, event->data.l[0], event->window )) return;
+    xdnd_drop( hwnd, event->data.l[0], event->window );
 }
 
 
