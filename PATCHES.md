@@ -3092,7 +3092,9 @@ This is the recommended branch. What it changes, by subsystem:
   call to call, and success here (nothing is stored in either case); setting a launch
   protection was not measured and fails with `ERROR_NOT_SUPPORTED`; level 11, undocumented
   and one zero byte on Windows 10, keeps failing with `ERROR_INVALID_LEVEL`. `winsvc.h` gets
-  the constants and structures of the levels 8, 9 and 12 (issue 701)
+  the constants and structures of the levels 8, 9 and 12 (issue 701). A new service reports a
+  preshutdown timeout of 10000 ms like Windows 10 since 1709 instead of the 180000 ms of
+  earlier Windows versions (issue 702)
 - **sapi**: the placeholder voice token `Wine Default Voice` carried no attributes, so a
   .NET Framework application enumerating voices got an `InstalledVoice` with `Name == null`
   and `Culture == null`, and every `SpeechSynthesizer.Speak()` failed in the voice matching
