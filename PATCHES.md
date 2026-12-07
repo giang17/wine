@@ -2932,6 +2932,25 @@ This is the recommended branch. What it changes, by subsystem:
   structures, got `ERROR_BUFFER_OVERFLOW`, and crashed on Studio > ADR API network setup.
   The lease times in `IP_ADAPTER_INFO` stay 32-bit in 32-bit code, so the structure keeps
   Windows' 640 bytes there after `time_t` became 64-bit on i386 in Wine 11.19
+- **nsiproxy.sys, iphlpapi**: the adapter list only grew. The interface table of
+  `nsiproxy.sys` added every interface the host reported and never removed one, so each
+  interface that had existed since the `winedevice.exe` of the prefix started stayed an
+  adapter: the bridges and veth pairs of containers, VPN interfaces, unplugged USB
+  adapters. An interface that came back under its old name got a second entry, and its
+  address was reported for the index of the one that was gone. The table now drops the
+  entries whose index is gone or has another name, and the lookups by index, LUID and name
+  check theirs with `if_indextoname()`. Measured with ten bridges created and removed
+  again during one Wine session on a host with 8 interfaces: `GetAdaptersAddresses()`
+  listed 18 adapters, now 8; with one bridge created again under its name it listed two
+  adapters of that name, the address at the dead one, and `GetUnicastIpAddressTable()`
+  reported the old index, now both report the new one. A listing also reads
+  `/proc/net/dev` once instead of once per interface, and `GetAdaptersAddresses()` takes
+  the adapter GUID from the table it fetched instead of one request per adapter. After the
+  ten bridges had come and gone, `GetAdaptersAddresses()` takes 475-483 µs instead of
+  1192-1245 µs and `GetIfTable2()` 178-186 µs instead of 372-381 µs (the fork's cache for
+  these requests switched off with `WINE_NSI_CACHE_MS=0`). With it comes the backport of
+  08dbf01aaa3 from Wine 11.8 (Michał Durak): no NULL dereference when `if_nameindex()`
+  fails. WineHQ bug 60465 describes the growing list (issue 689)
 - **sensapi**: `IsNetworkAlive()` returned TRUE and left the last error of an earlier call
   in place. Windows 10 22H2 sets it to 0 on every call with a flags pointer (TRUE with
   `NETWORK_ALIVE_LAN` on a network, FALSE with flags 0 without a network card) and fails a
