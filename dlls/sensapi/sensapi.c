@@ -35,15 +35,18 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(sensapi);
 
+/* Windows 10 no longer implements these two: they fail and leave the QOCINFO alone. */
 BOOL WINAPI IsDestinationReachableA(LPCSTR lpszDestination, LPQOCINFO lpQOCInfo)
 {
-    FIXME("%s,%p\n", lpszDestination, lpQOCInfo);
-    return TRUE;
+    TRACE("%s,%p\n", debugstr_a(lpszDestination), lpQOCInfo);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
 }
 BOOL WINAPI IsDestinationReachableW(LPCWSTR lpszDestination, LPQOCINFO lpQOCInfo)
 {
-    FIXME("%s,%p\n", debugstr_w(lpszDestination), lpQOCInfo);
-    return TRUE;
+    TRACE("%s,%p\n", debugstr_w(lpszDestination), lpQOCInfo);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
 }
 
 BOOL WINAPI IsNetworkAlive(LPDWORD lpdwFlags)
