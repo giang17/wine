@@ -2906,6 +2906,25 @@ This is the recommended branch. What it changes, by subsystem:
   extension for them); upstream 11.20 still re-creates the mapping on every cycle
 - **ole32**: RevokeDragDrop no longer touches drop targets owned by other processes
   (fixes a crash when closing plugin windows)
+- **ole32**: `RevokeDragDrop()` and a drag no longer dereference the public window property
+  `OleDropTargetInterface`. Wine released whatever pointer the property held and sent the
+  drag notifications to it; anyone can change that property, so a window whose property
+  had been overwritten got a `Release()` on a foreign object or a page fault, and the
+  registered drop target was never released. Windows 10 22H2 keeps its own record and uses
+  the property only as the mark of a registered window: with the property overwritten
+  `RevokeDragDrop()` returns S_OK and releases the registered target, with it removed it
+  fails with `DRAGDROP_E_NOTREGISTERED`, and a drop target destroyed without a revoke does
+  not crash it. ole32 now keeps the pointer in a property of its own
+  (`WineDropTargetInterface`) and guards the final `Release()`. A test program of twelve
+  cases (property overwritten, removed, set to NULL, set before registering, restored,
+  unmapped address, destroyed target, window destroyed without revoke, and a drag in three
+  of these states) gives the results of Windows 10 on both architectures; before, the
+  cases with the unmapped address and the destroyed target crashed, the revoke released
+  the other object instead of the registered one, and the drag went to the other object.
+  One known difference remains: after a drag over a
+  window whose property names another object Windows no longer releases the registered
+  target on revoke, the fork does. Wine merge request 12752 (open as of 07.12.2026)
+  reworks the same functions (issue 692)
 - **crypt32**: verifying a signature hashes the signed attributes in the order the signer
   emitted them. The encoder sorts a SET OF into DER order, but a signer may emit the
   attributes unsorted and the signature covers the order it used, so re-encoding produced a
