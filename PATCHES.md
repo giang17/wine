@@ -3022,6 +3022,26 @@ This is the recommended branch. What it changes, by subsystem:
   failed and nothing was stored. `sc failure` opens the service with `SERVICE_START` and
   enables the shutdown privilege, as its restart and reboot actions need. A failing
   service still triggers none of the actions (issue 683)
+- **advapi32 / sechost, services (configuration levels)**: `QueryServiceConfig2()` failed
+  with `ERROR_INVALID_LEVEL` for the failure actions flag, the service SID type, the required
+  privileges, the triggers, the preferred node and the launch protection (levels 4, 5, 6, 8,
+  9, 12); `ChangeServiceConfig2()` refused 4 and 6, failed for 8, 9 and 12 with
+  `RPC_S_INVALID_TAG` and accepted 5 without storing it. The service manager now keeps these
+  settings, writes them to the registry as Windows 10 does (`FailureActionsOnNonCrashFailures`,
+  `ServiceSidType`, `RequiredPrivileges`, `PreferredNode`, the key `TriggerInfo` with one
+  subkey per trigger) and reads them at start, also where an installer wrote them itself: the
+  PACE license service of an existing prefix reports its flag and its named pipe trigger with
+  two data items. They are stored and reported only -- no trigger starts or stops a service,
+  and the service token does not depend on the SID type or the privilege list. Sizes, buffer
+  layout (the item data of the triggers lies at the end of the needed size in reverse order),
+  accepted values and trigger types, limits and error codes follow Windows 10 22H2 in 64- and
+  32-bit code; the test program's 939 compared lines per architecture match, registry values
+  and a query after a restart of the service manager included. Not like Windows: a privilege
+  list with an unknown name returns success there or `ERROR_INVALID_HANDLE`, changing from
+  call to call, and success here (nothing is stored in either case); setting a launch
+  protection was not measured and fails with `ERROR_NOT_SUPPORTED`; level 11, undocumented
+  and one zero byte on Windows 10, keeps failing with `ERROR_INVALID_LEVEL`. `winsvc.h` gets
+  the constants and structures of the levels 8, 9 and 12 (issue 701)
 - **sapi**: the placeholder voice token `Wine Default Voice` carried no attributes, so a
   .NET Framework application enumerating voices got an `InstalledVoice` with `Name == null`
   and `Culture == null`, and every `SpeechSynthesizer.Speak()` failed in the voice matching
