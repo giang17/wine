@@ -131,8 +131,65 @@ void free_service_entry(struct service_entry *entry)
     free(entry->description);
     free(entry->dependOnServices);
     free(entry->dependOnGroups);
+    free(entry->failure_actions);
+    free(entry->reboot_msg);
+    free(entry->failure_command);
     if (entry->process) release_process(entry->process);
     free(entry);
+}
+
+/* The FailureActions value is a SERVICE_FAILURE_ACTIONS structure with 32-bit members, followed
+ * by the actions. Windows stores 1 in the two string members if the call that set the actions
+ * passed that string and 0 otherwise, and the size of the header in the last member; the strings
+ * are values of their own. Installers that write the value themselves leave a stale pointer in
+ * the last member, so it is not used to find the actions. */
+struct failure_actions_header
+{
+    DWORD reset_period;
+    DWORD reboot_msg_given;
+    DWORD command_given;
+    DWORD count;
+    DWORD actions_offset;
+};
+
+/* a service is loaded even if these values are malformed, they may come from an .inf file */
+static void load_failure_actions(HKEY hKey, struct service_entry *entry)
+{
+    struct failure_actions_header header;
+    DWORD type, size = 0;
+    BYTE *data;
+
+    if (!RegQueryValueExW(hKey, L"RebootMessage", NULL, &type, NULL, &size) && (type == REG_SZ || type == REG_EXPAND_SZ))
+        load_reg_string(hKey, L"RebootMessage", TRUE, &entry->reboot_msg);
+    if (!RegQueryValueExW(hKey, L"FailureCommand", NULL, &type, NULL, &size) && (type == REG_SZ || type == REG_EXPAND_SZ))
+        load_reg_string(hKey, L"FailureCommand", TRUE, &entry->failure_command);
+    if (entry->reboot_msg && !entry->reboot_msg[0])
+    {
+        free(entry->reboot_msg);
+        entry->reboot_msg = NULL;
+    }
+    if (entry->failure_command && !entry->failure_command[0])
+    {
+        free(entry->failure_command);
+        entry->failure_command = NULL;
+    }
+
+    if (RegQueryValueExW(hKey, L"FailureActions", NULL, &type, NULL, &size)) return;
+    if (type != REG_BINARY || size < sizeof(header) || !(data = malloc(size))) return;
+    if (!RegQueryValueExW(hKey, L"FailureActions", NULL, &type, data, &size) && size >= sizeof(header))
+    {
+        memcpy(&header, data, sizeof(header));
+        header.count = min(header.count, (size - sizeof(header)) / sizeof(SC_ACTION));
+        if (header.count && (entry->failure_actions = malloc(header.count * sizeof(SC_ACTION))))
+        {
+            memcpy(entry->failure_actions, data + sizeof(header), header.count * sizeof(SC_ACTION));
+            entry->failure_action_count = header.count;
+            entry->failure_reset_period = header.reset_period;
+            entry->failure_strings_given[0] = header.reboot_msg_given;
+            entry->failure_strings_given[1] = header.command_given;
+        }
+    }
+    free(data);
 }
 
 static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
@@ -157,6 +214,7 @@ static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
         entry->is_wow64 = TRUE;
     if (load_reg_dword(hKey, L"DelayedAutoStart", &value) == 0 && value == 1)
         entry->delayed_autostart = TRUE;
+    load_failure_actions(hKey, entry);
 
     WINE_TRACE("Image path           = %s\n", wine_dbgstr_w(entry->config.lpBinaryPathName) );
     WINE_TRACE("Group                = %s\n", wine_dbgstr_w(entry->config.lpLoadOrderGroup) );
@@ -210,6 +268,48 @@ static DWORD reg_set_multisz_value(HKEY hKey, LPCWSTR value_name, LPCWSTR string
 static DWORD reg_set_dword_value(HKEY hKey, LPCWSTR value_name, DWORD val)
 {
     return RegSetValueExW(hKey, value_name, 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+}
+
+/* Not part of save_service_config(): the values are only written when the failure actions are
+ * set, so that a value this code could not read survives other changes of the service. */
+DWORD save_service_failure_actions(struct service_entry *entry)
+{
+    struct failure_actions_header header;
+    BYTE *data = NULL;
+    DWORD err, size;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+
+    if ((err = reg_set_string_value(hKey, L"RebootMessage", entry->reboot_msg, FALSE))) goto cleanup;
+    if ((err = reg_set_string_value(hKey, L"FailureCommand", entry->failure_command, FALSE))) goto cleanup;
+
+    if (!entry->failure_action_count)
+    {
+        err = RegDeleteValueW(hKey, L"FailureActions");
+        if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+        goto cleanup;
+    }
+
+    size = sizeof(header) + entry->failure_action_count * sizeof(SC_ACTION);
+    if (!(data = malloc(size)))
+    {
+        err = ERROR_NOT_ENOUGH_SERVER_MEMORY;
+        goto cleanup;
+    }
+    header.reset_period = entry->failure_reset_period;
+    header.reboot_msg_given = entry->failure_strings_given[0];
+    header.command_given = entry->failure_strings_given[1];
+    header.count = entry->failure_action_count;
+    header.actions_offset = sizeof(header);
+    memcpy(data, &header, sizeof(header));
+    memcpy(data + sizeof(header), entry->failure_actions, entry->failure_action_count * sizeof(SC_ACTION));
+    err = RegSetValueExW(hKey, L"FailureActions", 0, REG_BINARY, data, size);
+
+cleanup:
+    free(data);
+    RegCloseKey(hKey);
+    return err;
 }
 
 DWORD save_service_config(struct service_entry *entry)

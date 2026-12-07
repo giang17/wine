@@ -510,13 +510,48 @@ BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfig2A( SC_HANDLE service, DWORD le
     return r;
 }
 
+static BOOL shutdown_privilege_enabled(void)
+{
+    PRIVILEGE_SET privs;
+    BOOLEAN enabled = FALSE;
+    HANDLE token;
+
+    if (NtOpenThreadToken( GetCurrentThread(), TOKEN_QUERY, TRUE, &token ) &&
+        NtOpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ))
+        return FALSE;
+
+    privs.PrivilegeCount = 1;
+    privs.Control = PRIVILEGE_SET_ALL_NECESSARY;
+    privs.Privilege[0].Luid.LowPart = SE_SHUTDOWN_PRIVILEGE;
+    privs.Privilege[0].Luid.HighPart = 0;
+    privs.Privilege[0].Attributes = 0;
+    if (NtPrivilegeCheck( token, &privs, &enabled )) enabled = FALSE;
+    NtClose( token );
+    return enabled;
+}
+
+/* the conditions of ChangeServiceConfig2(SERVICE_CONFIG_FAILURE_ACTIONS) that depend on the caller */
+static DWORD check_failure_actions( const SERVICE_FAILURE_ACTIONSW *actions )
+{
+    DWORD i;
+
+    if (!actions->lpsaActions) return actions->cActions ? RPC_X_BAD_STUB_DATA : ERROR_SUCCESS;
+
+    for (i = 0; i < actions->cActions; i++)
+    {
+        if (actions->lpsaActions[i].Type == SC_ACTION_REBOOT && !shutdown_privilege_enabled())
+            return ERROR_ACCESS_DENIED;
+    }
+    return ERROR_SUCCESS;
+}
+
 /******************************************************************************
  *     ChangeServiceConfig2W   (sechost.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfig2W( SC_HANDLE service, DWORD level, void *info )
 {
     SERVICE_RPC_REQUIRED_PRIVILEGES_INFO rpc_privinfo;
-    DWORD err;
+    DWORD err = ERROR_SUCCESS;
 
     __TRY
     {
@@ -533,7 +568,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfig2W( SC_HANDLE service, DWORD le
         }
         else
             rpc_info.descr = info;
-        err = svcctl_ChangeServiceConfig2W( service, rpc_info );
+        if (level == SERVICE_CONFIG_FAILURE_ACTIONS && info) err = check_failure_actions( info );
+        if (!err) err = svcctl_ChangeServiceConfig2W( service, rpc_info );
     }
     __EXCEPT(rpc_filter)
     {
@@ -797,6 +833,37 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2A( SC_HANDLE service, DWORD lev
                 else configA->lpDescription = NULL;
             }
             break;
+        case SERVICE_CONFIG_FAILURE_ACTIONS:
+            if (buffer && bufferW)
+            {
+                /* same layout as the W structure, the strings are converted in place */
+                SERVICE_FAILURE_ACTIONSA *configA = (SERVICE_FAILURE_ACTIONSA *)buffer;
+                SERVICE_FAILURE_ACTIONSW *configW = (SERVICE_FAILURE_ACTIONSW *)bufferW;
+
+                configA->dwResetPeriod = configW->dwResetPeriod;
+                configA->cActions = configW->cActions;
+                configA->lpRebootMsg = NULL;
+                configA->lpCommand = NULL;
+                configA->lpsaActions = NULL;
+                if (configW->lpsaActions)
+                {
+                    configA->lpsaActions = (SC_ACTION *)(buffer + ((BYTE *)configW->lpsaActions - bufferW));
+                    memcpy( configA->lpsaActions, configW->lpsaActions, configW->cActions * sizeof(SC_ACTION) );
+                }
+                if (configW->lpRebootMsg)
+                {
+                    configA->lpRebootMsg = (char *)buffer + ((BYTE *)configW->lpRebootMsg - bufferW);
+                    WideCharToMultiByte( CP_ACP, 0, configW->lpRebootMsg, -1, configA->lpRebootMsg,
+                                         (lstrlenW( configW->lpRebootMsg ) + 1) * sizeof(WCHAR), NULL, NULL );
+                }
+                if (configW->lpCommand)
+                {
+                    configA->lpCommand = (char *)buffer + ((BYTE *)configW->lpCommand - bufferW);
+                    WideCharToMultiByte( CP_ACP, 0, configW->lpCommand, -1, configA->lpCommand,
+                                         (lstrlenW( configW->lpCommand ) + 1) * sizeof(WCHAR), NULL, NULL );
+                }
+            }
+            break;
         case SERVICE_CONFIG_PRESHUTDOWN_INFO:
         case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
             if (buffer && bufferW && *ret_size <= size)
@@ -832,6 +899,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
     switch (level)
     {
     case SERVICE_CONFIG_DESCRIPTION:
+    case SERVICE_CONFIG_FAILURE_ACTIONS:
         if (!(bufptr = malloc( size )))
         {
             SetLastError( ERROR_NOT_ENOUGH_MEMORY );
@@ -852,7 +920,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
 
     if (!ret_size)
     {
-        if (level == SERVICE_CONFIG_DESCRIPTION) free( bufptr );
+        if (bufptr != buffer) free( bufptr );
         SetLastError(ERROR_INVALID_ADDRESS);
         return FALSE;
     }
@@ -901,6 +969,62 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
                 desc->lpDescription = (WCHAR *)(desc + 1);
                 memcpy( desc->lpDescription, s->description, s->size );
             }
+        }
+        free( bufptr );
+        break;
+    }
+    case SERVICE_CONFIG_FAILURE_ACTIONS:
+    {
+        SERVICE_FAILURE_ACTIONSW *actions = (SERVICE_FAILURE_ACTIONSW *)buffer;
+        struct service_failure_actions *s = (struct service_failure_actions *)bufptr;
+        BYTE *data = (BYTE *)(actions + 1);
+        DWORD len;
+
+        if (err != ERROR_SUCCESS && err != ERROR_INSUFFICIENT_BUFFER)
+        {
+            free( bufptr );
+            SetLastError( err );
+            return FALSE;
+        }
+
+        /* the structure of the caller holds pointers and is larger */
+        *ret_size = *ret_size - FIELD_OFFSET(struct service_failure_actions, actions) + sizeof(*actions);
+
+        if (err != ERROR_SUCCESS || size < *ret_size)
+        {
+            free( bufptr );
+            SetLastError( ERROR_INSUFFICIENT_BUFFER );
+            return FALSE;
+        }
+
+        /* the actions follow the structure, then the reboot message, then the command */
+        actions->dwResetPeriod = s->reset_period;
+        actions->lpRebootMsg = NULL;
+        actions->lpCommand = NULL;
+        actions->cActions = s->count;
+        actions->lpsaActions = NULL;
+        if (s->count)
+        {
+            actions->lpsaActions = (SC_ACTION *)data;
+            memcpy( data, s->actions, s->count * sizeof(SC_ACTION) );
+            data += s->count * sizeof(SC_ACTION);
+        }
+        if (s->reboot_msg)
+        {
+            const WCHAR *str = (const WCHAR *)((const BYTE *)s + s->reboot_msg);
+
+            len = (lstrlenW( str ) + 1) * sizeof(WCHAR);
+            actions->lpRebootMsg = (WCHAR *)data;
+            memcpy( data, str, len );
+            data += len;
+        }
+        if (s->command)
+        {
+            const WCHAR *str = (const WCHAR *)((const BYTE *)s + s->command);
+
+            len = (lstrlenW( str ) + 1) * sizeof(WCHAR);
+            actions->lpCommand = (WCHAR *)data;
+            memcpy( data, str, len );
         }
         free( bufptr );
         break;

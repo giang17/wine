@@ -235,6 +235,17 @@ struct service_description
     WCHAR  description[1];
 };
 
+/* SERVICE_CONFIG_FAILURE_ACTIONS as svcctl_QueryServiceConfig2W returns it: the strings follow
+ * the actions, reboot_msg and command are their offsets from the start (0 = not set) */
+struct service_failure_actions
+{
+    DWORD     reset_period;
+    DWORD     reboot_msg;
+    DWORD     command;
+    DWORD     count;
+    SC_ACTION actions[1];
+};
+
 typedef struct _SERVICE_RPC_REQUIRED_PRIVILEGES_INFO {
     DWORD cbRequiredPrivileges;
     [size_is(cbRequiredPrivileges)] BYTE *pRequiredPrivileges;

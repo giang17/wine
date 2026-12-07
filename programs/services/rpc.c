@@ -953,6 +953,80 @@ DWORD __cdecl svcctl_SetServiceStatus(SC_RPC_HANDLE handle, SERVICE_STATUS *stat
     return ERROR_SUCCESS;
 }
 
+static DWORD set_failure_actions( struct sc_service_handle *service, const SERVICE_FAILURE_ACTIONSW *info )
+{
+    struct service_entry *entry = service->service_entry;
+    WCHAR *reboot_msg = NULL, *command = NULL;
+    SC_ACTION *actions = NULL;
+    DWORD i, count = 0, err;
+
+    if (!info) return ERROR_INVALID_PARAMETER;
+
+    /* without the array only the strings are changed, with an empty array the actions are deleted */
+    if (info->lpsaActions)
+    {
+        count = info->cActions;
+        for (i = 0; i < count; i++)
+        {
+            switch (info->lpsaActions[i].Type)
+            {
+            case SC_ACTION_NONE:
+            case SC_ACTION_REBOOT:
+            case SC_ACTION_RUN_COMMAND:
+                break;
+            case SC_ACTION_RESTART:
+                if (!(service->hdr.access & SERVICE_START)) return ERROR_ACCESS_DENIED;
+                break;
+            default:
+                return ERROR_INVALID_PARAMETER;
+            }
+        }
+        if (count)
+        {
+            if (!(actions = malloc( count * sizeof(*actions) ))) return ERROR_NOT_ENOUGH_SERVER_MEMORY;
+            memcpy( actions, info->lpsaActions, count * sizeof(*actions) );
+        }
+    }
+    else if (info->cActions) return ERROR_INVALID_PARAMETER;
+
+    /* an empty string deletes the string, NULL leaves it as it is */
+    if (info->lpRebootMsg && info->lpRebootMsg[0] && !(reboot_msg = wcsdup( info->lpRebootMsg ))) goto no_memory;
+    if (info->lpCommand && info->lpCommand[0] && !(command = wcsdup( info->lpCommand ))) goto no_memory;
+
+    WINE_TRACE( "service %p: period %lu msg %s cmd %s actions %lu (%p)\n", service, info->dwResetPeriod,
+                wine_dbgstr_w(info->lpRebootMsg), wine_dbgstr_w(info->lpCommand), info->cActions, info->lpsaActions );
+
+    service_lock( entry );
+    if (info->lpRebootMsg)
+    {
+        free( entry->reboot_msg );
+        entry->reboot_msg = reboot_msg;
+    }
+    if (info->lpCommand)
+    {
+        free( entry->failure_command );
+        entry->failure_command = command;
+    }
+    if (info->lpsaActions)
+    {
+        free( entry->failure_actions );
+        entry->failure_actions = actions;
+        entry->failure_action_count = count;
+        entry->failure_reset_period = count ? info->dwResetPeriod : 0;
+        entry->failure_strings_given[0] = count && info->lpRebootMsg;
+        entry->failure_strings_given[1] = count && info->lpCommand;
+    }
+    err = save_service_failure_actions( entry );
+    service_unlock( entry );
+    return err;
+
+no_memory:
+    free( actions );
+    free( reboot_msg );
+    free( command );
+    return ERROR_NOT_ENOUGH_SERVER_MEMORY;
+}
+
 DWORD __cdecl svcctl_ChangeServiceConfig2W( SC_RPC_HANDLE hService, SC_RPC_CONFIG_INFOW config )
 {
     struct sc_service_handle *service;
@@ -985,10 +1059,8 @@ DWORD __cdecl svcctl_ChangeServiceConfig2W( SC_RPC_HANDLE hService, SC_RPC_CONFI
         }
         break;
     case SERVICE_CONFIG_FAILURE_ACTIONS:
-        WINE_FIXME( "SERVICE_CONFIG_FAILURE_ACTIONS not implemented: period %lu msg %s cmd %s\n",
-                    config.actions->dwResetPeriod,
-                    wine_dbgstr_w(config.actions->lpRebootMsg),
-                    wine_dbgstr_w(config.actions->lpCommand) );
+        /* the actions are stored and reported, a failing service does not trigger them */
+        err = set_failure_actions( service, config.actions );
         break;
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
         WINE_TRACE( "changing service %p preshutdown timeout to %ld\n",
@@ -1060,6 +1132,40 @@ DWORD __cdecl svcctl_QueryServiceConfig2W( SC_RPC_HANDLE hService, DWORD level,
         }
         else err = ERROR_INSUFFICIENT_BUFFER;
         service_unlock(service->service_entry);
+    }
+    break;
+
+    case SERVICE_CONFIG_FAILURE_ACTIONS:
+    {
+        struct service_failure_actions *actions = (struct service_failure_actions *)buffer;
+        struct service_entry *entry = service->service_entry;
+        DWORD actions_size, msg_size = 0, cmd_size = 0;
+
+        service_lock(entry);
+        actions_size = FIELD_OFFSET(struct service_failure_actions, actions[entry->failure_action_count]);
+        if (entry->reboot_msg) msg_size = (lstrlenW(entry->reboot_msg) + 1) * sizeof(WCHAR);
+        if (entry->failure_command) cmd_size = (lstrlenW(entry->failure_command) + 1) * sizeof(WCHAR);
+
+        *needed = actions_size + msg_size + cmd_size;
+        if (size >= *needed)
+        {
+            actions->reset_period = entry->failure_reset_period;
+            actions->count = entry->failure_action_count;
+            if (entry->failure_action_count)
+                memcpy(actions->actions, entry->failure_actions, entry->failure_action_count * sizeof(SC_ACTION));
+            if (msg_size)
+            {
+                actions->reboot_msg = actions_size;
+                memcpy(buffer + actions_size, entry->reboot_msg, msg_size);
+            }
+            if (cmd_size)
+            {
+                actions->command = actions_size + msg_size;
+                memcpy(buffer + actions_size + msg_size, entry->failure_command, cmd_size);
+            }
+        }
+        else err = ERROR_INSUFFICIENT_BUFFER;
+        service_unlock(entry);
     }
     break;
 
