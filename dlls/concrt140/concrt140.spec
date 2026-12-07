@@ -324,14 +324,14 @@
 @ cdecl -arch=arm ??_F_Scheduler@details@Concurrency@@QAAXXZ(ptr) _Scheduler_ctor
 @ thiscall -arch=i386 ??_F_Scheduler@details@Concurrency@@QAEXXZ(ptr) _Scheduler_ctor
 @ cdecl -arch=win64 ??_F_Scheduler@details@Concurrency@@QEAAXXZ(ptr) _Scheduler_ctor
-# extern ?AgentEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?AgentEventGuid@Concurrency@@3U_GUID@@B AgentEventGuid
 @ cdecl -arch=win32 ?Alloc@Concurrency@@YAPAXI@Z(long) Concurrency_Alloc
 @ cdecl -arch=win64 ?Alloc@Concurrency@@YAPEAX_K@Z(long) Concurrency_Alloc
 @ cdecl ?Block@Context@Concurrency@@SAXXZ() Context_Block
-# extern ?ChoreEventGuid@Concurrency@@3U_GUID@@B
-# extern ?ConcRTEventGuid@Concurrency@@3U_GUID@@B
-# extern ?ConcRT_ProviderGuid@Concurrency@@3U_GUID@@B
-# extern ?ContextEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?ChoreEventGuid@Concurrency@@3U_GUID@@B ChoreEventGuid
+@ extern ?ConcRTEventGuid@Concurrency@@3U_GUID@@B ConcRTEventGuid
+@ extern ?ConcRT_ProviderGuid@Concurrency@@3U_GUID@@B ConcRT_ProviderGuid
+@ extern ?ContextEventGuid@Concurrency@@3U_GUID@@B ContextEventGuid
 @ cdecl -arch=win32 ?Create@CurrentScheduler@Concurrency@@SAXABVSchedulerPolicy@2@@Z(ptr) CurrentScheduler_Create
 @ cdecl -arch=win64 ?Create@CurrentScheduler@Concurrency@@SAXAEBVSchedulerPolicy@2@@Z(ptr) CurrentScheduler_Create
 @ cdecl -arch=win32 ?Create@Scheduler@Concurrency@@SAPAV12@ABVSchedulerPolicy@2@@Z(ptr) Scheduler_Create
@@ -368,7 +368,7 @@
 @ cdecl -arch=win32 ?IsAvailableLocation@CurrentScheduler@Concurrency@@SA_NABVlocation@2@@Z(ptr) CurrentScheduler_IsAvailableLocation
 @ cdecl -arch=win64 ?IsAvailableLocation@CurrentScheduler@Concurrency@@SA_NAEBVlocation@2@@Z(ptr) CurrentScheduler_IsAvailableLocation
 @ cdecl ?IsCurrentTaskCollectionCanceling@Context@Concurrency@@SA_NXZ() Context_IsCurrentTaskCollectionCanceling
-# extern ?LockEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?LockEventGuid@Concurrency@@3U_GUID@@B LockEventGuid
 @ stub -arch=win32 ?Log2@details@Concurrency@@YAKI@Z
 @ stub -arch=win64 ?Log2@details@Concurrency@@YAK_K@Z
 @ stub -arch=win32 ?NFS_Allocate@details@Concurrency@@YAPAXIIPAX@Z
@@ -378,20 +378,20 @@
 @ stub -arch=win32 ?NFS_GetLineSize@details@Concurrency@@YAIXZ
 @ stub -arch=win64 ?NFS_GetLineSize@details@Concurrency@@YA_KXZ
 @ cdecl ?Oversubscribe@Context@Concurrency@@SAX_N@Z(long) Context_Oversubscribe
-# extern ?PPLParallelForEventGuid@Concurrency@@3U_GUID@@B
-# extern ?PPLParallelForeachEventGuid@Concurrency@@3U_GUID@@B
-# extern ?PPLParallelInvokeEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?PPLParallelForEventGuid@Concurrency@@3U_GUID@@B PPLParallelForEventGuid
+@ extern ?PPLParallelForeachEventGuid@Concurrency@@3U_GUID@@B PPLParallelForeachEventGuid
+@ extern ?PPLParallelInvokeEventGuid@Concurrency@@3U_GUID@@B PPLParallelInvokeEventGuid
 @ cdecl -arch=win32 ?RegisterShutdownEvent@CurrentScheduler@Concurrency@@SAXPAX@Z(long) CurrentScheduler_RegisterShutdownEvent
 @ cdecl -arch=win64 ?RegisterShutdownEvent@CurrentScheduler@Concurrency@@SAXPEAX@Z(long) CurrentScheduler_RegisterShutdownEvent
 @ cdecl ?ResetDefaultSchedulerPolicy@Scheduler@Concurrency@@SAXXZ() Scheduler_ResetDefaultSchedulerPolicy
-# extern ?ResourceManagerEventGuid@Concurrency@@3U_GUID@@B
-# extern ?ScheduleGroupEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?ResourceManagerEventGuid@Concurrency@@3U_GUID@@B ResourceManagerEventGuid
+@ extern ?ScheduleGroupEventGuid@Concurrency@@3U_GUID@@B ScheduleGroupEventGuid
 @ cdecl ?ScheduleGroupId@Context@Concurrency@@SAIXZ() Context_ScheduleGroupId
 @ cdecl -arch=win32 ?ScheduleTask@CurrentScheduler@Concurrency@@SAXP6AXPAX@Z0@Z(ptr ptr) CurrentScheduler_ScheduleTask
 @ cdecl -arch=win64 ?ScheduleTask@CurrentScheduler@Concurrency@@SAXP6AXPEAX@Z0@Z(ptr ptr) CurrentScheduler_ScheduleTask
 @ cdecl -arch=win32 ?ScheduleTask@CurrentScheduler@Concurrency@@SAXP6AXPAX@Z0AAVlocation@2@@Z(ptr ptr ptr) CurrentScheduler_ScheduleTask_loc
 @ cdecl -arch=win64 ?ScheduleTask@CurrentScheduler@Concurrency@@SAXP6AXPEAX@Z0AEAVlocation@2@@Z(ptr ptr ptr) CurrentScheduler_ScheduleTask_loc
-# extern ?SchedulerEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?SchedulerEventGuid@Concurrency@@3U_GUID@@B SchedulerEventGuid
 @ cdecl -arch=arm ?SetConcurrencyLimits@SchedulerPolicy@Concurrency@@QAAXII@Z(ptr long long) SchedulerPolicy_SetConcurrencyLimits
 @ thiscall -arch=i386 ?SetConcurrencyLimits@SchedulerPolicy@Concurrency@@QAEXII@Z(ptr long long) SchedulerPolicy_SetConcurrencyLimits
 @ cdecl -arch=win64 ?SetConcurrencyLimits@SchedulerPolicy@Concurrency@@QEAAXII@Z(ptr long long) SchedulerPolicy_SetConcurrencyLimits
@@ -400,7 +400,7 @@
 @ cdecl -arch=arm ?SetPolicyValue@SchedulerPolicy@Concurrency@@QAAIW4PolicyElementKey@2@I@Z(ptr long long) SchedulerPolicy_SetPolicyValue
 @ thiscall -arch=i386 ?SetPolicyValue@SchedulerPolicy@Concurrency@@QAEIW4PolicyElementKey@2@I@Z(ptr long long) SchedulerPolicy_SetPolicyValue
 @ cdecl -arch=win64 ?SetPolicyValue@SchedulerPolicy@Concurrency@@QEAAIW4PolicyElementKey@2@I@Z(ptr long long) SchedulerPolicy_SetPolicyValue
-# extern ?VirtualProcessorEventGuid@Concurrency@@3U_GUID@@B
+@ extern ?VirtualProcessorEventGuid@Concurrency@@3U_GUID@@B VirtualProcessorEventGuid
 @ cdecl ?VirtualProcessorId@Context@Concurrency@@SAIXZ() Context_VirtualProcessorId
 @ cdecl ?Yield@Context@Concurrency@@SAXXZ() Context_Yield
 @ stub -arch=arm ?_Abort@_StructuredTaskCollection@details@Concurrency@@AAAXXZ
