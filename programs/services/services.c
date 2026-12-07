@@ -43,7 +43,7 @@ struct scmdatabase *active_database;
 
 DWORD service_pipe_timeout = 10000;
 DWORD service_kill_timeout = 60000;
-static DWORD default_preshutdown_timeout = 180000;
+static DWORD default_preshutdown_timeout = 10000;  /* 180000 before Windows 10 1709 */
 static DWORD autostart_delay = 120000;
 static void *environment = NULL;
 static HKEY service_current_key = NULL;
