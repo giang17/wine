@@ -3149,6 +3149,14 @@ This is the recommended branch. What it changes, by subsystem:
   `Drop()` that returns at once and a drop on a `WM_DROPFILES` window behave as before.
   WineHQ bug 46522 describes the hang for FormatFactory, Audacity, Ableton Live 9 and Total
   Commander; none of them was tested here (issue 686)
+- **Drops on child windows and `DragLeave()` after a drop (user32)**: backports of
+  e0d2ddb409c from Wine 11.9 (Bernhard Übelacker, WineHQ bug 59425) and 8ca473d0c6a from
+  Wine 11.14 (Zhou Zhang). A file dropped on a child window that accepts files
+  (`DragAcceptFiles()`) while its top-level window does not was delivered as `WM_DROPFILES`
+  to the top-level window, with the point in that window's coordinates; it now goes to the
+  child (test window: before in the main window at 246,183, now in the child at 146,83).
+  And a drop target got `DragLeave()` right after a successful `Drop()`; now it gets it
+  only when the drag leaves the window or is cancelled (issue 698)
 - **Keyboard input into out-of-process content (wineserver, winex11)**: a process that
   translates keys for a window owned by *another* process now has the whole thread input
   family attached, derives the AltGr modifier from the passed key state rather than from a
