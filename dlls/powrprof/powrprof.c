@@ -29,6 +29,7 @@
 #include "winternl.h"
 #include "powersetting.h"
 #include "powrprof.h"
+#include "ntsecapi.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(powrprof);
@@ -360,6 +361,48 @@ DWORD WINAPI PowerSettingUnregisterNotification(HPOWERNOTIFY handle)
 DWORD WINAPI PowerWriteACValueIndex(HKEY key, const GUID *scheme, const GUID *subgroup, const GUID *setting, DWORD index)
 {
    FIXME("(%p,%s,%s,%s,0x%08lx) stub!\n", key, debugstr_guid(scheme), debugstr_guid(subgroup), debugstr_guid(setting), index);
+   return ERROR_SUCCESS;
+}
+
+DWORD WINAPI PowerWriteDCValueIndex(HKEY key, const GUID *scheme, const GUID *subgroup, const GUID *setting, DWORD index)
+{
+   FIXME("(%p,%s,%s,%s,0x%08lx) stub!\n", key, debugstr_guid(scheme), debugstr_guid(subgroup), debugstr_guid(setting), index);
+   return ERROR_SUCCESS;
+}
+
+DWORD WINAPI PowerWriteFriendlyName(HKEY key, const GUID *scheme, const GUID *subgroup, const GUID *setting,
+                                    UCHAR *buffer, DWORD size)
+{
+   FIXME("(%p,%s,%s,%s,%s,%lu) stub!\n", key, debugstr_guid(scheme), debugstr_guid(subgroup),
+         debugstr_guid(setting), debugstr_wn((const WCHAR *)buffer, size / sizeof(WCHAR)), size);
+   return ERROR_SUCCESS;
+}
+
+/* Windows 10 creates a new scheme and returns its GUID in a buffer from
+ * LocalAlloc(), or under the GUID the caller passes; no scheme is stored here. */
+DWORD WINAPI PowerDuplicateScheme(HKEY key, const GUID *source, GUID **dest)
+{
+   FIXME("(%p,%s,%p) semi-stub!\n", key, debugstr_guid(source), dest);
+
+   if (!source || !dest) return ERROR_INVALID_PARAMETER;
+   if (!*dest)
+   {
+      GUID *guid;
+
+      if (!(guid = LocalAlloc(LMEM_FIXED, sizeof(*guid)))) return ERROR_OUTOFMEMORY;
+      RtlGenRandom(guid, sizeof(*guid));
+      guid->Data3 = (guid->Data3 & 0x0fff) | 0x4000;
+      guid->Data4[0] = (guid->Data4[0] & 0x3f) | 0x80;
+      *dest = guid;
+   }
+   return ERROR_SUCCESS;
+}
+
+DWORD WINAPI PowerDeleteScheme(HKEY key, const GUID *scheme)
+{
+   FIXME("(%p,%s) stub!\n", key, debugstr_guid(scheme));
+
+   if (!scheme) return ERROR_INVALID_PARAMETER;
    return ERROR_SUCCESS;
 }
 
