@@ -3017,7 +3017,7 @@ This is the recommended branch. What it changes, by subsystem:
   without `lpsaActions` actions and reset period stay, with it and `cActions` 0 both are
   deleted; an unknown action type fails with `ERROR_INVALID_PARAMETER`, a restart action
   on a handle without `SERVICE_START` and a reboot action without the shutdown privilege
-  enabled with `ERROR_ACCESS_DENIED`. The test program's 205 compared lines per
+  enabled with `ERROR_ACCESS_DENIED`. The test program's 233 compared lines per
   architecture match the Windows result, registry values included; before, every query
   failed and nothing was stored. `sc failure` opens the service with `SERVICE_START` and
   enables the shutdown privilege, as its restart and reboot actions need. A failing
