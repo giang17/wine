@@ -2916,9 +2916,9 @@ This is the recommended branch. What it changes, by subsystem:
   fails with `DRAGDROP_E_NOTREGISTERED`, and a drop target destroyed without a revoke does
   not crash it. ole32 now keeps the pointer in a property of its own
   (`WineDropTargetInterface`) and guards the final `Release()`. A test program of twelve
-  cases (property overwritten, removed, set to NULL, set before registering, restored,
-  unmapped address, destroyed target, window destroyed without revoke, and a drag in three
-  of these states) gives the results of Windows 10 on both architectures; before, the
+  cases (property untouched, overwritten, removed, set to NULL, set before registering,
+  restored, unmapped address, destroyed target, window destroyed without revoke, and a
+  drag with the property untouched, overwritten and removed) gives the results of Windows 10 on both architectures; before, the
   cases with the unmapped address and the destroyed target crashed, the revoke released
   the other object instead of the registered one, and the drag went to the other object.
   One known difference remains: after a drag over a
