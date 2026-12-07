@@ -2932,6 +2932,15 @@ This is the recommended branch. What it changes, by subsystem:
   structures, got `ERROR_BUFFER_OVERFLOW`, and crashed on Studio > ADR API network setup.
   The lease times in `IP_ADAPTER_INFO` stay 32-bit in 32-bit code, so the structure keeps
   Windows' 640 bytes there after `time_t` became 64-bit on i386 in Wine 11.19
+- **sensapi**: `IsNetworkAlive()` returned TRUE and left the last error of an earlier call
+  in place. Windows 10 22H2 sets it to 0 on every call with a flags pointer (TRUE with
+  `NETWORK_ALIVE_LAN` on a network, FALSE with flags 0 without a network card) and fails a
+  NULL pointer with `ERROR_INVALID_PARAMETER`, in 64- and 32-bit code; the function now
+  does the same and keeps reporting a LAN. KORG Software Pass 1.3.16 reads
+  `GetLastError()` right after the call: with a stale `ERROR_INVALID_HANDLE` there it
+  showed "No Internet Connection" and made no request (Wine 11.0, March 2026), so whether
+  it went online depended on what an earlier call had left; on this branch it read 0 and
+  was online before the change as well (issue 682)
 - **sapi**: the placeholder voice token `Wine Default Voice` carried no attributes, so a
   .NET Framework application enumerating voices got an `InstalledVoice` with `Name == null`
   and `Culture == null`, and every `SpeechSynthesizer.Speak()` failed in the voice matching
