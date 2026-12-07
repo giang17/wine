@@ -2951,9 +2951,12 @@ This is the recommended branch. What it changes, by subsystem:
   `PowerDeleteScheme()`, `PowerWriteFriendlyName()` and `PowerWriteDCValueIndex()` are stubs that
   report success like the existing `PowerWriteACValueIndex()`, with the parameter checks and the
   `LocalAlloc()` buffer of Windows, but store no scheme; concrt140 exports the thirteen
-  `Concurrency::*EventGuid` data objects with the values of Windows 10. A static check of all
-  271 Pro Tools modules (`scripts/pe-import-check.py`) finds no missing export in such a table
-  any more except four user32 pointer-input functions (issue 704)
+  `Concurrency::*EventGuid` data objects with the values of Windows 10; user32 gains
+  `GetPointerFrameTouchInfo()`, `GetPointerFrameTouchInfoHistory()`, `GetPointerPenInfoHistory()`
+  and `SkipPointerFrameMessages()` as stubs like their neighbours (needed by the plug-in
+  Pro Tools Sketch). A static check of the 971 modules under `Program Files\Avid` and
+  `Common Files\Avid` (`scripts/pe-import-check.py`) finds no missing export in such a table
+  any more; Pro Tools reaches its dashboard and creates a session (issue 704)
 - **crypt32**: verifying a signature hashes the signed attributes in the order the signer
   emitted them. The encoder sorts a SET OF into DER order, but a signer may emit the
   attributes unsorted and the signature covers the order it used, so re-encoding produced a
