@@ -70,6 +70,14 @@ struct service_entry
     DWORD failure_strings_given[2];    /* written to the registry with the actions, see failure_actions_header */
     LPWSTR reboot_msg;
     LPWSTR failure_command;
+    BOOL failure_actions_flag;         /* SERVICE_CONFIG_FAILURE_ACTIONS_FLAG */
+    DWORD sid_type;                    /* SERVICE_CONFIG_SERVICE_SID_INFO */
+    LPWSTR required_privileges;        /* multi-string, NULL if there are none */
+    DWORD required_privileges_size;    /* in bytes, with the final terminator */
+    BOOL has_preferred_node;           /* SERVICE_CONFIG_PREFERRED_NODE */
+    USHORT preferred_node;
+    BYTE *triggers;                    /* struct service_trigger records behind their count, NULL if there are none */
+    DWORD triggers_size;
     struct list handles;
 };
 
@@ -94,6 +102,10 @@ BOOL validate_service_name(LPCWSTR name);
 BOOL validate_service_config(struct service_entry *entry);
 DWORD save_service_config(struct service_entry *entry);
 DWORD save_service_failure_actions(struct service_entry *entry);
+DWORD save_service_dword(struct service_entry *entry, const WCHAR *name, DWORD value);
+DWORD save_service_required_privileges(struct service_entry *entry);
+DWORD save_service_preferred_node(struct service_entry *entry);
+DWORD save_service_triggers(struct service_entry *entry);
 void free_service_entry(struct service_entry *entry);
 struct service_entry *grab_service(struct service_entry *service);
 void release_service(struct service_entry *service);
