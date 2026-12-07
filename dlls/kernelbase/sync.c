@@ -272,6 +272,36 @@ BOOL WINAPI QueryIdleProcessorCycleTimeEx( USHORT group_id, ULONG *size, ULONG64
 
 
 /***********************************************************************
+ *           GetProcessorSystemCycleTime  (kernelbase.@)
+ *
+ * The cycles each processor spent in DPCs and interrupt service routines;
+ * nothing in Wine runs as either, so the cycle times are zero.
+ */
+BOOL WINAPI GetProcessorSystemCycleTime( USHORT group_id, SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION *info, DWORD *size )
+{
+    DWORD needed = NtCurrentTeb()->Peb->NumberOfProcessors * sizeof(*info);
+    static int once;
+
+    if (!once++) FIXME( "%u, %p, %p: semi-stub.\n", group_id, info, size );
+
+    if (group_id)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (!info || *size < needed)
+    {
+        *size = needed;
+        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+        return FALSE;
+    }
+    memset( info, 0, needed );
+    *size = needed;
+    return TRUE;
+}
+
+
+/***********************************************************************
  *           ConvertAuxiliaryCounterToPerformanceCounter  (kernelbase.@)
  */
 HRESULT WINAPI ConvertAuxiliaryCounterToPerformanceCounter( ULONGLONG from, ULONGLONG *to, ULONGLONG *error )
