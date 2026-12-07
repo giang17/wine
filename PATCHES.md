@@ -86,6 +86,12 @@ This is the recommended branch. What it changes, by subsystem:
   at the outer edge 0.061 before, 0.012 after, Windows 10 0.031; the d2d1 tests fail at
   the same places as before. Visible on the Steinberg logo of HALion 7's Writing Room Synths
   macro page
+- **D2D1 shared bitmaps from `IDXGISurface2`**: `CreateSharedBitmap()` accepted a DXGI surface only
+  as `IDXGISurface` or `IDXGISurface1` and returned `E_INVALIDARG` for `IDXGISurface2`. Pro Tools
+  2026.11 creates the bitmap of its windows that way, then drew the NULL bitmap in `WM_PAINT`
+  (which faults on Windows as well) and showed black windows. Windows 10 22H2 returns a bitmap
+  for all three surface interfaces and `E_INVALIDARG` for `IDXGIResource`; so does the fork now
+  (issue 704)
 - **D2D1 straight edges stored as curves**: SVG exports often store a straight edge as a
   cubic Bézier with both control points on the chord. Filled, such a piece became a curve
   triangle of next to no area, and the skirt that carries its antialiasing ramp past the curve
@@ -2937,6 +2943,17 @@ This is the recommended branch. What it changes, by subsystem:
   now stays in place and is reused (the RPC runtime keeps a pointer to it). A test program with
   an out-of-process client gives the results of Windows 10 in 64- and 32-bit code; before, Wine
   11.0 and the fork hung in the release, and a later call failed with `RPC_S_UNKNOWN_IF` (issue 703)
+- **kernelbase, powrprof, concrt140**: exports that Pro Tools 2026.11 needs. Its copy protection
+  resolves a second import table of `AAE.dll` and `opencv_world4100.dll` itself and stops the load
+  ("Could not find imported function in specified DLL") where Wine's loader would bind a stub.
+  `GetProcessorSystemCycleTime()` handles sizes and groups like Windows 10 22H2 and reports zero
+  cycles (it counts DPC and interrupt time, which Wine does not have); `PowerDuplicateScheme()`,
+  `PowerDeleteScheme()`, `PowerWriteFriendlyName()` and `PowerWriteDCValueIndex()` are stubs that
+  report success like the existing `PowerWriteACValueIndex()`, with the parameter checks and the
+  `LocalAlloc()` buffer of Windows, but store no scheme; concrt140 exports the thirteen
+  `Concurrency::*EventGuid` data objects with the values of Windows 10. A static check of all
+  271 Pro Tools modules (`scripts/pe-import-check.py`) finds no missing export in such a table
+  any more except four user32 pointer-input functions (issue 704)
 - **crypt32**: verifying a signature hashes the signed attributes in the order the signer
   emitted them. The encoder sorts a SET OF into DER order, but a signer may emit the
   attributes unsorted and the signature covers the order it used, so re-encoding produced a
