@@ -2606,7 +2606,7 @@ This is the recommended branch. What it changes, by subsystem:
   source pixel at the centre of its span when the source is more than twice as large (2.5, 2.67,
   3, 4, 5, 5.33, 8 and 16 to 1), and the average of each pair at exactly 2 to 1; Wine now gives
   the same values at all these ratios. Between 1 and 2 to 1 Windows blends with a slightly wider
-  filter, Wine blends the two nearest pixels and stays within about a fifth of a pixel.
+  filter, Wine blends the two nearest pixels and stays within half a pixel (64 to 48).
   Monochrome images and enlarging are unchanged. Pro Tools 2026.11 shows its session document
   icon, which exists only as a 256x256 PNG, at 16x16 in the captions of its Edit and Mix
   windows: almost black before, now the dark page with the light blue ring as on Windows (mean
