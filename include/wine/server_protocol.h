@@ -3712,6 +3712,8 @@ struct set_window_pos_reply
 #define SET_WINPOS_PIXEL_FORMAT     0x02
 #define SET_WINPOS_LAYERED_WINDOW   0x04
 #define SET_WINPOS_LAYERED_BITMAP   0x08
+#define SET_WINPOS_PRESENT_COPY     0x200
+#define SET_WINPOS_PRESENT_COVERED  0x400
 
 
 struct get_window_rectangles_request
@@ -7160,6 +7162,6 @@ union generic_reply
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 935
+#define SERVER_PROTOCOL_VERSION 936
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
