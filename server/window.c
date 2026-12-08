@@ -116,7 +116,9 @@ static const struct object_ops window_ops =
 #define PAINT_HAS_SURFACE        SET_WINPOS_PAINT_SURFACE
 #define PAINT_HAS_PIXEL_FORMAT   SET_WINPOS_PIXEL_FORMAT
 #define PAINT_LAYERED_BITMAP     SET_WINPOS_LAYERED_BITMAP
-#define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT | PAINT_LAYERED_BITMAP)
+#define PAINT_PRESENT_COPY       SET_WINPOS_PRESENT_COPY
+#define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT | PAINT_LAYERED_BITMAP | \
+                                  PAINT_PRESENT_COPY)
 /* flags only manipulated by the server */
 #define PAINT_INTERNAL           0x0010  /* internal WM_PAINT pending */
 #define PAINT_ERASE              0x0020  /* needs WM_ERASEBKGND */
@@ -1590,10 +1592,33 @@ static int child_draws_from_foreign_process( struct window *child, struct proces
     return child->thread->process != owner;
 }
 
-/* clip all children with a custom pixel format out of the visible region */
+/* Whether the frames a window presents go over the windows below it.
+ *
+ * A client surface that renders offscreen reaches the screen through a copy of
+ * each frame into the top-level's drawable, clipped like any other output of
+ * the window: without WS_CLIPCHILDREN the copy covers the child windows.  The
+ * surface of the top-level never holds such a frame, so a child that draws
+ * into the surface reads the surface's initial colour where Windows returns
+ * the presented frame, and an XOR output (a caret, PatBlt(DSTINVERT)) inverts
+ * that colour instead of the frame.  The windows below such a window draw
+ * into the drawable instead, where the frame is, like the window itself does
+ * for its client area: the surface region leaves them out
+ * (clip_pixel_format_children()), and their DCs are told so
+ * (SET_WINPOS_PRESENT_COVERED in get_visible_region). */
+static inline int presents_over_children( const struct window *win )
+{
+    if (!(win->paint_flags & PAINT_PRESENT_COPY)) return 0;
+    if (!(win->paint_flags & PAINT_HAS_PIXEL_FORMAT)) return 0;
+    if (win->shared->info.style.ws & WS_CLIPCHILDREN) return 0;
+    return !is_ulw_window( win );  /* a layered window shows its surface, see get_surface_region() */
+}
+
+/* clip all children with a custom pixel format out of the visible region; direct is set
+ * when the children of the parent draw into the drawable, see presents_over_children() */
 static struct region *clip_pixel_format_children( struct window *parent, struct region *parent_clip,
                                                   struct region *region, int offset_x, int offset_y,
-                                                  struct process *owner, const struct window *top )
+                                                  struct process *owner, const struct window *top,
+                                                  int direct )
 {
     struct window *ptr;
     struct region *clip = create_empty_region();
@@ -1638,7 +1663,22 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
             offset_region( clip, offset_x, offset_y );
             if (!intersect_region( clip, clip, parent_clip )) break;
             if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
-                                             offset_y + ptr->client_rect.top, owner, top ))
+                                             offset_y + ptr->client_rect.top, owner, top, direct ))
+                break;
+            continue;
+        }
+
+        /* A window below one that presents over its children draws into the
+         * drawable, frame included: nothing of it is in the surface.  A pixel
+         * format window below it keeps its frame there, so walk the subtree. */
+        if (direct && !(ptr->paint_flags & PAINT_HAS_PIXEL_FORMAT))
+        {
+            set_region_rect( clip, &ptr->client_rect );
+            if (ptr->win_region && !intersect_window_region( clip, ptr )) break;
+            offset_region( clip, offset_x, offset_y );
+            if (!intersect_region( clip, clip, parent_clip )) break;
+            if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
+                                             offset_y + ptr->client_rect.top, owner, top, 1 ))
                 break;
             continue;
         }
@@ -1686,7 +1726,8 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
             break;
 
         if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
-                                         offset_y + ptr->client_rect.top, owner, top ))
+                                         offset_y + ptr->client_rect.top, owner, top,
+                                         direct || presents_over_children( ptr ) ))
             break;
     }
     free_region( clip );
@@ -1763,7 +1804,8 @@ static struct region *get_surface_region( struct window *win )
     else offset_x = offset_y = 0;
 
     if (!clip_pixel_format_children( win, clip, region, offset_x, offset_y,
-                                     win->thread ? win->thread->process : NULL, win )) goto error;
+                                     win->thread ? win->thread->process : NULL, win,
+                                     presents_over_children( win ) )) goto error;
 
     free_region( clip );
     return region;
@@ -3440,6 +3482,17 @@ DECL_HANDLER(get_visible_region)
         reply->win_rect.bottom = win->client_rect.bottom - win->client_rect.top;
     }
     reply->paint_flags = win->paint_flags & PAINT_CLIENT_FLAGS;
+    /* the same windows that get_surface_region() leaves out of the surface */
+    if (!(win->paint_flags & PAINT_HAS_PIXEL_FORMAT) && win != top)
+    {
+        struct window *ptr;
+
+        for (ptr = win->parent; ptr && !is_desktop_window( ptr ); ptr = ptr->parent)
+        {
+            if (presents_over_children( ptr )) reply->paint_flags |= SET_WINPOS_PRESENT_COVERED;
+            if (ptr == top) break;
+        }
+    }
 }
 
 

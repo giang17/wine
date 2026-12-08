@@ -1597,8 +1597,22 @@ static void update_visible_region( struct dce *dce )
     if (dce->clip_rgn) NtGdiCombineRgn( vis_rgn, vis_rgn, dce->clip_rgn,
                                         (flags & DCX_INTERSECTRGN) ? RGN_AND : RGN_DIFF );
 
+    /* A window below one that presents by copying each frame into the top-level's
+     * drawable, and does not clip its children, is covered by those frames: the
+     * server keeps it out of the surface region, non-client area included, and its
+     * output goes where the frames are.  GDI then reads the presented frame as it does
+     * on Windows, where the blit model puts both into the same redirection
+     * surface, and an XOR output inverts the frame - a caret in such a child
+     * showed as a white column while its HideCaret()/ShowCaret() pairs cancel
+     * on Windows, since the surface held nothing but its initial colour.  A
+     * window with a client surface of its own keeps the rules below. */
+    if ((paint_flags & SET_WINPOS_PRESENT_COVERED) && !window_clips_clients( dce->hwnd, top_win ))
+    {
+        TRACE( "hwnd %p is below a window that presents by copy, drawing to the drawable of %p\n", dce->hwnd, top_win );
+        surface = NULL;
+    }
     /* don't use a surface to paint the client area of OpenGL windows */
-    if (!(((paint_flags & SET_WINPOS_PIXEL_FORMAT) || window_clips_clients( dce->hwnd, top_win )) &&
+    else if (!(((paint_flags & SET_WINPOS_PIXEL_FORMAT) || window_clips_clients( dce->hwnd, top_win )) &&
           user_driver->dc_funcs.pPutImage) || (flags & DCX_WINDOW) ||
         window_presents_offscreen( dce->hwnd, top_win ))
     {

@@ -86,6 +86,8 @@ typedef struct tagWND
     int                pixel_format;  /* Pixel format set by the graphics driver */
     int                clip_clients;  /* Has client surfaces that needs to be clipped out */
     int                present_offscreen; /* a client surface presents offscreen into this child, see update_visible_region() */
+    int                present_copy;  /* a client surface presents into this window by copy, see set_window_present_offscreen() */
+    int                present_copy_sent; /* present_copy as the server knows it, see apply_window_pos() */
 } WND;
 
 /* WND flags values */

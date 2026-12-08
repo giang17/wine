@@ -321,13 +321,15 @@ static void client_surface_release_locked( struct client_surface *surface )
  * held, which is ordered before the user lock (client_surface_present() also takes
  * a DC under it), so the flag lives in the WND where the DC code can read it
  * without that lock. */
-static void set_window_present_offscreen( HWND hwnd, BOOL offscreen )
+static BOOL set_window_present_offscreen( HWND hwnd, BOOL offscreen )
 {
+    /* only where a DC can draw into the drawable at all, see update_visible_region() */
+    BOOL copy = offscreen && user_driver->dc_funcs.pPutImage, changed = FALSE;
     WND *win;
 
     if (NtUserGetAncestor( hwnd, GA_ROOT ) == hwnd) offscreen = FALSE;
     win = get_win_ptr( hwnd );
-    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
     if (win->present_offscreen != offscreen)
     {
         TRACE( "hwnd %p presents %s\n", hwnd, offscreen ? "offscreen" : "attached" );
@@ -335,7 +337,18 @@ static void set_window_present_offscreen( HWND hwnd, BOOL offscreen )
         /* the DCs of the window pick their drawable again, see update_visible_region() */
         invalidate_dce( win, NULL );
     }
+    /* The copy of each frame also goes over the windows below this one unless it
+     * clips them, top-level or not: the server takes those out of the surface
+     * region and binds their DCs to the drawable (presents_over_children() in
+     * server/window.c).  It learns of the change with the next window position
+     * update, see apply_window_pos(); TRUE asks the caller for one. */
+    if (win->present_copy != copy)
+    {
+        win->present_copy = copy;
+        changed = TRUE;
+    }
     release_win_ptr( win );
+    return changed;
 }
 
 void detach_client_surfaces( HWND hwnd )
@@ -476,6 +489,7 @@ void client_surface_release( struct client_surface *surface )
 
 void client_surface_present( struct client_surface *surface )
 {
+    BOOL changed = FALSE;
     HDC hdc = 0;
     HWND hwnd;
 
@@ -486,9 +500,13 @@ void client_surface_present( struct client_surface *surface )
         if (surface->offscreen) hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE );
         surface->funcs->present( surface, hdc );
         if (hdc) NtUserReleaseDC( hwnd, hdc );
-        set_window_present_offscreen( hwnd, surface->offscreen && hdc );
+        changed = set_window_present_offscreen( hwnd, surface->offscreen && hdc );
     }
     pthread_mutex_unlock( &surfaces_lock );
+
+    /* Posted also to a window of this thread: a present may come from inside a
+     * window position update, and update_client_surfaces() takes surfaces_lock. */
+    if (changed) NtUserPostMessage( hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
 }
 
 /* see client_surface_funcs.wait; the caller holds a reference to the surface */
@@ -2471,6 +2489,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
     UINT dpi = get_thread_dpi();
     BOOL ret, is_layered, is_child, need_icons = FALSE;
     BOOL layered_composed = FALSE, layered_visible = FALSE;
+    BOOL present_copy, present_copy_changed = FALSE;
     HWND layered_parent = 0;
     struct window_rects old_rects;
     RECT extra_rects[3];
@@ -2554,9 +2573,13 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
         if (new_surface) req->paint_flags |= SET_WINPOS_PAINT_SURFACE;
         if (win->clip_clients) req->paint_flags |= SET_WINPOS_PIXEL_FORMAT;
         if (layered_composed) req->paint_flags |= SET_WINPOS_LAYERED_BITMAP;
+        if ((present_copy = win->present_copy)) req->paint_flags |= SET_WINPOS_PRESENT_COPY;
 
         if ((ret = !wine_server_call( req )))
         {
+            present_copy_changed = win->present_copy_sent != present_copy;
+            win->present_copy_sent = present_copy;
+            if (present_copy_changed) TRACE( "hwnd %p presents by copy %u\n", hwnd, present_copy );
             win->dwStyle      = reply->new_style;
             win->dwExStyle    = reply->new_ex_style;
             win->rects        = *new_rects;
@@ -2605,8 +2628,14 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
             if (top == WND_OTHER_PROCESS) update_window_state( surface_win );
             else if (top && top != WND_DESKTOP) release_win_ptr( top );
         }
+        /* When the server has just learned that the window presents by copy, or
+         * no longer does, the DCs of the windows below it change between the
+         * surface and the drawable (SET_WINPOS_PRESENT_COVERED, see
+         * update_visible_region()): after the surface region above, so that a
+         * DC is never bound to the drawable while the surface still covers it. */
         if (((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
-            (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED)))
+            (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED)) ||
+            present_copy_changed)
             invalidate_dce( win, &old_rects.window );
 
         if (win->dwStyle & WS_VISIBLE && !is_child && !win->has_icons)
