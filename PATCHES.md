@@ -2569,7 +2569,8 @@ This is the recommended branch. What it changes, by subsystem:
   shows in 17 of 750 samples, `GetPixel()` returns 303030, and `PatBlt(DSTINVERT)` every
   10 ms differs from the frame in 214 of 450 samples (Windows 10: 29 of 54, before: 306 to
   369 of 450); with `WS_CLIPCHILDREN`, with a SEQUENTIAL or FLIP_SEQUENTIAL swap chain and
-  for GDI on the presenting window itself the numbers are unchanged. Wine 11.0 reads the
+  for GDI on the presenting window itself nothing changes, those cases keep their path and
+  stay within the spread of the earlier runs. Wine 11.0 reads the
   frame only until the first `SetWindowPos()` of the top-level and the surface's initial
   colour afterwards. The flip model, where Windows shows no GDI output of such a child at
   all (0 of 51 samples), still shows it. user32 `dce` and opengl32 `opengl` pass (issue 712).
