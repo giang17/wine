@@ -2065,9 +2065,8 @@ NTSTATUS WINAPI LdrUnlockLoaderLock( ULONG flags, ULONG_PTR magic )
  *
  * Off unless asked for, because the switch applies to the whole process: other
  * components that probe for Wine stop finding it too, and some depend on the
- * answer.  PACE/iLok protected software fails to start without it ("Error 2000,
- * iLok background component not running"), and Ableton Live's embedded Splice
- * view stops loading.  Enable it for the hosts that run JUCE plug-ins instead:
+ * answer: Ableton Live's embedded Splice view stops loading when the switch is
+ * set globally.  Enable it for the hosts that run JUCE plug-ins instead:
  *
  *     WINE_HIDE_WINE_VERSION=1                                  (single run)
  *     HKCU\Software\Wine\AppDefaults\<app.exe>\HideWineVersion = "Y"
