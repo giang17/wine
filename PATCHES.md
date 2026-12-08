@@ -3171,6 +3171,14 @@ This is the recommended branch. What it changes, by subsystem:
   only ones without an export. The twelve objects are defined and exported now (forwarded
   from `msvcp_win`); soothe3 loads in REAPER 7.82 and draws its editor on the test display,
   Kontakt 8 loads and shows its editor as before (issue 654)
+- **msvcp (hyperbolic helpers)**: `_FSinh`, `_Sinh`, `_LSinh`, `_FCosh`, `_Cosh` and `_LCosh`, and
+  the mangled `_Ctr`/`_Ctraits` members that map to them, were stubs in msvcp60 to msvcp140 and
+  in `msvcp_win`. The Kaixo Spektral VST3 demo aborted with "unimplemented function
+  msvcp140.dll._FSinh" (giang17/wine issue 37). Backport of the six commits of upstream merge
+  request 10942 from Wine 11.10 (`fcb4ce047a2`, `3d1bb905d09`, `03f9037eb21`, `9bd34b1c628`,
+  `ac8f33323bb`, `2ab1f5057e4`, WineHQ bug 59453): each returns `y * sinh(x)` or
+  `y * cosh(x)`. A test program gets 2·sinh(1) and 2·cosh(1) from all six exports of
+  `msvcp140` in 32 and 64 bit; Spektral itself was not run here
 - **ucrtbase (complex math)**: `cabs`, `cabsf`, `conj`, `conjf`, `cexpf`, `csqrtf`, `cpow`
   and the MSVC multiplication helpers `_Cmulcc`, `_Cmulcr`, `_FCmulcc` and `_FCmulcr` were
   stubs, upstream as well. Nuendo 15's plug-in set imports all ten, and opening its
