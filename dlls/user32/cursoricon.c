@@ -769,7 +769,7 @@ done:
  * CreateIconFromResourceEx, LoadImage and CopyImage, DIB and PNG alike): along each axis an output pixel takes
  * the source pixel at the centre of its span when the source is more than twice as large, and the average of
  * each pair at exactly 2:1. Between 1:1 and 2:1 Windows blends neighbouring pixels with a slightly wider
- * filter; a linear blend of the two nearest comes within about a fifth of a pixel. The default BLACKONWHITE
+ * filter; a linear blend of the two nearest stays within half a pixel of it. The default BLACKONWHITE
  * mode of a fresh DC would AND the dropped pixels instead and turn a 256x256 image shown at 16x16 almost
  * black. */
 struct shrink_tap
