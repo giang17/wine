@@ -2597,6 +2597,22 @@ This is the recommended branch. What it changes, by subsystem:
   region untouched in `BeginPaint()` and inverts them in `EndPaint()`, with or without
   `CS_OWNDC`; Wine hides and shows the whole caret, as before. user32 `dce` and `edit` and
   comctl32 `edit` pass (issue 711).
+- **user32 (cursor and icon images)**: an icon loaded or copied at a smaller size than its image
+  is resampled the way Windows does it instead of being stretched in the default `BLACKONWHITE`
+  mode, which ANDed together every source pixel that falls on one output pixel: a 256x256 image
+  shown at 16x16 came out almost black, exactly the bitwise AND of each 16x16 block. Measured on
+  Windows 10 22H2 with an image whose pixels carry their position (`CreateIconFromResourceEx`,
+  `LoadImage` and `CopyImage`, DIB and PNG alike): along each axis an output pixel takes the
+  source pixel at the centre of its span when the source is more than twice as large (2.5, 2.67,
+  3, 4, 5, 5.33, 8 and 16 to 1), and the average of each pair at exactly 2 to 1; Wine now gives
+  the same values at all these ratios. Between 1 and 2 to 1 Windows blends with a slightly wider
+  filter, Wine blends the two nearest pixels and stays within about a fifth of a pixel.
+  Monochrome images and enlarging are unchanged. Pro Tools 2026.11 shows its session document
+  icon, which exists only as a 256x256 PNG, at 16x16 in the captions of its Edit and Mix
+  windows: almost black before, now the dark page with the light blue ring as on Windows (mean
+  deviation from the Windows capture 4.2 per channel, from a block-centre sample 0.0). user32
+  `cursoricon`, with a new test that passes on Windows 10 as well, and comctl32 `imagelist` pass
+  (issue 714).
 - **win32u / winex11**: an offscreen Vulkan surface (a child window presenting through DXVK or
   vkd3d) shows the frame it has just presented, not the one before. Such a surface reaches the
   top-level through a copy of its composite-redirected client window right after the host
