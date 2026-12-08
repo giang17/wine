@@ -2555,6 +2555,24 @@ This is the recommended branch. What it changes, by subsystem:
   both renderers, the SynthEdit 1.5 module panel click delivers its pixels and the MDI
   canvases show no episode in the resize measurement, user32 `dce` and opengl32 `opengl`
   pass, user32 `msg` fails in the same places as before.
+- **win32u / wineserver**: GDI on a child of a window that presents through an offscreen
+  client surface reads and inverts the presented frame. Such a window reaches the screen
+  through a copy of each frame into the top-level's X window, and without `WS_CLIPCHILDREN`
+  that copy covers its child windows; the window surface of the top-level never holds the
+  frame, so the DC of a child returned the surface's initial colour (`GetPixel()` 000000 where
+  Windows 10 returns the presented 303030) and XOR output inverted that colour. A system
+  caret in a child of a window with a `DXGI_SWAP_EFFECT_DISCARD` swap chain, hidden and shown
+  every 10 ms between presents 20 ms apart, was visible in 586 of 750 screen samples, on
+  Windows 10 in 1 of 91. A window now tells the server that it presents by copy; the server
+  leaves the windows below it out of the surface region unless it clips its children, and
+  their DCs are bound to the X drawable, where the frames are. After the change the caret
+  shows in 17 of 750 samples, `GetPixel()` returns 303030, and `PatBlt(DSTINVERT)` every
+  10 ms differs from the frame in 214 of 450 samples (Windows 10: 29 of 54, before: 306 to
+  369 of 450); with `WS_CLIPCHILDREN`, with a SEQUENTIAL or FLIP_SEQUENTIAL swap chain and
+  for GDI on the presenting window itself the numbers are unchanged. Wine 11.0 reads the
+  frame only until the first `SetWindowPos()` of the top-level and the surface's initial
+  colour afterwards. The flip model, where Windows shows no GDI output of such a child at
+  all (0 of 51 samples), still shows it. user32 `dce` and opengl32 `opengl` pass (issue 712).
 - **win32u / winex11**: an offscreen Vulkan surface (a child window presenting through DXVK or
   vkd3d) shows the frame it has just presented, not the one before. Such a surface reaches the
   top-level through a copy of its composite-redirected client window right after the host
