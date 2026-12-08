@@ -2574,6 +2574,24 @@ This is the recommended branch. What it changes, by subsystem:
   frame only until the first `SetWindowPos()` of the top-level and the surface's initial
   colour afterwards. The flip model, where Windows shows no GDI output of such a child at
   all (0 of 51 samples), still shows it. user32 `dce` and opengl32 `opengl` pass (issue 712).
+- **win32u**: `EndPaint()` restores the whole caret of a window whose class has `CS_OWNDC`.
+  The caret of such a window is drawn through the window's own DC. `BeginPaint()` hid it before
+  that DC was limited to the update region, and `EndPaint()` showed it again while the limit
+  was still in place, so a caret that reaches beyond the update region came back only inside
+  it; the next paint then inverted the rest. With a caret of 31 rows and an update region of
+  17, the lower 14 rows were restored after every second paint only (4 of 8), and after every
+  paint for a window without `CS_OWNDC`, as on Windows 10 for both (8 of 8, the window redraws
+  its update region). `EndPaint()` now releases the DC first. Pro Tools 2026.11 draws the name
+  field of its rename dialog at 320x17 through D2D and keeps the edit control behind it at
+  640x34, with `CS_OWNDC` and a caret of 31 rows, and invalidates the drawn field every 10 ms:
+  a light line of 14 px blinked below the field, visible in 87 to 96 of 180 frames at 60 fps,
+  now in 0 to 2. A rebuild of the dialog shows the line in 0 of 750 screen samples instead of
+  365. The cases of the test program in which the window redraws its update region or the
+  background is erased give the same rows as Windows 10 at every step. Not changed: for a
+  window that does not redraw its update region, Windows leaves the caret rows inside that
+  region untouched in `BeginPaint()` and inverts them in `EndPaint()`, with or without
+  `CS_OWNDC`; Wine hides and shows the whole caret, as before. user32 `dce` and `edit` and
+  comctl32 `edit` pass (issue 711).
 - **win32u / winex11**: an offscreen Vulkan surface (a child window presenting through DXVK or
   vkd3d) shows the frame it has just presented, not the one before. Such a surface reaches the
   top-level through a copy of its composite-redirected client window right after the host
