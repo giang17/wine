@@ -3100,6 +3100,106 @@ static void test_Image_StretchMode(void)
     free(bmi);
 }
 
+/* expected source coordinate * 2 of output pixel i when an axis shrinks from src to dst (Windows 10 22H2):
+ * the pixel at the centre of the span for ratios above 2, the average of each pair at exactly 2 */
+static int shrunk_coord2( int i, int src, int dst )
+{
+    if (src == 2 * dst) return 4 * i + 1;
+    return 2 * ((2 * i + 1) * src / (2 * dst));
+}
+
+static void check_shrunk_icon( HICON icon, int src, int dst, const char *what )
+{
+    BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), 0, 0, 1, 32, BI_RGB }};
+    DWORD *bits, *dib_bits, value;
+    int i, step = 256 / src, expect;
+    HBITMAP dib, old;
+    ICONINFO ii;
+    HDC hdc;
+    BOOL ret;
+
+    ok( icon != NULL, "%s: no icon, error %lu\n", what, GetLastError() );
+    if (!icon) return;
+    hdc = CreateCompatibleDC( 0 );
+    info.bmiHeader.biWidth = dst;
+    info.bmiHeader.biHeight = -dst;
+    bits = calloc( dst * dst, sizeof(*bits) );
+
+    ret = GetIconInfo( icon, &ii );
+    ok( ret, "%s: GetIconInfo failed\n", what );
+    if (ret)
+    {
+        GetDIBits( hdc, ii.hbmColor, 0, dst, bits, &info, DIB_RGB_COLORS );
+        DeleteObject( ii.hbmColor );
+        DeleteObject( ii.hbmMask );
+    }
+    dib = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, (void **)&dib_bits, NULL, 0 );
+    old = SelectObject( hdc, dib );
+    for (i = 0; i < dst * dst; i++) dib_bits[i] = 0x808080;
+    ret = DrawIconEx( hdc, 0, 0, icon, dst, dst, 0, NULL, DI_NORMAL );
+    ok( ret, "%s: DrawIconEx failed\n", what );
+
+    for (i = 0; i < dst; i++)
+    {
+        expect = shrunk_coord2( i, src, dst ) * step / 2;
+        value = (bits[i] >> 16) & 0xff;
+        ok( value == expect, "%s: color x %d: red %lu, expected %d\n", what, i, value, expect );
+        value = (dib_bits[i] >> 16) & 0xff;
+        ok( value == expect, "%s: drawn x %d: red %lu, expected %d\n", what, i, value, expect );
+        value = (bits[i * dst] >> 8) & 0xff;
+        ok( value == expect, "%s: color y %d: green %lu, expected %d\n", what, i, value, expect );
+        value = (dib_bits[i * dst] >> 8) & 0xff;
+        ok( value == expect, "%s: drawn y %d: green %lu, expected %d\n", what, i, value, expect );
+    }
+    SelectObject( hdc, old );
+    DeleteObject( dib );
+    DeleteDC( hdc );
+    free( bits );
+}
+
+/* An icon loaded or copied smaller than its image is sampled, not ANDed together: a 256x256 image loaded at
+ * 16x16 would otherwise turn almost black. Each source pixel carries its position, R = x * step, G = y * step. */
+static void test_icon_shrink(void)
+{
+    static const struct { int src, dst; } tests[] =
+        { {32, 16}, {40, 16}, {48, 16}, {64, 16}, {256, 16}, {256, 32}, {32, 8} };
+    char what[64];
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        int n = tests[i].src, d = tests[i].dst, step = 256 / n, x, y;
+        DWORD size = sizeof(BITMAPINFOHEADER) + n * n * 4 + n * ((n + 31) / 32 * 4);
+        BITMAPINFOHEADER *bih = calloc( 1, size );
+        DWORD *xor = (DWORD *)(bih + 1);
+        HICON icon, copy;
+
+        bih->biSize = sizeof(*bih);
+        bih->biWidth = n;
+        bih->biHeight = 2 * n;
+        bih->biPlanes = 1;
+        bih->biBitCount = 32;
+        bih->biCompression = BI_RGB;
+        for (y = 0; y < n; y++)  /* bottom-up, the AND mask stays zero: opaque */
+            for (x = 0; x < n; x++)
+                xor[(n - 1 - y) * n + x] = 0xff000080 | (x * step) << 16 | (y * step) << 8;
+
+        icon = CreateIconFromResourceEx( (BYTE *)bih, size, TRUE, 0x00030000, d, d, 0 );
+        sprintf( what, "load %d->%d", n, d );
+        check_shrunk_icon( icon, n, d, what );
+        if (icon) DestroyIcon( icon );
+
+        icon = CreateIconFromResourceEx( (BYTE *)bih, size, TRUE, 0x00030000, n, n, 0 );
+        ok( icon != NULL, "CreateIconFromResourceEx %dx%d failed, error %lu\n", n, n, GetLastError() );
+        copy = CopyImage( icon, IMAGE_ICON, d, d, 0 );
+        sprintf( what, "copy %d->%d", n, d );
+        check_shrunk_icon( copy, n, d, what );
+        if (copy) DestroyIcon( copy );
+        if (icon) DestroyIcon( icon );
+        free( bih );
+    }
+}
+
 static void test_copy_image(void)
 {
     static const UINT types[] = {IMAGE_BITMAP, IMAGE_ICON, IMAGE_CURSOR};
@@ -3136,6 +3236,7 @@ START_TEST(cursoricon)
 
     test_copy_image();
     test_Image_StretchMode();
+    test_icon_shrink();
     test_initial_cursor();
     test_CreateIcon();
     test_LoadImage();
