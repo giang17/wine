@@ -419,7 +419,7 @@ HKCU,Software\Wine\Debug,"RelayFromExclude",2,"winex11.drv;winemac.drv;user32;gd
 ; DirectComposition surface JUCE needs, so the export is hidden inside the plug-in
 ; hosts (ntdll HideWineVersion, see PATCHES.md).  Flag 2 never overwrites a value
 ; that is already set, so "N" for one host stays an exception.  Standalone
-; applications are left alone: PACE/iLok protected ones need the Wine answer.
+; applications are left alone; set the value per application where needed.
 HKCU,"Software\Wine\AppDefaults\reaper.exe","HideWineVersion",2,"Y"
 HKCU,"Software\Wine\AppDefaults\FL64.exe","HideWineVersion",2,"Y"
 HKCU,"Software\Wine\AppDefaults\Studio Pro.exe","HideWineVersion",2,"Y"
@@ -443,6 +443,9 @@ HKCU,"Software\Wine\AppDefaults\Cubase12.exe","HideWineVersion",2,"Y"
 HKCU,"Software\Wine\AppDefaults\Cubase13.exe","HideWineVersion",2,"Y"
 HKCU,"Software\Wine\AppDefaults\Cubase14.exe","HideWineVersion",2,"Y"
 HKCU,"Software\Wine\AppDefaults\Cubase15.exe","HideWineVersion",2,"Y"
+; Pro Tools loads its AAX plug-ins in-process.  It is PACE-protected itself; neither it nor
+; PACE looks the export up before the first plug-in loads, and its license check passes
+HKCU,"Software\Wine\AppDefaults\ProTools.exe","HideWineVersion",2,"Y"
 
 [DirectX]
 HKLM,Software\Microsoft\DirectX,"Version",,"4.09.00.0904"
