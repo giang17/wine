@@ -3456,6 +3456,9 @@ struct wined3d_texture
     unsigned int level_count;
     unsigned int download_count;
     unsigned int sysmem_count;
+    /* Number of writes to the texture; written by the command stream worker
+     * thread, see wined3d_texture_get_modification_count(). */
+    unsigned int modification_count;
     unsigned int lod;
     uint32_t flags;
     DWORD update_map_binding;

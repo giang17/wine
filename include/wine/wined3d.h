@@ -2972,6 +2972,7 @@ void __cdecl wined3d_stateblock_texture_changed(struct wined3d_stateblock *state
         const struct wined3d_texture *texture);
 HRESULT __cdecl wined3d_texture_get_overlay_position(const struct wined3d_texture *texture,
         unsigned int sub_resource_idx, LONG *x, LONG *y);
+unsigned int __cdecl wined3d_texture_get_modification_count(struct wined3d_texture *texture);
 void * __cdecl wined3d_texture_get_parent(const struct wined3d_texture *texture);
 void __cdecl wined3d_texture_get_pitch(const struct wined3d_texture *texture,
         unsigned int level, unsigned int *row_pitch, unsigned int *slice_pitch);

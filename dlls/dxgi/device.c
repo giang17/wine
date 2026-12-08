@@ -454,6 +454,19 @@ static HRESULT STDMETHODCALLTYPE dxgi_device_create_resource(IWineDXGIDevice *if
     return S_OK;
 }
 
+/* The caller holds the wined3d mutex, which keeps the resource from being
+ * destroyed, and takes its own reference. */
+static HRESULT STDMETHODCALLTYPE dxgi_device_open_shared_resource(IWineDXGIDevice *iface,
+        HANDLE handle, struct wined3d_resource **wined3d_resource)
+{
+    TRACE("iface %p, handle %p, wined3d_resource %p.\n", iface, handle, wined3d_resource);
+
+    if (!(*wined3d_resource = dxgi_resource_from_shared_handle(handle)))
+        return E_INVALIDARG;
+
+    return S_OK;
+}
+
 static const struct IWineDXGIDeviceVtbl dxgi_device_vtbl =
 {
     /* IUnknown methods */
@@ -482,6 +495,7 @@ static const struct IWineDXGIDeviceVtbl dxgi_device_vtbl =
     dxgi_device_Trim,
     /* IWineDXGIDevice methods */
     dxgi_device_create_resource,
+    dxgi_device_open_shared_resource,
 };
 
 static inline struct dxgi_device *impl_from_IWineDXGISwapChainFactory(IWineDXGISwapChainFactory *iface)

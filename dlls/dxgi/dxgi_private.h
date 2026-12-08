@@ -233,10 +233,13 @@ struct dxgi_resource
     struct wined3d_resource *wined3d_resource;
     unsigned int subresource_idx;
     HDC dc;
+    HANDLE shared_handle;
+    struct list shared_entry;
 };
 
 HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
         IUnknown *outer, BOOL needs_surface, struct wined3d_resource *wined3d_resource,
         IDXGIResource1 *parent_resource, unsigned int subresource_index);
+struct wined3d_resource *dxgi_resource_from_shared_handle(HANDLE handle);
 
 #endif /* __WINE_DXGI_PRIVATE_H */
