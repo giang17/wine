@@ -3674,6 +3674,7 @@ reaper.exe · FL64.exe · Studio Pro.exe · Studio One.exe · Ableton Live 12 {I
 yabridge-host.exe · yabridge-host-32.exe
 BitwigAudioEngine-X64-{AVX2,SSE41}.exe · BitwigPluginHost-{X64-AVX2,X64-SSE41,X86-SSE41}.exe
 Cubase{12,13,14,15}.exe
+ProTools.exe
 ```
 
 The entries use the INF "do not overwrite" flag, so a value you set yourself — including
@@ -3703,14 +3704,26 @@ name the processes Bitwig runs plug-ins in; they were added by name and have not
 exercised here yet.
 
 **Why not system-wide:** the switch applies to the whole process, so anything else probing
-for Wine stops finding it — and some software depends on the answer. PACE/iLok protected
-*standalone* applications fail to start with *"Error 2000: An iLok background component
-required to validate the license for this product is not running"*; PACE-protected
-plug-ins inside a host are not affected (checked with UVI Workstation as a plug-in under
-yabridge). Ableton Live's embedded Splice view stopped loading with the global switch,
-which also hides Wine from the `msedgewebview2.exe` child processes Splice renders in —
-with the per-host entry that `wine.inf` now sets, Live runs and Splice loads. Standalone
-JUCE applications are deliberately not in the list; add them per application.
+for Wine stops finding it — and some software depends on the answer. Ableton Live's
+embedded Splice view stopped loading with the global switch, which also hides Wine from the
+`msedgewebview2.exe` child processes Splice renders in — with the per-host entry that
+`wine.inf` now sets, Live runs and Splice loads. Standalone JUCE applications are
+deliberately not in the list; add them per application.
+
+The switch has not affected PACE/iLok copy protection in the cases checked here. Pro
+Tools 2026.11, itself PACE-protected, does not ask `GetProcAddress()` for
+`wine_get_version` before its first AAX plug-in loads, and it passes its license check
+with the switch on; EPROM - Memory Rites (AAX, JUCE 8.0.13) then shows its artwork instead
+of a black background. UVI Workstation as a standalone application does ask for the export
+and starts the same with and without the switch, with the same window and messages and
+without Error 2000 (Pro Tools and both UVI runs started from a cold prefix).
+PACE-protected plug-ins inside a host were not affected either (checked with UVI
+Workstation as a plug-in under yabridge). An earlier version of this note said that
+PACE-protected standalone applications fail with *"Error 2000: An iLok background component
+required to validate the license for this product is not running"* when the switch is on;
+that does not reproduce. Error 2000 does occur when a PACE program is the first program
+started in a prefix while the iLok service is still initialising, which the `services`
+entry above fixes.
 
 An upstream fix is proposed as [juce-framework/JUCE#1701](https://github.com/juce-framework/JUCE/pull/1701),
 which would add the same opt-in inside JUCE and make this workaround unnecessary.
