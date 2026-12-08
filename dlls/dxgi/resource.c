@@ -18,8 +18,21 @@
  */
 
 #include "dxgi_private.h"
+#include "d3d11.h"
+#include "winternl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
+
+static struct list dxgi_shared_resources = LIST_INIT(dxgi_shared_resources);
+
+static CRITICAL_SECTION dxgi_shared_cs;
+static CRITICAL_SECTION_DEBUG dxgi_shared_cs_debug =
+{
+    0, 0, &dxgi_shared_cs,
+    {&dxgi_shared_cs_debug.ProcessLocksList, &dxgi_shared_cs_debug.ProcessLocksList},
+      0, 0, {(DWORD_PTR)(__FILE__ ": dxgi_shared_cs")}
+};
+static CRITICAL_SECTION dxgi_shared_cs = {&dxgi_shared_cs_debug, -1, 0, 0, 0, 0};
 
 /* Inner IUnknown methods */
 
@@ -79,6 +92,13 @@ static ULONG STDMETHODCALLTYPE dxgi_resource_inner_Release(IUnknown *iface)
 
     if (!refcount)
     {
+        if (resource->shared_handle)
+        {
+            EnterCriticalSection(&dxgi_shared_cs);
+            list_remove(&resource->shared_entry);
+            LeaveCriticalSection(&dxgi_shared_cs);
+            CloseHandle(resource->shared_handle);
+        }
         if (resource->parent_resource)
             IDXGIResource1_Release(resource->parent_resource);
         wined3d_private_store_cleanup(&resource->private_store);
@@ -597,13 +617,74 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSubresourceSurface(IDXGIRes
     return S_OK;
 }
 
+/* The handle of a shared resource is an event that serves as a token: a
+ * resource keeps one, CreateSharedHandle() returns duplicates of it, and a
+ * handle is resolved by comparing kernel objects, so that it survives
+ * DuplicateHandle(). A handle resolves only in the process that created it
+ * and only while the resource exists. */
+struct wined3d_resource *dxgi_resource_from_shared_handle(HANDLE handle)
+{
+    struct wined3d_resource *wined3d_resource = NULL;
+    struct dxgi_resource *resource;
+
+    EnterCriticalSection(&dxgi_shared_cs);
+    LIST_FOR_EACH_ENTRY(resource, &dxgi_shared_resources, struct dxgi_resource, shared_entry)
+    {
+        if (!NtCompareObjects(resource->shared_handle, handle))
+        {
+            wined3d_resource = resource->wined3d_resource;
+            break;
+        }
+    }
+    LeaveCriticalSection(&dxgi_shared_cs);
+
+    return wined3d_resource;
+}
+
 static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSharedHandle(IDXGIResource1 *iface,
         const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle)
 {
-    FIXME("iface %p, attributes %p, access %#lx, name %s, handle %p stub!\n", iface, attributes,
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Texture2D *texture;
+    HRESULT hr = S_OK;
+
+    TRACE("iface %p, attributes %p, access %#lx, name %s, handle %p.\n", iface, attributes,
             access, wine_dbgstr_w(name), handle);
 
-    return E_NOTIMPL;
+    if (!handle)
+        return E_INVALIDARG;
+    *handle = NULL;
+
+    if (FAILED(IUnknown_QueryInterface(resource->outer_unknown, &IID_ID3D11Texture2D, (void **)&texture)))
+    {
+        FIXME("Only 2D textures can be shared.\n");
+        return E_NOTIMPL;
+    }
+    ID3D11Texture2D_GetDesc(texture, &desc);
+    ID3D11Texture2D_Release(texture);
+
+    if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
+    {
+        WARN("Resource was not created with D3D11_RESOURCE_MISC_SHARED_NTHANDLE.\n");
+        return E_INVALIDARG;
+    }
+
+    if (name)
+        FIXME("Ignoring name %s.\n", wine_dbgstr_w(name));
+
+    EnterCriticalSection(&dxgi_shared_cs);
+    if (!resource->shared_handle)
+    {
+        if ((resource->shared_handle = CreateEventW(NULL, TRUE, FALSE, NULL)))
+            list_add_tail(&dxgi_shared_resources, &resource->shared_entry);
+    }
+    if (!resource->shared_handle || !DuplicateHandle(GetCurrentProcess(), resource->shared_handle,
+            GetCurrentProcess(), handle, 0, attributes && attributes->bInheritHandle, DUPLICATE_SAME_ACCESS))
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    LeaveCriticalSection(&dxgi_shared_cs);
+
+    return hr;
 }
 
 static const struct IDXGIResource1Vtbl dxgi_resource_vtbl =
@@ -661,6 +742,7 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     resource->device = device;
     resource->wined3d_resource = wined3d_resource;
     resource->dc = NULL;
+    resource->shared_handle = NULL;
     if (is_subresource)
     {
         resource->parent_resource = parent_resource;

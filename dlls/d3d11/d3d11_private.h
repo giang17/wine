@@ -161,6 +161,17 @@ struct d3d_texture2d
     struct wined3d_swapchain *swapchain;
     D3D11_TEXTURE2D_DESC desc;
     ID3D11Device5 *device;
+
+    /* A shared texture opened on another device than the one that created it
+     * is a texture of its own (a "peer") that receives copies of the source,
+     * see d3d_texture2d_open_shared(). Protected by the wined3d mutex. */
+    struct d3d_texture2d *shared_source;        /* peer: the source, referenced */
+    struct list shared_peer_entry;              /* peer: entry in shared_peers of the source */
+    BOOL shared_valid;                          /* peer: holds a copy of the source */
+    unsigned int shared_modification_count;     /* peer: state of the source that was copied */
+    struct list shared_peers;                   /* source */
+    struct list shared_source_entry;            /* source: entry in shared_sources of its device while it has peers */
+    ID3D11Texture2D *shared_staging;            /* source: texture the contents are read back through */
 };
 
 static inline struct d3d_texture2d *impl_from_ID3D11Texture2D(ID3D11Texture2D *iface)
@@ -171,6 +182,9 @@ static inline struct d3d_texture2d *impl_from_ID3D11Texture2D(ID3D11Texture2D *i
 HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DESC *desc,
         struct wined3d_texture *wined3d_texture,
         const D3D11_SUBRESOURCE_DATA *data, struct d3d_texture2d **out);
+HRESULT d3d_texture2d_open_shared(struct d3d_device *device, struct d3d_texture2d *source,
+        struct d3d_texture2d **out);
+void d3d_device_sync_shared_textures(struct d3d_device *device);
 struct d3d_texture2d *unsafe_impl_from_ID3D11Texture2D(ID3D11Texture2D *iface);
 struct d3d_texture2d *unsafe_impl_from_ID3D10Texture2D(ID3D10Texture2D *iface);
 
@@ -619,6 +633,10 @@ struct d3d_device
     struct d3d_device_context_state **context_states;
     SIZE_T context_states_size;
     SIZE_T context_state_count;
+
+    /* Shared textures of this device that other devices opened, protected by
+     * the wined3d mutex. */
+    struct list shared_sources;
 };
 
 struct d3d11_command_list

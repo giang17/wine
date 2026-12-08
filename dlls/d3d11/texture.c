@@ -575,6 +575,20 @@ static ULONG STDMETHODCALLTYPE d3d11_texture2d_Release(ID3D11Texture2D *iface)
     if (!refcount)
     {
         ID3D11Device5 *device = texture->device;
+        ID3D11Texture2D *staging;
+
+        /* The staging texture references the device. Whoever creates it holds
+         * a reference to this texture, so one set after this check is released
+         * by a later call. */
+        if (texture->shared_staging)
+        {
+            wined3d_mutex_lock();
+            staging = texture->shared_staging;
+            texture->shared_staging = NULL;
+            wined3d_mutex_unlock();
+            if (staging)
+                ID3D11Texture2D_Release(staging);
+        }
         if (texture->swapchain)
             wined3d_swapchain_decref(texture->swapchain);
         /* Releasing the texture may free the d3d11 object, so do not access it
@@ -748,12 +762,23 @@ static ULONG STDMETHODCALLTYPE d3d10_texture2d_AddRef(ID3D10Texture2D *iface)
     return d3d11_texture2d_AddRef(&texture->ID3D11Texture2D_iface);
 }
 
+/* Called with the wined3d mutex held. */
 static void STDMETHODCALLTYPE d3d_texture2d_wined3d_object_released(void *parent)
 {
-    struct d3d_texture2d *texture = parent;
+    struct d3d_texture2d *texture = parent, *source;
+
+    if ((source = texture->shared_source))
+    {
+        list_remove(&texture->shared_peer_entry);
+        if (list_empty(&source->shared_peers))
+            list_remove(&source->shared_source_entry);
+    }
 
     if (texture->dxgi_resource) IUnknown_Release(texture->dxgi_resource);
     free(texture);
+
+    if (source)
+        ID3D11Texture2D_Release(&source->ID3D11Texture2D_iface);
 }
 
 static ULONG STDMETHODCALLTYPE d3d10_texture2d_Release(ID3D10Texture2D *iface)
@@ -981,6 +1006,7 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
     texture->ID3D11Texture2D_iface.lpVtbl = &d3d11_texture2d_vtbl;
     texture->ID3D10Texture2D_iface.lpVtbl = &d3d10_texture2d_vtbl;
     texture->refcount = 1;
+    list_init(&texture->shared_peers);
     wined3d_mutex_lock();
     texture->desc = *desc;
 
@@ -1050,6 +1076,142 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
 
     TRACE("Created texture %p.\n", texture);
     *out = texture;
+
+    return S_OK;
+}
+
+/* Copies the contents of a shared texture to its peers on other devices, if
+ * it was written to since the last copy. The caller holds the wined3d mutex. */
+static void d3d_texture2d_sync_shared(struct d3d_texture2d *source)
+{
+    struct d3d_device *source_device = impl_from_ID3D11Device5(source->device), *peer_device;
+    ID3D11DeviceContext4 *context = &source_device->immediate_context.ID3D11DeviceContext4_iface;
+    unsigned int modification_count, sub_resource_count, i;
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    struct d3d_texture2d *peer;
+    BOOL up_to_date = TRUE;
+    HRESULT hr;
+
+    modification_count = wined3d_texture_get_modification_count(source->wined3d_texture);
+    LIST_FOR_EACH_ENTRY(peer, &source->shared_peers, struct d3d_texture2d, shared_peer_entry)
+    {
+        if (!peer->shared_valid || peer->shared_modification_count != modification_count)
+            up_to_date = FALSE;
+    }
+    if (up_to_date)
+        return;
+
+    if (!source->shared_staging)
+    {
+        D3D11_TEXTURE2D_DESC desc = source->desc;
+        struct d3d_texture2d *staging;
+
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags &= D3D11_RESOURCE_MISC_TEXTURECUBE;
+        if (FAILED(hr = d3d_texture2d_create(source_device, &desc, NULL, NULL, &staging)))
+        {
+            ERR("Failed to create staging texture, hr %#lx.\n", hr);
+            return;
+        }
+        source->shared_staging = &staging->ID3D11Texture2D_iface;
+    }
+
+    ID3D11DeviceContext4_CopyResource(context, (ID3D11Resource *)source->shared_staging,
+            (ID3D11Resource *)&source->ID3D11Texture2D_iface);
+
+    sub_resource_count = source->desc.MipLevels * source->desc.ArraySize;
+    for (i = 0; i < sub_resource_count; ++i)
+    {
+        if (FAILED(hr = ID3D11DeviceContext4_Map(context, (ID3D11Resource *)source->shared_staging,
+                i, D3D11_MAP_READ, 0, &map_desc)))
+        {
+            ERR("Failed to map sub-resource %u, hr %#lx.\n", i, hr);
+            return;
+        }
+
+        LIST_FOR_EACH_ENTRY(peer, &source->shared_peers, struct d3d_texture2d, shared_peer_entry)
+        {
+            if (peer->shared_valid && peer->shared_modification_count == modification_count)
+                continue;
+            peer_device = impl_from_ID3D11Device5(peer->device);
+            ID3D11DeviceContext4_UpdateSubresource(&peer_device->immediate_context.ID3D11DeviceContext4_iface,
+                    (ID3D11Resource *)&peer->ID3D11Texture2D_iface, i, NULL,
+                    map_desc.pData, map_desc.RowPitch, map_desc.DepthPitch);
+        }
+
+        ID3D11DeviceContext4_Unmap(context, (ID3D11Resource *)source->shared_staging, i);
+    }
+
+    LIST_FOR_EACH_ENTRY(peer, &source->shared_peers, struct d3d_texture2d, shared_peer_entry)
+    {
+        peer->shared_valid = TRUE;
+        peer->shared_modification_count = modification_count;
+    }
+}
+
+/* A write to a shared texture is visible on the other devices once the device
+ * that wrote it has flushed. */
+void d3d_device_sync_shared_textures(struct d3d_device *device)
+{
+    struct d3d_texture2d *source;
+
+    if (list_empty(&device->shared_sources))
+        return;
+
+    wined3d_mutex_lock();
+    LIST_FOR_EACH_ENTRY(source, &device->shared_sources, struct d3d_texture2d, shared_source_entry)
+        d3d_texture2d_sync_shared(source);
+    wined3d_mutex_unlock();
+}
+
+/* Returns the texture that a device sees a shared texture as: the texture
+ * itself on the device that created it, and on any other device a texture of
+ * the same description that is kept a copy of it. wined3d devices do not
+ * share GPU objects, so the contents travel through system memory, and only
+ * from the creating device to the others. The caller holds the wined3d
+ * mutex and a reference to the source. */
+HRESULT d3d_texture2d_open_shared(struct d3d_device *device, struct d3d_texture2d *source,
+        struct d3d_texture2d **out)
+{
+    struct d3d_device *source_device;
+    struct d3d_texture2d *peer;
+    HRESULT hr;
+
+    while (source->shared_source)
+        source = source->shared_source;
+
+    if (source->device == &device->ID3D11Device5_iface)
+    {
+        ID3D11Texture2D_AddRef(&source->ID3D11Texture2D_iface);
+        *out = source;
+        return S_OK;
+    }
+
+    if (source->desc.SampleDesc.Count > 1)
+    {
+        FIXME("Multisample textures cannot be shared between devices.\n");
+        return E_NOTIMPL;
+    }
+
+    if (FAILED(hr = d3d_texture2d_create(device, &source->desc, NULL, NULL, &peer)))
+    {
+        WARN("Failed to create texture, hr %#lx.\n", hr);
+        return hr;
+    }
+
+    source_device = impl_from_ID3D11Device5(source->device);
+    ID3D11Texture2D_AddRef(&source->ID3D11Texture2D_iface);
+    peer->shared_source = source;
+    if (list_empty(&source->shared_peers))
+        list_add_tail(&source_device->shared_sources, &source->shared_source_entry);
+    list_add_tail(&source->shared_peers, &peer->shared_peer_entry);
+
+    d3d_texture2d_sync_shared(source);
+
+    TRACE("Opened texture %p of device %p as %p.\n", source, source_device, peer);
+    *out = peer;
 
     return S_OK;
 }

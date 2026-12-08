@@ -2679,6 +2679,8 @@ static void STDMETHODCALLTYPE d3d11_device_context_Flush(ID3D11DeviceContext4 *i
     TRACE("iface %p.\n", iface);
 
     wined3d_device_context_flush(context->wined3d_context);
+    if (context->type == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+        d3d_device_sync_shared_textures(context->device);
 }
 
 static D3D11_DEVICE_CONTEXT_TYPE STDMETHODCALLTYPE d3d11_device_context_GetType(ID3D11DeviceContext4 *iface)
@@ -5539,9 +5541,57 @@ fail:
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResource1(ID3D11Device5 *iface, HANDLE handle,
         REFIID iid, void **resource)
 {
-    FIXME("iface %p, handle %p, iid %s, resource %p stub!\n", iface, handle, debugstr_guid(iid), resource);
+    struct d3d_device *device = impl_from_ID3D11Device5(iface);
+    struct wined3d_resource *wined3d_resource;
+    struct d3d_texture2d *source, *texture;
+    IWineDXGIDevice *wine_device;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, handle %p, iid %s, resource %p.\n", iface, handle, debugstr_guid(iid), resource);
+
+    if (!resource)
+        return E_INVALIDARG;
+    *resource = NULL;
+
+    if (FAILED(hr = ID3D11Device5_QueryInterface(iface, &IID_IWineDXGIDevice, (void **)&wine_device)))
+    {
+        ERR("Device should implement IWineDXGIDevice.\n");
+        return E_FAIL;
+    }
+
+    wined3d_mutex_lock();
+    hr = IWineDXGIDevice_open_shared_resource(wine_device, handle, &wined3d_resource);
+    IWineDXGIDevice_Release(wine_device);
+    if (FAILED(hr))
+    {
+        wined3d_mutex_unlock();
+        WARN("Handle %p is not a shared resource of this process.\n", handle);
+        return E_INVALIDARG;
+    }
+
+    /* Only 2D textures have shared handles, see dxgi_resource_CreateSharedHandle().
+     * A wined3d reference count of zero means that another thread released the
+     * texture and waits for the wined3d mutex to destroy it. */
+    source = wined3d_resource_get_parent(wined3d_resource);
+    if (wined3d_texture_incref(source->wined3d_texture) == 1)
+    {
+        wined3d_mutex_unlock();
+        WARN("The resource of handle %p is being destroyed.\n", handle);
+        return E_INVALIDARG;
+    }
+    ID3D11Texture2D_AddRef(&source->ID3D11Texture2D_iface);
+    wined3d_texture_decref(source->wined3d_texture);
+
+    hr = d3d_texture2d_open_shared(device, source, &texture);
+    wined3d_mutex_unlock();
+    ID3D11Texture2D_Release(&source->ID3D11Texture2D_iface);
+    if (FAILED(hr))
+        return hr;
+
+    hr = ID3D11Texture2D_QueryInterface(&texture->ID3D11Texture2D_iface, iid, resource);
+    ID3D11Texture2D_Release(&texture->ID3D11Texture2D_iface);
+
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResourceByName(ID3D11Device5 *iface, const WCHAR *name,
@@ -7222,6 +7272,7 @@ static void STDMETHODCALLTYPE d3d10_device_Flush(ID3D10Device1 *iface)
     TRACE("iface %p.\n", iface);
 
     wined3d_device_context_flush(device->immediate_context.wined3d_context);
+    d3d_device_sync_shared_textures(device);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d10_device_CreateBuffer(ID3D10Device1 *iface,
@@ -8486,4 +8537,5 @@ void d3d_device_init(struct d3d_device *device, void *outer_unknown)
     wine_rb_init(&device->depthstencil_states, d3d_depthstencil_state_compare);
     wine_rb_init(&device->rasterizer_states, d3d_rasterizer_state_compare);
     wine_rb_init(&device->sampler_states, d3d_sampler_state_compare);
+    list_init(&device->shared_sources);
 }

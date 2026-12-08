@@ -81,6 +81,10 @@ interface IWineDXGIDevice : IDXGIDevice3
         [in] BOOL needs_surface,
         [out] void **resource
     );
+    HRESULT open_shared_resource(
+        [in] HANDLE handle,
+        [out] struct wined3d_resource **wined3d_resource
+    );
 }
 
 [
