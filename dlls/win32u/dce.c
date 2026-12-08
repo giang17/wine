@@ -2589,11 +2589,16 @@ HDC WINAPI NtUserBeginPaint( HWND hwnd, PAINTSTRUCT *ps )
  */
 BOOL WINAPI NtUserEndPaint( HWND hwnd, const PAINTSTRUCT *ps )
 {
+    /* Release the DC before showing the caret.  The caret is drawn through
+     * the window's own DC when the class has CS_OWNDC, and until the DC is
+     * released its visible region is still clipped to the update region of
+     * this paint, while NtUserBeginPaint() hid the caret before that clip was
+     * set.  A caret that reaches beyond the update region was then restored
+     * only inside it, and the next paint inverted the rest again. */
+    if (ps) release_dc( hwnd, ps->hdc, TRUE );
     NtUserShowCaret( hwnd );
     flush_window_surfaces( FALSE );
-    if (!ps) return FALSE;
-    release_dc( hwnd, ps->hdc, TRUE );
-    return TRUE;
+    return !!ps;
 }
 
 /***********************************************************************
