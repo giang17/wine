@@ -526,6 +526,31 @@ This is the recommended branch. What it changes, by subsystem:
   of array textures and the resource reference leaked by `DiscardView()`); before that
   they were stubs whose FIXME made up 95 % of the log of a 9.5-minute Reaper session,
   because a WebView2 plug-in issues `DiscardView()` dozens of times per second
+- **D3D11 shared textures**: `IDXGIResource1::CreateSharedHandle()` and
+  `ID3D11Device1::OpenSharedResource1()` were stubs returning `E_NOTIMPL`. Qt WebEngine 6.10
+  hands every Chromium frame from Chromium's D3D11 device to the device of the Qt Quick
+  scene graph through that pair, inside one process, so the web content never reached the
+  window: in Pro Tools 2026.11 the Avid sign-in page of the dashboard stayed
+  empty, while the DevTools protocol returned its text and a complete screenshot. Both
+  functions now work for 2D textures created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE`,
+  within one process. The handle is an NT handle that can be duplicated and closed. The
+  device that created the texture gets the texture itself; any other device gets a texture
+  of the same description that is filled when it is opened and again when the creating
+  device flushes after a write (wined3d devices share no GPU objects, the contents travel
+  through system memory). A test program with two devices (64- and 32-bit) reads the initial
+  data and, after `Flush()`, an `UpdateSubresource()`, a `ClearRenderTargetView()`, a draw
+  and a `CopyResource()` of the creating device on the other one, as on Windows 10 22H2
+  (a VM without a GPU, default adapter and WARP; there a read right after the flush is
+  sometimes one write behind). Three differences from Windows remain: a write on the opening device does not
+  reach the creating one, a handle does not keep the texture alive (opening it after the
+  last reference is gone fails with `E_INVALIDARG`), and a handle resolves only in the
+  process that created it. A frame that is written, flushed, shared, opened and released
+  the way Qt WebEngine does it takes 1.7 ms at 565x788 (the Pro Tools page), 5.7 ms at
+  1920x1080 and 21.6 ms at 3840x2160 in a 64-bit process, 13.9, 62.9 and 252 ms in a 32-bit
+  one (NVIDIA RTX 2000 Ada); a flush without a write takes no measurable time. In Pro Tools
+  the first 33 pairs of calls after the dashboard opens all succeed, the sign-in page is
+  drawn and the sign-in works (issue 715). Upstream has shared resources for the Vulkan renderer in
+  review (merge request 12897)
 - **D3D11 format support**: `CheckFormatSupport()` handed out what the backend can do with
   the texture standing in for a format, so a typeless format was sampleable and a render
   target, integer formats were filterable, blendable and resolvable, D32_FLOAT was readable
@@ -3987,7 +4012,7 @@ these were developed against, but they are not specific to it.
 | Waves V17 plug-ins (VST3 in Reaper) | Waves framework (WaveShell + WavesLib); the editor draws through OpenGL (measured for API-550A) | The editors draw, also side by side and after closing and reopening them — checked with API-550A, Abbey Road Reel ADT Live and CLA Guitars; audio passes and the meter moves (checked with the Clavinet instrument, stereo). Needs the `wglShareLists()` patches from this branch: without them the editor stayed black and REAPER froze. Flow Motion's editor opens and can be operated; it needs the `ShowWindowAsync()` patch, without it REAPER crashed when the plug-in was inserted. Checked with the demo licence, which mutes the audio periodically |
 | Waves COSMOS Sample Finder 17 | Electron 36, frameless window | The window resizes at edges and corners, maximizes, restores and moves, also by dragging the title bar of the maximized window (checked on KWin X11; the sample analysis itself is not checked). Needs the size hint and window state patches from this branch: it answers `WM_GETMINMAXINFO` with a maximum of `INT_MAX`, which fixed the window at its minimum size, and a drag on the maximized window left it fullscreen. |
 | oeksound soothe3 1.0.6 (VST3 in Reaper) | JUCE 8.0.6 interface and a spectrum display of its own, each in a DComp target on the editor window; PACE/iLok wrapper | Loads after the iLok activation, the editor draws and the display follows the audio signal (checked in REAPER 7.82 on KWin X11 with an NVIDIA card). With the builtin `msvcp140` it loads only with the money facet ids from this branch; the editor is the case of the third-party subclass and two-targets entries |
-| Avid Pro Tools 2026.11 (Ultimate, iLok licence) | Qt 6 with Qt WebEngine (dashboard); dialogs through D2D1 on DXGI swap chains; PACE/iLok | Runs: splash, dashboard, sessions created, opened and saved, clean quit. JUCE 8.0.13 AAX plug-ins (EPROM, Current) draw with the `HideWineVersion` entry that `wine.inf` sets for `ProTools.exe`. Needs the kernelbase/powrprof/concrt140, user32, d2d1, wined3d, services and `wpnapps` changes of this branch listed above. Also needs `icu.dll`, `icuuc.dll` and `icuin.dll` (`Qt6Core.dll` imports `icuuc.dll`), which Wine builds only from 11.5 on, and their data file `share/wine/nls/icudtl.dat`: a prefix created by the 11.0 branch has none of them, and Pro Tools stops with "Import DLL QtUI.dll cannot be loaded". The tested 11.0 prefix carries the three DLLs from a later Wine development build and the data file from the 12.0-rc1 build; the rolling branch builds all four. Without the data file SoundFlow 6.2.4, which Pro Tools starts, quits at once ("Could not load ICU data"). Recommended on a 96 dpi display: an empty file `DisableHiDPI` in `%APPDATA%\Avid\Pro Tools` (`drive_c/users/<user>/AppData/Roaming/Avid/Pro Tools`), which Pro Tools reads at start. With HiDPI on (the default) Pro Tools renders at 192 dpi and keeps the edit controls of dialogs without `WS_CLIPCHILDREN` at twice the drawn size behind its output, and the part of their caret outside the drawn field flashes as a thin line (issue 711); with the file the controls have the drawn size and the caret blinks inside the field |
+| Avid Pro Tools 2026.11 (Ultimate, iLok licence) | Qt 6 with Qt WebEngine (dashboard); dialogs through D2D1 on DXGI swap chains; PACE/iLok | Runs: splash, dashboard with the Avid account sign-in (a Qt WebEngine page), sessions created, opened and saved, clean quit. JUCE 8.0.13 AAX plug-ins (EPROM, Current) draw with the `HideWineVersion` entry that `wine.inf` sets for `ProTools.exe`. Needs the kernelbase/powrprof/concrt140, user32, d2d1, dxgi/d3d11, wined3d, services and `wpnapps` changes of this branch listed above. Also needs `icu.dll`, `icuuc.dll` and `icuin.dll` (`Qt6Core.dll` imports `icuuc.dll`), which Wine builds only from 11.5 on, and their data file `share/wine/nls/icudtl.dat`: a prefix created by the 11.0 branch has none of them, and Pro Tools stops with "Import DLL QtUI.dll cannot be loaded". The tested 11.0 prefix carries the three DLLs from a later Wine development build and the data file from the 12.0-rc1 build; the rolling branch builds all four. Without the data file SoundFlow 6.2.4, which Pro Tools starts, quits at once ("Could not load ICU data"). Recommended on a 96 dpi display: an empty file `DisableHiDPI` in `%APPDATA%\Avid\Pro Tools` (`drive_c/users/<user>/AppData/Roaming/Avid/Pro Tools`), which Pro Tools reads at start. With HiDPI on (the default) Pro Tools renders at 192 dpi and keeps the edit controls of dialogs without `WS_CLIPCHILDREN` at twice the drawn size behind its output, and the part of their caret outside the drawn field flashes as a thin line (issue 711); with the file the controls have the drawn size and the caret blinks inside the field |
 | FM-Alive DX Manager 5.5.10 | .NET Framework 4.8 (WinForms/WPF), ClickOnce | Installs through `rundll32 dfshim.dll,ShOpenVerbApplication` in a prefix with the native .NET Framework 4.8 (Wine Mono has no ClickOnce, and the application refuses to start outside it), talks SysEx to a Yamaha DX11 and lists all five voice banks in its Patch Viewer. Needs the `winealsa` MIDI input patch from this branch: without it the first bank of a sync arrived short and the Patch Viewer never finished |
 
 ## Font Setup
