@@ -233,6 +233,19 @@ This is the recommended branch. What it changes, by subsystem:
   winecfg now writes the wine.inf value for Windows 10 and no prefix from Vista on
   (Windows 7, Windows 8.1, Windows 11); Windows XP and 2000 keep it. A prefix that already
   carries the old value needs the version set once more in winecfg
+- **wine.inf, winecfg (DisplayVersion, ReleaseId)**: `HKLM\Software\Microsoft\Windows
+  NT\CurrentVersion` had neither value. Windows 10 22H2 (19045.6456) has `DisplayVersion`
+  = `22H2` and `ReleaseId` = `2009`, both `REG_SZ`, in the 64-bit and the 32-bit view.
+  wine.inf installs the two values (backport of f923f455557 from Proton, Paul Gofman, with
+  `22H2` in place of Proton's `21H1` to go with build 19045), and winecfg writes them when
+  the Windows version is changed: `22H2`/`2009` for Windows 10, `21H2`/`2009` for Windows 11
+  (after public reports, not measured), none for the other versions. SoundFlow 6.2.4,
+  which Pro Tools 2026.11 starts, asks for `DisplayVersion` through PowerShell
+  (`Get-ItemProperty ... | Select-Object -ExpandProperty 'DisplayVersion'`) for a version
+  text; the call now prints `22H2` like on Windows instead of failing. An existing prefix
+  gets the values with its next update; in a prefix set to a version older than Windows 10
+  that update adds them as well (as it does with `UBR`), until the version is set once more
+  in winecfg (issue 718)
 - **D2D1 layers on an opaque target**: a layer bitmap inherited the target's alpha mode,
   so on a render target created as `ALPHA_MODE_IGNORE` the layer's own coverage was thrown
   away and everything drawn inside it turned the background colour, usually black. All
@@ -877,13 +890,13 @@ This is the recommended branch. What it changes, by subsystem:
   of the first line of `(Get-CimInstance -Class Win32_ComputerSystemProduct).UUID` as its
   machine hash; the subset returned 1 without output, SoundFlow logged "App client has
   machine hash: undefined", and its server rejected the login Pro Tools hands over with
-  "Missing machineHash argument". It now logs a hash of 32 hex digits. 63 of 69 calls match
+  "Missing machineHash argument". It now logs a hash of 32 hex digits. 64 of 69 calls match
   PowerShell 5.1 on Windows 10 22H2 in exit code, in whether stderr is empty and, where the
-  value does not belong to the machine, in stdout (64-bit). The six others: a date from
+  value does not belong to the machine, in stdout (64-bit; 63 before the registry had
+  `DisplayVersion`, see the wine.inf entry). The five others: a date from
   `Get-CimInstance`, which PowerShell writes in the format of the locale (left out, exit
-  code 1); four calls with a class that does not exist, which `wbemprox` answers with an
-  empty result, so no error is written; and `DisplayVersion` below `Windows
-  NT\CurrentVersion`, which Wine's registry does not have (issue 717)
+  code 1), and four calls with a class that does not exist, which `wbemprox` answers with
+  an empty result, so no error is written (issue 717)
 - **taskkill**: `/t` takes a process for the parent only if it was not created after the
   child. A process keeps the ID of a parent that has exited, and Wine hands freed IDs out
   again: Waves Central was started by process 0020, which exited, and 0020 later went to
