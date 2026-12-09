@@ -3459,6 +3459,14 @@ This is the recommended branch. What it changes, by subsystem:
   child (test window: before in the main window at 246,183, now in the child at 146,83).
   And a drop target got `DragLeave()` right after a successful `Drop()`; now it gets it
   only when the drag leaves the window or is cancelled (issue 698)
+- **Closing a window while a menu is open (winex11)**: a close request from the window
+  manager (Alt+F4 in KWin, `wmctrl -c`) while a context menu was open ran the application's
+  close handling inside the menu loop, which keeps the mouse capture: a "save changes?" box
+  shown from `WM_CLOSE` appeared but took no clicks until Escape was pressed. dguedry/vstenv
+  reports it for Cubase 14, which was not tested here. winex11 now ends the menu of the
+  thread before it posts `SC_CLOSE`, the order Windows 10 shows for a click on the close
+  button and for Alt+F4 (test window under KWin: before, and on Wine 11.0, the click on No
+  did nothing; now it closes the window) (issue 685)
 - **Keyboard input into out-of-process content (wineserver, winex11)**: a process that
   translates keys for a window owned by *another* process now has the whole thread input
   family attached, derives the AltGr modifier from the passed key state rather than from a
