@@ -428,10 +428,9 @@ static inline unsigned int text_source_get_char_length(const struct text_source_
     return context->ch > 0xffff ? 2 : 1;
 }
 
+/* Fetches the chunk that follows the units read so far. */
 static void text_source_read_more(struct text_source_context *context)
 {
-    if ((context->chunk_length - context->cursor) > 1) return;
-
     context->position += context->cursor;
     context->cursor = 0;
     if (FAILED(context->status = IDWriteTextAnalysisSource_GetTextAtPosition(context->source, context->position,
@@ -439,22 +438,25 @@ static void text_source_read_more(struct text_source_context *context)
     {
         context->end = TRUE;
     }
+    if (context->end || !context->text)
+    {
+        context->text = NULL;
+        context->chunk_length = 0;
+    }
 }
 
+/* Reads the next character of the current chunk. The following chunk is fetched only when the chunk ends
+   with a high surrogate and the range goes on: a source may serve its text only at the start position. */
 static void text_source_get_u32_char(struct text_source_context *context)
 {
-    const WCHAR *text;
-    UINT32 available;
+    const WCHAR *text = context->text + context->cursor;
+    UINT32 available = context->chunk_length - context->cursor;
+    WCHAR high;
 
-    /* Make sure to have full pair of surrogates */
-    text_source_read_more(context);
-
-    available = context->chunk_length - context->cursor;
-    text = context->text + context->cursor;
-
-    if (!text || !available)
+    if (!context->text || !available)
     {
         context->ch = 0;
+        context->end = TRUE;
         return;
     }
 
@@ -466,14 +468,22 @@ static void text_source_get_u32_char(struct text_source_context *context)
         return;
     }
 
-    if (!text)
-    {
-        context->ch = 0;
-        return;
-    }
     context->cursor++;
     context->consumed++;
     context->ch = *text;
+
+    if (available > 1 || !IS_HIGH_SURROGATE(*text) || context->consumed == context->length)
+        return;
+
+    /* The low surrogate may start the next chunk. */
+    high = *text;
+    text_source_read_more(context);
+    if (context->chunk_length && IS_LOW_SURROGATE(*context->text))
+    {
+        context->cursor++;
+        context->consumed++;
+        context->ch = 0x10000 + ((high - 0xd800) << 10) + *context->text - 0xdc00;
+    }
 }
 
 static HRESULT text_source_context_init(struct text_source_context *context, IDWriteTextAnalysisSource *source,
@@ -748,11 +758,12 @@ static HRESULT analyze_script(struct text_source_context *context, IDWriteTextAn
     UINT32 pos, length;
     HRESULT hr;
 
+    pos = context->position;
+
     text_source_get_next_u32_char(context);
 
     sa = get_char_sa(context->ch);
 
-    pos = context->position;
     length = text_source_get_char_length(context);
 
     while (!text_source_get_next_u32_char(context))
