@@ -507,8 +507,15 @@ This is the recommended branch. What it changes, by subsystem:
   reports for SINE Player 1.4.5). A surrogate pair split over two chunks is joined, as on
   Windows. 150 cases per architecture against Windows 10 22H2 (three sources, five calls,
   workspace `projects/dwrite-textsource-693`): 24 differed before (64-bit), none now apart
-  from three that do not depend on the source (issue 720). Whether a JUCE plug-in draws
-  differently was not measured (issue 693)
+  from differences that do not depend on the source. Whether a JUCE plug-in draws
+  differently was not measured (issue 693).
+  The font fallback keeps a variation selector in the range of the character before it, as
+  Windows does: U+2764 U+FE0F, U+2600 U+FE0E and U+845B U+E0100 were mapped one character
+  short, because the selector has no fallback mapping of its own and ended the range; the
+  selector was then left to a call of its own. With five such texts the test has 225 cases
+  per architecture; 24 differed before this change, none now. Two differences from Windows
+  remain: `AnalyzeScript()` reports script 1 where Windows reports 0 for symbols and emoji,
+  and the fallback has no font for emoji (Windows: Segoe UI Emoji) (issue 720)
 - **ClearType-style subpixel text** (from Cade / @shibco, `shibco/ableton-linux`):
   a glyph run asking for `DWRITE_TEXTURE_CLEARTYPE_3x1` used to be rendered once in
   greyscale and copied into all three subpixels. DWrite now rasterises the outline scaled
