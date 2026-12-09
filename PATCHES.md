@@ -496,6 +496,19 @@ This is the recommended branch. What it changes, by subsystem:
   references compare by write time and path. `GetFontFromFontFace()` now falls back to
   matching local files by path alone, ignoring case and write time, as Windows treats the
   two names as one file.
+- **dwrite**: the text reader behind `MapCharacters()` and the analyzers asks the source for
+  more text only when a chunk is used up, or when it ends with a high surrogate and the range
+  goes on. It used to ask at the last unit of every chunk; a source that serves its text only
+  at position 0 then answered with no text and the reader returned U+0000 for the last
+  character. JUCE 8 takes its fallback font from `MapCharacters()` with such a source. On
+  "AB" `MapCharacters()` mapped 1 unit instead of 2, `AnalyzeScript()` added a run for the
+  U+0000, `AnalyzeBidi()` gave the last Hebrew letter level 0 instead of 1, and Wine 11.0
+  without the fork's NULL check crashes in `text_source_get_u32_char()` (the crash vstenv
+  reports for SINE Player 1.4.5). A surrogate pair split over two chunks is joined, as on
+  Windows. 150 cases per architecture against Windows 10 22H2 (three sources, five calls,
+  workspace `projects/dwrite-textsource-693`): 24 differed before (64-bit), none now apart
+  from three that do not depend on the source (issue 720). Whether a JUCE plug-in draws
+  differently was not measured (issue 693)
 - **ClearType-style subpixel text** (from Cade / @shibco, `shibco/ableton-linux`):
   a glyph run asking for `DWRITE_TEXTURE_CLEARTYPE_3x1` used to be rendered once in
   greyscale and copied into all three subpixels. DWrite now rasterises the outline scaled
