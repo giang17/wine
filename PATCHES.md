@@ -866,7 +866,24 @@ This is the recommended branch. What it changes, by subsystem:
   Central asks for its cache size with `ls -r "<dir>" | measure -s Length | Select
   -ExpandProperty Sum` and takes anything but a number for 0; the subset returned 1 without
   output. 21 calls give the same stdout bytes and exit code as PowerShell 5.1 on Windows 10
-  22H2, 64- and 32-bit (issue 601)
+  22H2, 64- and 32-bit (issue 601). And it answers one property of the instances of a WMI
+  class or of a registry key: `(Get-CimInstance -Class <class>).<property>` and
+  `Get-ItemProperty <key> | Select-Object -ExpandProperty <value>`, each in both spellings,
+  with `Get-WmiObject`, `-Namespace`, `-Filter`, `-Query`, `-Name`, `Get-ItemPropertyValue`
+  and the aliases `gcim`, `gwmi`, `gp`, `gpv`, for the drives `HKLM:` and `HKCU:` and
+  `Registry::<root key>`. Every value is written on a line of its own (array elements, the
+  strings of a `REG_MULTI_SZ` and the bytes of a `REG_BINARY` one per line, a
+  `REG_EXPAND_SZ` expanded). SoundFlow 6.2.4, which Pro Tools 2026.11 starts, takes the MD5
+  of the first line of `(Get-CimInstance -Class Win32_ComputerSystemProduct).UUID` as its
+  machine hash; the subset returned 1 without output, SoundFlow logged "App client has
+  machine hash: undefined", and its server rejected the login Pro Tools hands over with
+  "Missing machineHash argument". It now logs a hash of 32 hex digits. 63 of 69 calls match
+  PowerShell 5.1 on Windows 10 22H2 in exit code, in whether stderr is empty and, where the
+  value does not belong to the machine, in stdout (64-bit). The six others: a date from
+  `Get-CimInstance`, which PowerShell writes in the format of the locale (left out, exit
+  code 1); four calls with a class that does not exist, which `wbemprox` answers with an
+  empty result, so no error is written; and `DisplayVersion` below `Windows
+  NT\CurrentVersion`, which Wine's registry does not have (issue 717)
 - **taskkill**: `/t` takes a process for the parent only if it was not created after the
   child. A process keeps the ID of a parent that has exited, and Wine hands freed IDs out
   again: Waves Central was started by process 0020, which exited, and 0020 later went to
