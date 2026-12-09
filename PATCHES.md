@@ -3460,13 +3460,17 @@ This is the recommended branch. What it changes, by subsystem:
   And a drop target got `DragLeave()` right after a successful `Drop()`; now it gets it
   only when the drag leaves the window or is cancelled (issue 698)
 - **Closing a window while a menu is open (winex11)**: a close request from the window
-  manager (Alt+F4 in KWin, `wmctrl -c`) while a context menu was open ran the application's
+  manager that arrived while a context menu was open (`wmctrl -c`) ran the application's
   close handling inside the menu loop, which keeps the mouse capture: a "save changes?" box
-  shown from `WM_CLOSE` appeared but took no clicks until Escape was pressed. dguedry/vstenv
-  reports it for Cubase 14, which was not tested here. winex11 now ends the menu of the
-  thread before it posts `SC_CLOSE`, the order Windows 10 shows for a click on the close
-  button and for Alt+F4 (test window under KWin: before, and on Wine 11.0, the click on No
-  did nothing; now it closes the window) (issue 685)
+  shown from `WM_CLOSE` appeared but took no clicks until Escape was pressed. winex11 now
+  ends the menu of the thread before it posts `SC_CLOSE`, the order Windows 10 shows for a
+  click on the close button and for Alt+F4 (test window under KWin with `wmctrl -c`: before,
+  and on Wine 11.0, the click on No did nothing; now it closes the window). Under KWin a
+  user does not reach this path: a click on the close button only closes the menu, since
+  winex11 grabs the pointer while a menu is open (a second click closes the window; Windows
+  10 does both with one click), and Alt closes the menu before F4 arrives, on Wine 11.0 as
+  well. dguedry/vstenv reports the hang for Cubase 14 with a click on the close button under
+  Cinnamon (issue 685)
 - **Keyboard input into out-of-process content (wineserver, winex11)**: a process that
   translates keys for a window owned by *another* process now has the whole thread input
   family attached, derives the AltGr modifier from the passed key state rather than from a
