@@ -610,6 +610,19 @@ static void handle_wm_protocols( HWND hwnd, XClientMessageEvent *event )
                 }
             }
 
+            /* A click on the close button or Alt+F4 ends an open menu before the window
+             * closes. Dispatched inside the menu loop, SC_CLOSE would run the close handling
+             * (and any dialog it shows) nested in that loop, which keeps the capture. */
+            {
+                GUITHREADINFO info;
+
+                info.cbSize = sizeof(info);
+                if (NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info ) && (info.flags & GUI_INMENUMODE))
+                {
+                    TRACE( "window %p: ending the menu of %p before SC_CLOSE\n", hwnd, info.hwndMenuOwner );
+                    NtUserEndMenu();
+                }
+            }
             NtUserPostMessage( hwnd, WM_SYSCOMMAND, SC_CLOSE, 0 );
         }
     }
