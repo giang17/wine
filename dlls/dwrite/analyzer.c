@@ -2566,7 +2566,8 @@ static HRESULT fallback_map_characters(const struct dwrite_fontfallback *fallbac
     mapped = text_source_get_char_length(&context);
     while (!text_source_get_next_u32_char(&context))
     {
-        if (find_fallback_mapping(data, locale, context.ch) != mapping) break;
+        /* A variation selector stays with the character it follows. */
+        if (!fallback_is_uvs(&context) && find_fallback_mapping(data, locale, context.ch) != mapping) break;
         mapped += text_source_get_char_length(&context);
     }
 
