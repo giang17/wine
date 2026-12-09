@@ -1,5 +1,5 @@
 MODULE    = powershell.exe
-IMPORTS   = shell32
+IMPORTS   = oleaut32 ole32 shell32 advapi32
 
 EXTRADLLFLAGS = -mconsole -municode
 

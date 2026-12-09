@@ -16,6 +16,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#define COBJMACROS
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +25,9 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <initguid.h>
+#include <oleauto.h>
+#include <wbemcli.h>
 
 #include "wine/debug.h"
 
@@ -49,7 +54,13 @@ WINE_DEFAULT_DEBUG_CHANNEL(powershell);
  * And it answers the size of a directory tree, which applications ask for as
  * "Get-ChildItem -Recurse <path> | Measure-Object -Sum Length |
  * Select-Object -ExpandProperty Sum" (usually with the aliases ls, measure
- * and select), also as "(... | measure -s Length).Sum". */
+ * and select), also as "(... | measure -s Length).Sum".
+ *
+ * And it answers one property of the instances of a WMI class or of a
+ * registry key, which applications use to identify the machine and the
+ * system: "(Get-CimInstance -Class <class>).<property>" and
+ * "Get-ItemProperty <key> | Select-Object -ExpandProperty <value>", each in
+ * both spellings, with Get-WmiObject and with Get-ItemPropertyValue. */
 
 /* The PowerShell that ships with Windows 10 22H2 (19045.6456). */
 static const LONG ps_version[4] = { 5, 1, 19041, 6456 };
@@ -663,6 +674,527 @@ done:
     return ret;
 }
 
+struct output
+{
+    WCHAR *text;
+    size_t len, size;
+};
+
+static BOOL append_line( struct output *out, const WCHAR *str )
+{
+    size_t len = wcslen( str );
+
+    if (out->len + len + 3 > out->size)
+    {
+        size_t size = max( out->size * 2, out->len + len + 256 );
+        WCHAR *text = realloc( out->text, size * sizeof(WCHAR) );
+
+        if (!text) return FALSE;
+        out->text = text;
+        out->size = size;
+    }
+    memcpy( out->text + out->len, str, len * sizeof(WCHAR) );
+    wcscpy( out->text + out->len + len, L"\r\n" );
+    out->len += len + 2;
+    return TRUE;
+}
+
+enum query_status
+{
+    QUERY_OK,           /* the values, possibly none, are in the output */
+    QUERY_ERROR,        /* the command failed */
+    QUERY_NO_PROPERTY,  /* the command ran, but an object has no such property */
+    QUERY_UNSUPPORTED,  /* a value this subset cannot format */
+};
+
+/* One value the way PowerShell writes it on a line of its own.  Numbers with
+ * a fraction depend on the locale and are left out. */
+static BOOL append_scalar( struct output *out, const VARIANT *v, CIMTYPE type )
+{
+    WCHAR buf[32];
+
+    switch (V_VT(v))
+    {
+    case VT_BSTR:
+        return append_line( out, V_BSTR(v) ? V_BSTR(v) : L"" );
+    case VT_BOOL:
+        return append_line( out, V_BOOL(v) ? L"True" : L"False" );
+    case VT_UI1:
+        swprintf( buf, ARRAY_SIZE(buf), L"%u", V_UI1(v) );
+        break;
+    case VT_I1:
+        swprintf( buf, ARRAY_SIZE(buf), L"%d", V_I1(v) );
+        break;
+    case VT_I2:
+        swprintf( buf, ARRAY_SIZE(buf), L"%d", V_I2(v) );
+        break;
+    case VT_UI2:
+        swprintf( buf, ARRAY_SIZE(buf), L"%u", V_UI2(v) );
+        break;
+    case VT_I4:
+        if (type == CIM_UINT32) swprintf( buf, ARRAY_SIZE(buf), L"%lu", V_UI4(v) );
+        else swprintf( buf, ARRAY_SIZE(buf), L"%ld", V_I4(v) );
+        break;
+    case VT_UI4:
+        swprintf( buf, ARRAY_SIZE(buf), L"%lu", V_UI4(v) );
+        break;
+    case VT_I8:
+        swprintf( buf, ARRAY_SIZE(buf), L"%I64d", V_I8(v) );
+        break;
+    case VT_UI8:
+        swprintf( buf, ARRAY_SIZE(buf), L"%I64u", V_UI8(v) );
+        break;
+    default:
+        return FALSE;
+    }
+    return append_line( out, buf );
+}
+
+/* A property value: nothing for null, the elements of an array each on a
+ * line.  Get-CimInstance turns a date into a DateTime, which is written in
+ * the format of the locale; Get-WmiObject leaves the string as it is. */
+static BOOL append_variant( struct output *out, VARIANT *v, CIMTYPE type, BOOL cim )
+{
+    VARTYPE vt = V_VT(v) & ~VT_ARRAY;
+    LONG i, low, high;
+
+    type &= ~CIM_FLAG_ARRAY;
+    if (V_VT(v) == VT_NULL || V_VT(v) == VT_EMPTY) return TRUE;
+    if (type == CIM_OBJECT || type == CIM_REFERENCE || (cim && type == CIM_DATETIME)) return FALSE;
+    if (!(V_VT(v) & VT_ARRAY)) return append_scalar( out, v, type );
+
+    if (FAILED(SafeArrayGetLBound( V_ARRAY(v), 1, &low ))
+        || FAILED(SafeArrayGetUBound( V_ARRAY(v), 1, &high ))) return FALSE;
+    for (i = low; i <= high; i++)
+    {
+        VARIANT elem;
+        BOOL ret;
+
+        VariantInit( &elem );
+        if (FAILED(SafeArrayGetElement( V_ARRAY(v), &i, &V_BYREF(&elem) ))) return FALSE;
+        V_VT(&elem) = vt;
+        ret = append_scalar( out, &elem, type );
+        VariantClear( &elem );
+        if (!ret) return FALSE;
+    }
+    return TRUE;
+}
+
+/* The property of every object a WQL query returns. */
+static enum query_status query_wmi( const WCHAR *cmd, const WCHAR *namespace, const WCHAR *query,
+                                    const WCHAR *prop, BOOL cim, struct output *out )
+{
+    IWbemLocator *locator = NULL;
+    IWbemServices *services = NULL;
+    IEnumWbemClassObject *result = NULL;
+    enum query_status status = QUERY_ERROR;
+    BSTR path = NULL, wql = NULL, text = NULL;
+    HRESULT hr, init;
+
+    init = CoInitializeEx( NULL, COINIT_MULTITHREADED );
+    CoInitializeSecurity( NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,
+                          RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE, NULL );
+
+    hr = CoCreateInstance( &CLSID_WbemLocator, NULL, CLSCTX_INPROC_SERVER, &IID_IWbemLocator,
+                           (void **)&locator );
+    if (hr != S_OK) goto done;
+    if (!(path = SysAllocString( namespace )) || !(wql = SysAllocString( L"WQL" ))
+        || !(text = SysAllocString( query ))) goto done;
+    hr = IWbemLocator_ConnectServer( locator, path, NULL, NULL, NULL, 0, NULL, NULL, &services );
+    if (hr != S_OK) goto done;
+    hr = IWbemServices_ExecQuery( services, wql, text, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                                  NULL, &result );
+    if (hr != S_OK) goto done;
+
+    status = QUERY_OK;
+    for (;;)
+    {
+        IWbemClassObject *obj;
+        CIMTYPE type = 0;
+        ULONG count = 0;
+        VARIANT v;
+
+        hr = IEnumWbemClassObject_Next( result, WBEM_INFINITE, 1, &obj, &count );
+        if (FAILED(hr)) status = QUERY_ERROR;
+        if (hr != S_OK || !count) break;
+
+        VariantInit( &v );
+        if (FAILED(IWbemClassObject_Get( obj, prop, 0, &v, &type, NULL ))) status = QUERY_NO_PROPERTY;
+        else if (!append_variant( out, &v, type, cim )) status = QUERY_UNSUPPORTED;
+        VariantClear( &v );
+        IWbemClassObject_Release( obj );
+        if (status != QUERY_OK) break;
+    }
+
+done:
+    if (status == QUERY_ERROR)
+    {
+        WINE_WARN( "query %s in %s failed, hr %#lx\n", wine_dbgstr_w(query), wine_dbgstr_w(namespace), hr );
+        if (hr == WBEM_E_INVALID_CLASS) fwprintf( stderr, L"%s : Invalid class\n", cmd );
+        else if (hr == WBEM_E_INVALID_NAMESPACE) fwprintf( stderr, L"%s : Invalid namespace\n", cmd );
+        else if (hr == WBEM_E_INVALID_QUERY) fwprintf( stderr, L"%s : Invalid query\n", cmd );
+        else fwprintf( stderr, L"%s : The query failed with error 0x%08lx\n", cmd, hr );
+    }
+    if (result) IEnumWbemClassObject_Release( result );
+    if (services) IWbemServices_Release( services );
+    if (locator) IWbemLocator_Release( locator );
+    SysFreeString( path );
+    SysFreeString( wql );
+    SysFreeString( text );
+    if (SUCCEEDED(init)) CoUninitialize();
+    return status;
+}
+
+/* Get-CimInstance / Get-WmiObject [-ClassName] <class> [-Namespace <namespace>]
+ * [-Filter <condition>], or -Query <query> in place of the class. */
+static enum query_status wmi_property( int argc, WCHAR *argv[], const WCHAR *prop, BOOL cim,
+                                       struct output *out )
+{
+    const WCHAR *class = NULL, *filter = NULL, *text = NULL, *ns = L"ROOT\\CIMV2";
+    WCHAR *namespace, *query, *p;
+    enum query_status status;
+    size_t len;
+    int i;
+
+    for (i = 1; i < argc; i++)
+    {
+        const WCHAR **value;
+
+        if (is_param( argv[i], L"-ClassName", 3 )) value = &class;
+        else if (is_param( argv[i], L"-Namespace", 2 )) value = &ns;
+        else if (is_param( argv[i], L"-Filter", 2 )) value = &filter;
+        else if (is_param( argv[i], L"-Query", 6 )) value = &text;
+        else if (argv[i][0] == '-' || class || text) return QUERY_UNSUPPORTED;
+        else
+        {
+            class = argv[i];
+            continue;
+        }
+        if (++i >= argc) return QUERY_UNSUPPORTED;
+        *value = argv[i];
+    }
+    if (!class == !text || (text && filter)) return QUERY_UNSUPPORTED;
+
+    len = wcslen( L"SELECT * FROM  WHERE " ) + 1;
+    if (class) len += wcslen( class );
+    if (filter) len += wcslen( filter );
+    if (text) len += wcslen( text );
+    if (!(namespace = wcsdup( ns ))) return QUERY_ERROR;
+    if (!(query = malloc( len * sizeof(WCHAR) )))
+    {
+        free( namespace );
+        return QUERY_ERROR;
+    }
+    for (p = namespace; *p; p++) if (*p == '/') *p = '\\';
+    if (text) wcscpy( query, text );
+    else if (filter) swprintf( query, len, L"SELECT * FROM %s WHERE %s", class, filter );
+    else swprintf( query, len, L"SELECT * FROM %s", class );
+
+    WINE_TRACE( "%s of %s in %s\n", wine_dbgstr_w(prop), wine_dbgstr_w(query), wine_dbgstr_w(namespace) );
+    status = query_wmi( argv[0], namespace, query, prop, cim, out );
+    free( namespace );
+    free( query );
+    return status;
+}
+
+/* The key behind a path of the registry provider: the drives HKLM: and HKCU:,
+ * or a root key by name after "Registry::". */
+static LSTATUS open_registry_path( const WCHAR *path, HKEY *key )
+{
+    static const struct
+    {
+        const WCHAR *name;
+        HKEY root;
+    }
+    drives[] =
+    {
+        { L"HKLM:", HKEY_LOCAL_MACHINE },
+        { L"HKCU:", HKEY_CURRENT_USER },
+    },
+    roots[] =
+    {
+        { L"HKEY_LOCAL_MACHINE", HKEY_LOCAL_MACHINE },
+        { L"HKLM", HKEY_LOCAL_MACHINE },
+        { L"HKEY_CURRENT_USER", HKEY_CURRENT_USER },
+        { L"HKCU", HKEY_CURRENT_USER },
+        { L"HKEY_CLASSES_ROOT", HKEY_CLASSES_ROOT },
+        { L"HKCR", HKEY_CLASSES_ROOT },
+        { L"HKEY_USERS", HKEY_USERS },
+        { L"HKU", HKEY_USERS },
+        { L"HKEY_CURRENT_CONFIG", HKEY_CURRENT_CONFIG },
+        { L"HKCC", HKEY_CURRENT_CONFIG },
+    };
+    static const WCHAR *providers[] = { L"Microsoft.PowerShell.Core\\Registry::", L"Registry::" };
+    HKEY root = 0;
+    WCHAR *subkey, *p;
+    LSTATUS ret;
+    unsigned int i;
+    size_t len;
+
+    for (i = 0; i < ARRAY_SIZE(providers); i++)
+    {
+        len = wcslen( providers[i] );
+        if (wcsnicmp( path, providers[i], len )) continue;
+        path += len;
+        for (i = 0; i < ARRAY_SIZE(roots); i++)
+        {
+            len = wcslen( roots[i].name );
+            if (wcsnicmp( path, roots[i].name, len )) continue;
+            if (path[len] && path[len] != '\\' && path[len] != '/') continue;
+            root = roots[i].root;
+            path += len;
+            break;
+        }
+        if (!root) return ERROR_PATH_NOT_FOUND;
+        break;
+    }
+    for (i = 0; !root && i < ARRAY_SIZE(drives); i++)
+    {
+        len = wcslen( drives[i].name );
+        if (wcsnicmp( path, drives[i].name, len )) continue;
+        root = drives[i].root;
+        path += len;
+    }
+    if (!root) return ERROR_PATH_NOT_FOUND;
+
+    while (*path == '\\' || *path == '/') path++;
+    if (!(subkey = wcsdup( path ))) return ERROR_OUTOFMEMORY;
+    for (p = subkey; *p; p++) if (*p == '/') *p = '\\';
+    ret = RegOpenKeyExW( root, subkey, 0, KEY_READ, key );
+    free( subkey );
+    return ret;
+}
+
+/* A registry value as the registry provider returns it: a string with its
+ * variables expanded, a number, the strings or bytes each on a line. */
+static enum query_status registry_value( HKEY key, const WCHAR *name, struct output *out )
+{
+    enum query_status status = QUERY_UNSUPPORTED;
+    DWORD type, size = 0, i;
+    WCHAR buf[32], *str, *expanded;
+    BYTE *data;
+
+    if (RegQueryValueExW( key, name, NULL, &type, NULL, &size )) return QUERY_NO_PROPERTY;
+    if (!(data = calloc( 1, size + 2 * sizeof(WCHAR) ))) return QUERY_ERROR;
+    if (RegQueryValueExW( key, name, NULL, &type, data, &size ))
+    {
+        free( data );
+        return QUERY_ERROR;
+    }
+    str = (WCHAR *)data;
+
+    switch (type)
+    {
+    case REG_SZ:
+        if (append_line( out, str )) status = QUERY_OK;
+        break;
+    case REG_EXPAND_SZ:
+        i = ExpandEnvironmentStringsW( str, NULL, 0 );
+        if (!i || !(expanded = malloc( i * sizeof(WCHAR) ))) break;
+        ExpandEnvironmentStringsW( str, expanded, i );
+        if (append_line( out, expanded )) status = QUERY_OK;
+        free( expanded );
+        break;
+    case REG_MULTI_SZ:
+        status = QUERY_OK;
+        for (; *str && status == QUERY_OK; str += wcslen( str ) + 1)
+            if (!append_line( out, str )) status = QUERY_ERROR;
+        break;
+    case REG_DWORD:
+        /* numbers with the top bit set are left out */
+        if (size != sizeof(DWORD) || (LONG)*(DWORD *)data < 0) break;
+        swprintf( buf, ARRAY_SIZE(buf), L"%lu", *(DWORD *)data );
+        if (append_line( out, buf )) status = QUERY_OK;
+        break;
+    case REG_QWORD:
+        if (size != sizeof(ULONGLONG) || (LONGLONG)*(ULONGLONG *)data < 0) break;
+        swprintf( buf, ARRAY_SIZE(buf), L"%I64u", *(ULONGLONG *)data );
+        if (append_line( out, buf )) status = QUERY_OK;
+        break;
+    case REG_BINARY:
+        status = QUERY_OK;
+        for (i = 0; i < size && status == QUERY_OK; i++)
+        {
+            swprintf( buf, ARRAY_SIZE(buf), L"%u", data[i] );
+            if (!append_line( out, buf )) status = QUERY_ERROR;
+        }
+        break;
+    }
+    free( data );
+    return status;
+}
+
+/* Get-ItemProperty [-Path] <key> [-Name <value>], or
+ * Get-ItemPropertyValue [-Path] <key> [-Name] <value> when prop is NULL. */
+static enum query_status registry_property( int argc, WCHAR *argv[], const WCHAR *prop,
+                                            struct output *out )
+{
+    const WCHAR *path = NULL, *name = NULL;
+    enum query_status status;
+    HKEY key;
+    int i;
+
+    for (i = 1; i < argc; i++)
+    {
+        const WCHAR **value;
+
+        if (is_param( argv[i], L"-Path", 2 ) || is_param( argv[i], L"-LiteralPath", 2 )) value = &path;
+        else if (is_param( argv[i], L"-Name", 2 )) value = &name;
+        else if (argv[i][0] == '-') return QUERY_UNSUPPORTED;
+        else
+        {
+            if (!path) path = argv[i];
+            else if (!name) name = argv[i];
+            else return QUERY_UNSUPPORTED;
+            continue;
+        }
+        if (*value || ++i >= argc) return QUERY_UNSUPPORTED;
+        *value = argv[i];
+    }
+    if (!path) return QUERY_UNSUPPORTED;
+    if (!prop)
+    {
+        if (!(prop = name)) return QUERY_UNSUPPORTED;
+    }
+    else
+    {
+        /* the object holds the values, with -Name only that one, and the
+         * members the provider adds */
+        static const WCHAR *added[] = { L"PSPath", L"PSParentPath", L"PSChildName", L"PSDrive", L"PSProvider" };
+
+        if (name && wcsicmp( name, prop )) return QUERY_UNSUPPORTED;
+        for (i = 0; i < ARRAY_SIZE(added); i++) if (!wcsicmp( prop, added[i] )) return QUERY_UNSUPPORTED;
+    }
+
+    WINE_TRACE( "%s of %s\n", wine_dbgstr_w(prop), wine_dbgstr_w(path) );
+    if (open_registry_path( path, &key ))
+    {
+        fwprintf( stderr, L"%s : Cannot find path '%s' because it does not exist.\n", argv[0], path );
+        return QUERY_ERROR;
+    }
+    status = registry_value( key, prop, out );
+    RegCloseKey( key );
+    /* asking for a value by name fails when it is missing, a member is just empty */
+    if (status == QUERY_NO_PROPERTY && name)
+    {
+        fwprintf( stderr, L"%s : Property %s does not exist at path %s.\n", argv[0], name, path );
+        status = QUERY_ERROR;
+    }
+    return status;
+}
+
+static BOOL is_identifier( const WCHAR *str )
+{
+    if (!*str) return FALSE;
+    for (; *str; str++) if (!iswalnum( *str ) && *str != '_') return FALSE;
+    return TRUE;
+}
+
+/* One property of the objects a command returns: "( <command> ).<property>"
+ * or "<command> | Select-Object -ExpandProperty <property>", where the command
+ * is Get-CimInstance or Get-WmiObject with a class, or Get-ItemProperty with a
+ * registry key; also Get-ItemPropertyValue.  Each value is written on a line
+ * of its own; an error goes to stderr.  Returns FALSE, without writing
+ * anything, for every other statement. */
+static BOOL run_property_query( struct script *s, const WCHAR *stmt )
+{
+    enum query_status status = QUERY_UNSUPPORTED;
+    struct output out = { 0 };
+    WCHAR *copy, *text, *prop = NULL, *tok[32];
+    BOOL member = FALSE, wmi = FALSE;
+    int n, argc;
+    size_t len;
+
+    if (!(copy = wcsdup( stmt ))) return FALSE;
+    text = copy;
+    len = wcslen( text );
+    while (len && is_space( text[len - 1] )) text[--len] = 0;
+
+    if (text[0] == '(')
+    {
+        WCHAR *p = text + 1, quote = 0;
+        int depth = 1;
+
+        for (; *p; p++)
+        {
+            if (quote) { if (*p == quote) quote = 0; }
+            else if (*p == '\'' || *p == '"') quote = *p;
+            else if (*p == '(') depth++;
+            else if (*p == ')' && !--depth) break;
+        }
+        if (p[0] != ')' || p[1] != '.') goto done;
+        *p = 0;
+        prop = strip_quotes( p + 2 );
+        if (!is_identifier( prop )) goto done;
+        member = TRUE;
+        text++;
+    }
+
+    n = tokenize( text, tok, ARRAY_SIZE(tok) );
+    if (!n || n == ARRAY_SIZE(tok)) goto done;
+    for (argc = 0; argc < n && wcscmp( tok[argc], L"|" ); argc++) ;
+    if (member)
+    {
+        if (argc != n) goto done;
+    }
+    else if (argc != n)
+    {
+        if (argc + 4 != n) goto done;
+        if (wcsicmp( tok[argc + 1], L"Select-Object" ) && wcsicmp( tok[argc + 1], L"select" )) goto done;
+        if (!is_param( tok[argc + 2], L"-ExpandProperty", 4 )) goto done;
+        prop = tok[argc + 3];
+        if (!is_identifier( prop )) goto done;
+    }
+
+    if (!wcsicmp( tok[0], L"Get-CimInstance" ) || !wcsicmp( tok[0], L"gcim" ))
+    {
+        wmi = TRUE;
+        if (prop) status = wmi_property( argc, tok, prop, TRUE, &out );
+    }
+    else if (!wcsicmp( tok[0], L"Get-WmiObject" ) || !wcsicmp( tok[0], L"gwmi" ))
+    {
+        wmi = TRUE;
+        if (prop) status = wmi_property( argc, tok, prop, FALSE, &out );
+    }
+    else if (!wcsicmp( tok[0], L"Get-ItemProperty" ) || !wcsicmp( tok[0], L"gp" ))
+    {
+        if (prop) status = registry_property( argc, tok, prop, &out );
+    }
+    else if (!wcsicmp( tok[0], L"Get-ItemPropertyValue" ) || !wcsicmp( tok[0], L"gpv" ))
+    {
+        if (!prop) status = registry_property( argc, tok, NULL, &out );
+    }
+
+    switch (status)
+    {
+    case QUERY_NO_PROPERTY:
+        /* a member that does not exist is null; Select-Object reports it, but
+         * not for a WMI instance */
+        if (member || wmi) break;
+        fwprintf( stderr, L"Select-Object : Property \"%s\" cannot be found.\n", prop );
+        s->failed = TRUE;
+        break;
+    case QUERY_ERROR:
+        /* the error is written by the command; taking a member of the null it
+         * leaves behind succeeds */
+        if (!member) s->failed = TRUE;
+        break;
+    case QUERY_OK:
+        if (!out.len) break;
+        write_output( out.text );
+        s->printed = TRUE;
+        break;
+    case QUERY_UNSUPPORTED:
+        break;
+    }
+    if (status != QUERY_UNSUPPORTED && !s->failed && !out.len) s->executed = TRUE;
+
+done:
+    free( out.text );
+    free( copy );
+    return status != QUERY_UNSUPPORTED;
+}
+
 /* One pipeline segment: an optional "$var =" / "$var +=" followed by the
  * command and its parameters, already split into words. */
 static void run_command( struct script *s, int argc, WCHAR *argv[] )
@@ -707,6 +1239,7 @@ static void run_statement( struct script *s, WCHAR *stmt )
         return;
     }
     if (run_size_query( s, stmt )) return;
+    if (run_property_query( s, stmt )) return;
 
     n = tokenize( stmt, tok, ARRAY_SIZE(tok) );
     for (i = 0; i <= n; i++)
