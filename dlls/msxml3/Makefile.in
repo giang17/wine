@@ -1,5 +1,5 @@
 MODULE    = msxml3.dll
-IMPORTS   = $(XSLT_PE_LIBS) $(XML2_PE_LIBS) uuid urlmon shlwapi oleaut32 ole32 user32 advapi32
+IMPORTS   = $(XSLT_PE_LIBS) $(XML2_PE_LIBS) uuid urlmon shlwapi oleaut32 ole32 user32 advapi32 combase
 EXTRAINCL = $(XSLT_PE_CFLAGS) $(XML2_PE_CFLAGS)
 
 SOURCES = \
@@ -33,6 +33,7 @@ SOURCES = \
 	text.c \
 	uuid.c \
 	version.rc \
+	winrt.c \
 	xdr.c \
 	xmldoc.c \
 	xmlparser.c \
