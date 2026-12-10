@@ -1259,6 +1259,22 @@ static HRESULT parse_error_from_libxml(void)
     }
 }
 
+/* The parse error of a failed load: msxml3 reports an MSXML code when its own parser ran,
+ * otherwise the error libxml2 recorded is mapped. */
+static HRESULT load_error(struct xml_node *impl)
+{
+    IXMLDOMParseError *error;
+    LONG code = 0;
+
+    if (SUCCEEDED(IXMLDOMDocument3_get_parseError(domdoc(impl), &error)))
+    {
+        IXMLDOMParseError_get_errorCode(error, &code);
+        IXMLDOMParseError_Release(error);
+        if (((ULONG)code & 0xfffff000) == 0xc00ce000) return code;
+    }
+    return parse_error_from_libxml();
+}
+
 static HRESULT WINAPI xml_document_io_LoadXml(IXmlDocumentIO *iface, HSTRING xml)
 {
     struct xml_node *impl = impl_from_IXmlDocumentIO(iface);
@@ -1268,14 +1284,21 @@ static HRESULT WINAPI xml_document_io_LoadXml(IXmlDocumentIO *iface, HSTRING xml
 
     TRACE("iface %p, xml %s.\n", iface, debugstr_hstring(xml));
 
-    if (!(str = bstr_from_hstring(xml)) && WindowsGetStringLen(xml)) return E_OUTOFMEMORY;
-    xmlResetLastError();
-    /* A failed load leaves the document empty, as on Windows. */
-    hr = IXMLDOMDocument3_loadXML(domdoc(impl), str ? str : (BSTR)L"", &success);
-    SysFreeString(str);
-    if (FAILED(hr)) return hr;
-    if (success == VARIANT_TRUE) return S_OK;
-    return WindowsGetStringLen(xml) ? parse_error_from_libxml() : XML_E_MISSINGROOT;
+    if (!WindowsGetStringLen(xml)) hr = XML_E_MISSINGROOT;
+    else if (!(str = bstr_from_hstring(xml))) return E_OUTOFMEMORY;
+    else
+    {
+        xmlResetLastError();
+        hr = IXMLDOMDocument3_loadXML(domdoc(impl), str, &success);
+        SysFreeString(str);
+        if (FAILED(hr)) return hr;
+        if (success == VARIANT_TRUE) return S_OK;
+        hr = load_error(impl);
+    }
+
+    /* A failed load leaves the document empty, as on Windows; loading nothing does that. */
+    IXMLDOMDocument3_loadXML(domdoc(impl), NULL, &success);
+    return hr;
 }
 
 static HRESULT WINAPI xml_document_io_LoadXmlWithSettings(IXmlDocumentIO *iface, HSTRING xml,
