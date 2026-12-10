@@ -1660,8 +1660,12 @@ static BOOL x11drv_egl_surface_swap( struct opengl_drawable *base )
          * in half of its openings, healed by hovering a control.
          *
          * Wait for the swap, the way the GLX path does with glXWaitForSbcOML(), and
-         * the way the flush path above already does with glFinish(). */
-        funcs->p_eglWaitClient();
+         * the way the flush path above already does with glFinish().  Not with
+         * eglWaitClient(): on NVIDIA under Xwayland it blocks for 18-19 ms per
+         * swap where glFinish() returns after about 2 ms, and that alone held
+         * FabFilter Pro-Q 4, whose OpenGL editor is a child window and therefore
+         * always offscreen, at 34 instead of 60 frames per second. */
+        funcs->p_glFinish();
         XFlush( gdi_display );
     }
 
