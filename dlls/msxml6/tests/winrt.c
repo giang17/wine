@@ -498,6 +498,8 @@ static void test_toast_document(void)
     /* A failed load leaves an empty document. */
     str = create_hstring(L"<toast>");
     hr = IXmlDocumentIO_LoadXml(io, str);
+    /* The msxml3 parser of Wine 12.0 reports an unexpected end of input. */
+    todo_wine_if(hr == 0xc00ce559 /* XML_E_UNEXPECTEDEOF */)
     ok(hr == 0xc00ce553 /* XML_E_UNCLOSEDTAG */, "got hr %#lx.\n", hr);
     WindowsDeleteString(str);
     element = (void *)0xdeadbeef;
@@ -506,6 +508,8 @@ static void test_toast_document(void)
     ok(!element, "got element %p.\n", element);
     str = create_hstring(L"<a><b/></a><c/>");
     hr = IXmlDocumentIO_LoadXml(io, str);
+    /* The msxml3 parser of Wine 12.0 takes a second root element. */
+    todo_wine_if(hr == S_OK)
     ok(hr == 0xc00ce555 /* XML_E_MULTIPLEROOTS */, "got hr %#lx.\n", hr);
     WindowsDeleteString(str);
     str = create_hstring(L"");
@@ -565,7 +569,7 @@ static void test_node_types(void)
     element2 = (void *)0xdeadbeef;
     hr = IXmlDocument_CreateElement(doc, str, &element2);
     todo_wine ok(hr == 0xc00cf005, "got hr %#lx.\n", hr);
-    todo_wine ok(!element2, "got element %p.\n", element2);
+    todo_wine_if(element2) ok(!element2, "got element %p.\n", element2);
     if (SUCCEEDED(hr) && element2) IXmlElement_Release(element2);
     WindowsDeleteString(str);
 
