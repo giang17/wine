@@ -552,6 +552,8 @@
 @ stdcall GetActiveProcessorGroupCount()
 # @ stub GetApplicationRecoveryCallback
 @ stdcall -import GetApplicationRestartSettings(long ptr ptr ptr)
+@ stdcall GetApplicationUserModelId(long ptr ptr) kernelbase.GetApplicationUserModelId
+@ stdcall GetApplicationUserModelIdFromToken(long ptr ptr) kernelbase.GetApplicationUserModelIdFromToken
 @ stdcall GetAtomNameA(long ptr long)
 @ stdcall GetAtomNameW(long ptr long)
 @ stdcall GetBinaryType(str ptr) GetBinaryTypeA

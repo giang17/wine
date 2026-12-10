@@ -669,6 +669,124 @@ static void test_GetMachineTypeAttributes(void)
     }
 }
 
+static LONG (WINAPI *pGetApplicationUserModelId)(HANDLE, UINT32 *, WCHAR *);
+static LONG (WINAPI *pGetApplicationUserModelIdFromToken)(HANDLE, UINT32 *, WCHAR *);
+static LONG (WINAPI *pGetCurrentApplicationUserModelId)(UINT32 *, WCHAR *);
+
+#define check_aumid(a,b,c,d,e,f,g) check_aumid_(__LINE__,a,b,c,d,e,f,g)
+static void check_aumid_( unsigned int line, LONG ret, LONG expect_ret, UINT32 len, UINT32 expect_len,
+                          WCHAR c, DWORD err, DWORD expect_err )
+{
+    ok_(__FILE__, line)( ret == expect_ret, "got %ld, expected %ld.\n", ret, expect_ret );
+    ok_(__FILE__, line)( len == expect_len, "got length %u, expected %u.\n", len, expect_len );
+    ok_(__FILE__, line)( c == 'x', "buffer changed to %#x.\n", c );
+    ok_(__FILE__, line)( err == expect_err, "got error %lu, expected %lu.\n", err, expect_err );
+}
+
+static void test_ApplicationUserModelId(void)
+{
+    HANDLE process, token;
+    UINT32 len;
+    WCHAR buf[256];
+    DWORD err;
+    LONG ret;
+
+    if (!pGetApplicationUserModelId || !pGetApplicationUserModelIdFromToken)
+    {
+        win_skip( "GetApplicationUserModelId is not available.\n" );
+        return;
+    }
+
+    /* A process that does not run from a package has no application user model ID. */
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( GetCurrentProcess(), &len, buf );
+    check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+
+    len = 0; buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( GetCurrentProcess(), &len, NULL );
+    check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, 0, buf[0], GetLastError(), 0xdeadbeef );
+
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( GetCurrentProcess(), &len, NULL );
+    check_aumid( ret, ERROR_INVALID_PARAMETER, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+
+    buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( GetCurrentProcess(), NULL, buf );
+    check_aumid( ret, ERROR_INVALID_PARAMETER, 0, 0, buf[0], GetLastError(), 0xdeadbeef );
+
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( NULL, &len, buf );
+    check_aumid( ret, ERROR_INVALID_PARAMETER, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( (HANDLE)0xdeadbee0, &len, buf );
+    check_aumid( ret, ERROR_INVALID_HANDLE, len, ARRAY_SIZE(buf), buf[0], GetLastError(), ERROR_INVALID_HANDLE );
+
+    process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentProcessId() );
+    ok( process != NULL, "OpenProcess failed, error %lu.\n", GetLastError() );
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( process, &len, buf );
+    check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+    CloseHandle( process );
+
+    /* The process token is opened for TOKEN_QUERY, which needs query access to the process. */
+    process = OpenProcess( SYNCHRONIZE, FALSE, GetCurrentProcessId() );
+    ok( process != NULL, "OpenProcess failed, error %lu.\n", GetLastError() );
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelId( process, &len, buf );
+    err = GetLastError();
+    todo_wine ok( ret == ERROR_ACCESS_DENIED, "got %ld.\n", ret );
+    todo_wine ok( err == ERROR_ACCESS_DENIED, "got error %lu.\n", err );
+    ok( len == ARRAY_SIZE(buf), "got length %u.\n", len );
+    ok( buf[0] == 'x', "buffer changed to %#x.\n", buf[0] );
+    CloseHandle( process );
+
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelIdFromToken( GetCurrentProcessToken(), &len, buf );
+    check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+
+    buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelIdFromToken( GetCurrentProcessToken(), NULL, NULL );
+    check_aumid( ret, ERROR_INVALID_PARAMETER, 0, 0, buf[0], GetLastError(), 0xdeadbeef );
+
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelIdFromToken( NULL, &len, buf );
+    check_aumid( ret, ERROR_INVALID_PARAMETER, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+
+    ret = OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token );
+    ok( ret, "OpenProcessToken failed, error %lu.\n", GetLastError() );
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelIdFromToken( token, &len, buf );
+    check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+    len = 0; buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelIdFromToken( token, &len, NULL );
+    check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, 0, buf[0], GetLastError(), 0xdeadbeef );
+    CloseHandle( token );
+
+    /* Without TOKEN_QUERY the token is refused, and the last error is left alone. */
+    ret = OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY_SOURCE, &token );
+    ok( ret, "OpenProcessToken failed, error %lu.\n", GetLastError() );
+    len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+    ret = pGetApplicationUserModelIdFromToken( token, &len, buf );
+    check_aumid( ret, ERROR_ACCESS_DENIED, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+    CloseHandle( token );
+
+    if (pGetCurrentApplicationUserModelId)
+    {
+        len = ARRAY_SIZE(buf); buf[0] = 'x'; SetLastError( 0xdeadbeef );
+        ret = pGetCurrentApplicationUserModelId( &len, buf );
+        check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, ARRAY_SIZE(buf), buf[0], GetLastError(), 0xdeadbeef );
+
+        len = 0; buf[0] = 'x'; SetLastError( 0xdeadbeef );
+        ret = pGetCurrentApplicationUserModelId( &len, NULL );
+        check_aumid( ret, APPMODEL_ERROR_NO_APPLICATION, len, 0, buf[0], GetLastError(), 0xdeadbeef );
+
+        buf[0] = 'x'; SetLastError( 0xdeadbeef );
+        ret = pGetCurrentApplicationUserModelId( NULL, NULL );
+        check_aumid( ret, ERROR_INVALID_PARAMETER, 0, 0, buf[0], GetLastError(), 0xdeadbeef );
+    }
+}
+
 static void init_funcs(void)
 {
     HMODULE hmod = GetModuleHandleA("kernelbase.dll");
@@ -686,6 +804,9 @@ static void init_funcs(void)
     X(VirtualAllocFromApp);
     X(VirtualProtectFromApp);
     X(UnmapViewOfFile2);
+    X(GetApplicationUserModelId);
+    X(GetApplicationUserModelIdFromToken);
+    X(GetCurrentApplicationUserModelId);
 
     hmod = GetModuleHandleA("ntdll.dll");
 
@@ -708,4 +829,5 @@ START_TEST(process)
     test_MapViewOfFileFromApp();
     test_QueryProcessCycleTime();
     test_GetMachineTypeAttributes();
+    test_ApplicationUserModelId();
 }

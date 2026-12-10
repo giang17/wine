@@ -425,8 +425,8 @@
 # @ stub GetAppModelVersion
 # @ stub GetApplicationRecoveryCallback
 @ stdcall GetApplicationRestartSettings(long ptr ptr ptr)
-# @ stub GetApplicationUserModelId
-# @ stub GetApplicationUserModelIdFromToken
+@ stdcall GetApplicationUserModelId(long ptr ptr)
+@ stdcall GetApplicationUserModelIdFromToken(long ptr ptr)
 # @ stub GetAppliedGPOListInternalA
 # @ stub GetAppliedGPOListInternalW
 @ stub GetCPFileNameFromRegistry
