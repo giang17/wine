@@ -1548,11 +1548,51 @@ BOOL WINAPI GetVersionExW( OSVERSIONINFOW *info )
 }
 
 /***********************************************************************
+ *         GetApplicationUserModelIdFromToken   (kernelbase.@)
+ */
+LONG WINAPI GetApplicationUserModelIdFromToken( HANDLE token, UINT32 *length, WCHAR *id )
+{
+    TOKEN_STATISTICS stats;
+    NTSTATUS status;
+    ULONG size;
+
+    TRACE( "(%p %p %p)\n", token, length, id );
+
+    if (!token || !length || (*length && !id)) return ERROR_INVALID_PARAMETER;
+
+    /* The token has to be readable. No token carries an application identity,
+     * since no process runs from a package. */
+    if ((status = NtQueryInformationToken( token, TokenStatistics, &stats, sizeof(stats), &size )))
+        return RtlNtStatusToDosError( status );
+    return APPMODEL_ERROR_NO_APPLICATION;
+}
+
+/***********************************************************************
+ *         GetApplicationUserModelId   (kernelbase.@)
+ */
+LONG WINAPI GetApplicationUserModelId( HANDLE process, UINT32 *length, WCHAR *id )
+{
+    HANDLE token;
+    LONG ret;
+
+    TRACE( "(%p %p %p)\n", process, length, id );
+
+    if (!process || !length || (*length && !id)) return ERROR_INVALID_PARAMETER;
+
+    if (!OpenProcessToken( process, TOKEN_QUERY, &token )) return GetLastError();
+    ret = GetApplicationUserModelIdFromToken( token, length, id );
+    CloseHandle( token );
+    return ret;
+}
+
+/***********************************************************************
  *         GetCurrentApplicationUserModelId   (kernelbase.@)
  */
 LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentApplicationUserModelId( UINT32 *length, WCHAR *id )
 {
     FIXME( "(%p %p): stub\n", length, id );
+
+    if (!length) return ERROR_INVALID_PARAMETER;
     return APPMODEL_ERROR_NO_APPLICATION;
 }
 
