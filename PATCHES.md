@@ -1208,6 +1208,18 @@ This is the recommended branch. What it changes, by subsystem:
   test of rendering into a window of another process, the time until the GDI output of a
   child of another process shows (0.0 to 0.1 s) and `user32:msg` (28 lines) are the same
   before and after; `user32:win` reports no line it did not report before
+- **winex11**: an offscreen OpenGL drawable presented through EGL waits for its swap with
+  `glFinish()` instead of `eglWaitClient()` before the present blit copies it (from Johnny
+  Wishoff, giang17/wine pull request 38). The pull request measured `eglWaitClient()` at
+  18-19 ms per swap under Xwayland on NVIDIA, against about 2 ms for `glFinish()`. FabFilter
+  Pro-Q 4, whose OpenGL editor is a child window and therefore always offscreen, ran at 37
+  instead of 60 frames per second in REAPER for Linux over yabridge, and quitting REAPER
+  stopped in `IPlugView::removed()` of the editor in 3 of 3 runs; now 60 frames per second
+  and a clean quit in 3 of 3 (Plasma Wayland with KWin 5.27, Xwayland 23.2.6, NVIDIA 580).
+  Under X11 both waits give 60 frames per second. The wait itself came in for the black
+  Studio Assistant popup of Studio Pro 8 (issue 308); that popup no longer comes up black
+  even without any wait (0 of 12 under X11 and under Xwayland), and with `glFinish()` it
+  stays at 0 of 12 in both
 - **winex11**: a DC on a window whose top-level belongs to another process takes the
   visual that top-level was created with instead of the default one. The xrender picture
   format follows the DC's visual, and a format whose depth differs from the drawable's makes
