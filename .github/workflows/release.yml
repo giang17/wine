@@ -60,7 +60,7 @@ jobs:
           # Unix libraries: the set the development build on the desktop finds (build-host,
           # 14.11.2026), without FFmpeg (see configure). mingw-w64 brings i686 and x86_64.
           apt-get install -y -q --no-install-recommends \
-            git ca-certificates build-essential flex bison gettext pkg-config \
+            git ca-certificates curl build-essential flex bison gettext pkg-config \
             gcc-mingw-w64 binutils xz-utils zstd xvfb xauth \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
             libxcomposite-dev libxfixes-dev libxrender-dev libxxf86vm-dev libxdamage-dev \
@@ -73,6 +73,20 @@ jobs:
           # writer fails the step under pipefail (exit 141).
           x86_64-w64-mingw32-gcc --version | sed -n 1p
           ldd --version | sed -n 1p
+
+      # The linux-libc-dev of Ubuntu 22.04 has no linux/ntsync.h, and without it configure
+      # leaves HAVE_LINUX_NTSYNC_H unset: wineserver and ntdll.so were built without ntsync
+      # up to build-11.0-1379 (giang17/wine issue 39). The header is only needed at build
+      # time; wineserver opens /dev/ntsync at run time and keeps its own synchronization when
+      # the device is missing. The UAPI header of Linux v6.14 (the same bytes in v6.18 and
+      # v7.0) defines every NTSYNC_ name Wine uses.
+      - name: Install linux/ntsync.h
+        run: |
+          set -eu
+          curl -fsSL --retry 3 -o /usr/include/linux/ntsync.h \
+            https://raw.githubusercontent.com/torvalds/linux/v6.14/include/uapi/linux/ntsync.h
+          echo "006437ee52a3e04f921df77081eb5c21c44c71f598b10ac534c6ef9e78296262  /usr/include/linux/ntsync.h" \
+            | sha256sum -c -
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
@@ -157,6 +171,8 @@ jobs:
             "i386_CFLAGS=$PE_CFLAGS" "x86_64_CFLAGS=$PE_CFLAGS" 2>&1 | tee ../configure.out
           echo "--- configure notices (optional libraries not found)"
           grep -E '^configure: ' ../configure.out | grep -v -E 'creating|Finished' || true
+          grep -q '^#define HAVE_LINUX_NTSYNC_H 1' include/config.h \
+            || { echo "::error::configure did not take linux/ntsync.h"; exit 1; }
 
       # Every file the Makefile builds carries its full dependencies (tools, generated headers,
       # import libraries), so each part builds on its own; the last step makes whatever is
@@ -226,6 +242,9 @@ jobs:
           done
           for s in ntdll win32u winex11 winealsa winepulse; do test -f "$R/lib/wine/x86_64-unix/$s.so"; done
           grep -q 'HideWineVersion' "$R/share/wine/wine.inf"
+          # Built with ntsync; which path the wineboot below takes depends on the device.
+          grep -q '/dev/ntsync' "$R/bin/wineserver"
+          if [ -e /dev/ntsync ]; then echo "/dev/ntsync present"; else echo "/dev/ntsync absent: wineboot runs without it"; fi
           # The job runs as root in a workspace owned by the runner user, and Wine refuses to
           # create a prefix in a directory not owned by the caller.
           export WINEPREFIX=/tmp/wineprefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
