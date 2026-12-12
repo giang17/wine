@@ -46,14 +46,14 @@ there, or, where it does not or upstream changed the functions involved since
 | evr | The presenter loses its allocator notification when the output type is renegotiated; video stops while audio continues | `94ff059321a` | - |
 | mf | The video renderer (EVR) never reports a completed scrub; Studio Pro 8 does not start playback after a position jump | `529d0045dab` | - |
 | msvcp | Move construction and assignment of the standard stream classes are missing; Ableton Live's indexer aborts without a native VC runtime | `85ea78fad61` | - |
-| msvcp | `msvcp100` to `msvcp140` do not export the `locale::id` objects of the money facets; the PACE wrapper of oeksound soothe3 stops with "Could not find imported function in specified DLL" | `a2204f1c70a` | - |
+| msvcp | `msvcp100` to `msvcp140` do not export the `locale::id` objects of the money facets; the PACE wrapper of oeksound soothe3 stops with "Could not find imported function in specified DLL" | `a2204f1c70a` | [61000](https://bugs.winehq.org/show_bug.cgi?id=61000) |
 | ntdll | `RtlWakeAddressSingle()` loses its wake-up when the waiter it goes to has been terminated; a released critical section stays unowned for 5 s (Studio Pro 8 at exit) | `4940adccac5` | - |
 | ntdll | The first-fit walk in `find_free_block()` is linear; Dorico 6: 399 steps per call, 9.9 with the fix | `e55692cfad7` | - |
 | ntdll | The DWARF decoder does not read the operand of `DW_CFA_GNU_args_size` and decodes the rest of the frame as nonsense; an exception through a C++ frame of a Winelib program (yabridge) overflows the stack | `8d2e41a959d` | [60350](https://bugs.winehq.org/show_bug.cgi?id=60350) |
 | ntdll | The personality routine of a C++ frame in a Winelib module (`__gxx_personality_v0`) is called as an exception handler, and the dispatcher faults on its answer | `dc37c197a28` | - |
 | ntdll | On Linux a read-only section view is a writable private mapping; mapped while mlockall(MCL_FUTURE) is in effect (WineASIO) it is filled with copies of its pages and stops following the section, the shared session memory of win32u included | `bd635115748` | - |
 | iphlpapi | `GetAdaptersInfo()` reports an estimated buffer size; Nuendo 15's ADR API network setup fails | `ef6039d796a` | - |
-| include | On i386, `IP_ADAPTER_INFO` is 648 bytes instead of 640 since `time_t` became 64-bit in Wine 11.19 | `028829b7497` | - |
+| include | On i386, `IP_ADAPTER_INFO` is 648 bytes instead of 640 since `time_t` became 64-bit in Wine 11.19 | `028829b7497` | [60999](https://bugs.winehq.org/show_bug.cgi?id=60999) |
 | server | The pointer stays invisible after `ShowCursor(TRUE)` when a null cursor was set while it was hidden (WebView2 sliders) | `bd76fa41cc6` | - |
 | server | A top-level surface flush paints over child windows of another process; single black frames over embedded WebView2 and CEF views | `74639e37b06` | - |
 | server | `AttachThreadInput()` drops the capture and the pending hardware messages; a JUCE button reacts only to every second click | `ba42cb8b820` | - |
@@ -62,7 +62,7 @@ there, or, where it does not or upstream changed the functions involved since
 | win32u | A DC fetched between setting a pixel format and the server update draws into a surface that is clipped away; nothing it paints appears (SynthEdit) | `f23204942c5`, `33d23685e49`, `f2ef136f6ab` | - |
 | win32u | Window-manager geometry that arrives together with a maximize is dropped; drawing and hit testing are offset | `c4868e373a1` | - |
 | win32u | `WM_UAHMEASUREMENUITEM` and `WM_UAHDRAWMENU*` are never sent; the Ableton Live 12 main window grows | `c06e05bad30`, `9b800ea262f` | [57955](https://bugs.winehq.org/show_bug.cgi?id=57955) |
-| win32u | `ShowWindowAsync()` returns the previous visibility for a window of the calling thread, FALSE for a hidden one that it shows; Waves Flow Motion takes it for a failure and crashes its host when its editor opens | `ad805c66719` | - |
+| win32u | `ShowWindowAsync()` returns the previous visibility for a window of the calling thread, FALSE for a hidden one that it shows; Waves Flow Motion takes it for a failure and crashes its host when its editor opens | `ad805c66719` | [61001](https://bugs.winehq.org/show_bug.cgi?id=61001) |
 | wined3d | A present rotates the back buffers without copying the frame back; an application that draws incrementally gets an older frame (Studio Pro 8 alternates between two frames) | `7070fef6397` | - |
 | winex11 | A `_NET_WM_STATE` request the window manager ignores blocks every later state and configuration update (KWin, Ableton Live 12 leaving fullscreen) | `b377aff406b` | - |
 | winex11 | A fullscreen position the window manager has already applied is not taken over; drawing and hit testing are offset (Ableton Live 12 menu bar) | `f8c735f42dd` | - |
