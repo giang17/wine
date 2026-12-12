@@ -67,7 +67,6 @@ there, or, where it does not or upstream changed the functions involved since
 | winex11 | A `_NET_WM_STATE` request the window manager ignores blocks every later state and configuration update (KWin, Ableton Live 12 leaving fullscreen) | `b377aff406b` | - |
 | winex11 | A fullscreen position the window manager has already applied is not taken over; drawing and hit testing are offset (Ableton Live 12 menu bar) | `f8c735f42dd` | - |
 | winex11 | A process starting while the virtual desktop is created ends up outside of it | `0cafb0c7120` | - |
-| winex11 | A click on the virtual desktop background ends the session (`BadWindow` on `_NET_WM_USER_TIME`) | `8c6b232482a` | - |
 | winex11 | An offscreen EGL swap is presented before it has completed; Studio Pro 8's Studio Assistant popup comes up black | `e8ed3cc4c61` | [60555](https://bugs.winehq.org/show_bug.cgi?id=60555) |
 | winex11 | GL rendering into a hidden top-level has no backing store; reading it back returns stale content (HALion Sonic, Anima 3D view) | `6989d99b9fa` | - |
 | winealsa | System exclusive input that arrives while the application has no buffer queued is dropped; FM-Alive DX Manager receives Yamaha DX11 voice banks short and its Patch Viewer never finishes | `c3b7c790f2b` | - |
