@@ -633,10 +633,20 @@ DWORD WINAPI GetAdaptersInfo( IP_ADAPTER_INFO *info, ULONG *size )
                                   NULL, 0, NULL, 0, &uni_count, 0 );
     if (err) goto err;
 
-    /* Slightly overestimate the needed size by assuming that all
-       unicast addresses require a separate IP_ADDR_STRING. */
+    /* Each IP_ADAPTER_INFO holds its adapter's first address; like Windows, only the
+       further addresses of an adapter need a separate IP_ADDR_STRING. Applications
+       size their buffer as a whole number of IP_ADAPTER_INFO structures. */
 
-    needed = if_num * sizeof(*info) + uni_count * sizeof(IP_ADDR_STRING);
+    needed = if_num * sizeof(*info);
+    for (i = 0; i < if_count; i++)
+    {
+        DWORD addrs = 0;
+
+        if (if_stat[i].type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        for (uni = 0; uni < uni_count; uni++)
+            if (uni_keys[uni].luid.Value == if_keys[i].Value) addrs++;
+        if (addrs > 1) needed += (addrs - 1) * sizeof(IP_ADDR_STRING);
+    }
     if (!info || *size < needed)
     {
         *size = needed;
@@ -1254,7 +1264,6 @@ static DWORD adapters_addresses_alloc( ULONG family, ULONG flags, IP_ADAPTER_ADD
     struct nsi_ndis_ifinfo_dynamic *dyn;
     struct nsi_ndis_ifinfo_static *stat;
     DWORD err, i, needed;
-    GUID guid;
     char *str_ptr;
 
     err = NsiAllocateAndGetTable( 1, &NPI_MS_NDIS_MODULEID, NSI_NDIS_IFINFO_TABLE, (void **)&luids, sizeof(*luids),
@@ -1284,8 +1293,7 @@ static DWORD adapters_addresses_alloc( ULONG family, ULONG flags, IP_ADAPTER_ADD
         aa[i].Length = sizeof(*aa);
         aa[i].IfIndex = stat[i].if_index;
         if (i < *count - 1) aa[i].Next = aa + i + 1;
-        ConvertInterfaceLuidToGuid( luids + i, &guid );
-        ConvertGuidToStringA( &guid, str_ptr, CHARS_IN_GUID );
+        ConvertGuidToStringA( &stat[i].if_guid, str_ptr, CHARS_IN_GUID );
         aa[i].AdapterName = str_ptr;
         str_ptr += (CHARS_IN_GUID + 1) & ~1;
         if_counted_string_copy( (WCHAR *)str_ptr, ARRAY_SIZE(stat[i].descr.String), &stat[i].descr );

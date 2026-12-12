@@ -6,5 +6,6 @@ VER_PRODUCTVERSION      = 6,30,7601,24498
 VER_OLESELFREGISTER     = 1
 
 SOURCES = \
+	classes.idl \
 	msxml6_tlb.idl \
 	rsrc.rc

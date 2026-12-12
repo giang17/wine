@@ -46,6 +46,7 @@
 #include "wine/list.h"
 
 #include "wine/debug.h"
+#include "wine/exception.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 WINE_DECLARE_DEBUG_CHANNEL(accel);
@@ -110,8 +111,12 @@ static const WCHAR OLEDD_DRAGTRACKERCLASS[] = L"WineDragDropTracker32";
  */
 static const WCHAR prop_olemenuW[] = L"PROP_OLEMenuDescriptor";
 
-/* property to store IDropTarget pointer */
+/* property that marks a window as registered; it holds the IDropTarget pointer
+ * as on Windows, but anyone can change it, so it is never dereferenced */
 static const WCHAR prop_oledroptarget[] = L"OleDropTargetInterface";
+
+/* property to store the registered IDropTarget pointer */
+static const WCHAR prop_winedroptarget[] = L"WineDropTargetInterface";
 
 /* property to store Marshalled IDropTarget pointer */
 static const WCHAR prop_marshalleddroptarget[] = L"WineMarshalledDropTarget";
@@ -418,8 +423,12 @@ static ULONG WINAPI DropTargetWrapper_Release(IDropTarget* iface)
 static inline HRESULT get_target_from_wrapper( IDropTarget *wrapper, IDropTarget **target )
 {
     DropTargetWrapper* This = impl_from_IDropTarget( wrapper );
-    *target = GetPropW( This->hwnd, prop_oledroptarget );
-    if (!*target) return DRAGDROP_E_NOTREGISTERED;
+    IDropTarget *marker = GetPropW( This->hwnd, prop_oledroptarget );
+
+    *target = GetPropW( This->hwnd, prop_winedroptarget );
+    /* On Windows a window whose public property was removed still gets the
+     * notifications, one whose property names another object gets none. */
+    if (!*target || (marker && marker != *target)) return DRAGDROP_E_NOTREGISTERED;
     IDropTarget_AddRef( *target );
     return S_OK;
 }
@@ -535,6 +544,30 @@ static IDropTarget* get_droptarget_pointer(HWND hwnd)
 }
 
 /***********************************************************************
+ *     release_droptarget_registration
+ *
+ * Removes the registration data from the window and returns the
+ * registered IDropTarget, which the caller releases or leaves alone.
+ */
+static HRESULT release_droptarget_registration(HWND hwnd, HANDLE map, IDropTarget **drop_target)
+{
+    IStream *stream;
+    HRESULT hr;
+
+    *drop_target = RemovePropW(hwnd, prop_winedroptarget);
+    RemovePropW(hwnd, prop_marshalleddroptarget);
+
+    hr = create_stream_from_map(map, &stream);
+    if(SUCCEEDED(hr))
+    {
+        CoReleaseMarshalData(stream);
+        IStream_Release(stream);
+    }
+    CloseHandle(map);
+    return hr;
+}
+
+/***********************************************************************
  *           RegisterDragDrop (OLE32.@)
  */
 HRESULT WINAPI RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
@@ -543,7 +576,7 @@ HRESULT WINAPI RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
   HRESULT hr;
   IStream *stream;
   HANDLE map;
-  IDropTarget *wrapper;
+  IDropTarget *wrapper, *old_target;
 
   TRACE("(%p,%p)\n", hwnd, pDropTarget);
 
@@ -577,8 +610,13 @@ HRESULT WINAPI RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
   }
 
   /* check if the window is already registered */
-  if (is_droptarget(hwnd))
+  if (GetPropW(hwnd, prop_oledroptarget))
     return DRAGDROP_E_ALREADYREGISTERED;
+
+  /* A registration whose public property was removed is replaced. Windows
+   * does not release its drop target either. */
+  if ((map = get_droptarget_handle(hwnd)))
+    release_droptarget_registration(hwnd, map, &old_target);
 
   /*
    * Marshal the drop target pointer into a shared memory map and
@@ -607,6 +645,7 @@ HRESULT WINAPI RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
     {
       IDropTarget_AddRef(pDropTarget);
       SetPropW(hwnd, prop_oledroptarget, pDropTarget);
+      SetPropW(hwnd, prop_winedroptarget, pDropTarget);
       SetPropW(hwnd, prop_marshalleddroptarget, map);
     }
     else
@@ -627,8 +666,8 @@ HRESULT WINAPI RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
  */
 HRESULT WINAPI RevokeDragDrop(HWND hwnd)
 {
+  DWORD pid = 0;
   HANDLE map;
-  IStream *stream;
   IDropTarget *drop_target;
   HRESULT hr;
 
@@ -640,23 +679,39 @@ HRESULT WINAPI RevokeDragDrop(HWND hwnd)
     return DRAGDROP_E_INVALIDHWND;
   }
 
-  /* no registration data */
-  if (!(map = get_droptarget_handle(hwnd)))
-    return DRAGDROP_E_NOTREGISTERED;
-
-  drop_target = GetPropW(hwnd, prop_oledroptarget);
-  if(drop_target) IDropTarget_Release(drop_target);
-
-  RemovePropW(hwnd, prop_oledroptarget);
-  RemovePropW(hwnd, prop_marshalleddroptarget);
-
-  hr = create_stream_from_map(map, &stream);
-  if(SUCCEEDED(hr))
+  /* block revoke for other processes windows; the stored drop target
+   * pointer is only valid in the registering process */
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid != GetCurrentProcessId())
   {
-      CoReleaseMarshalData(stream);
-      IStream_Release(stream);
+    FIXME("revoke for another process windows is disabled\n");
+    return DRAGDROP_E_INVALIDHWND;
   }
-  CloseHandle(map);
+
+  /* The public property says whether the window is registered. The drop
+   * target is taken from our own property: the public one can be changed
+   * by anyone, and Windows releases the registered target whatever it
+   * holds. */
+  if (!GetPropW(hwnd, prop_oledroptarget))
+    return DRAGDROP_E_NOTREGISTERED;
+  RemovePropW(hwnd, prop_oledroptarget);
+
+  /* the property without a registration: Windows removes it and fails */
+  if (!(map = get_droptarget_handle(hwnd)))
+    return RPC_E_WRONG_THREAD;
+
+  hr = release_droptarget_registration(hwnd, map, &drop_target);
+
+  /* Windows survives a drop target that was destroyed without being revoked */
+  __TRY
+  {
+    if (drop_target) IDropTarget_Release(drop_target);
+  }
+  __EXCEPT_PAGE_FAULT
+  {
+    WARN("drop target %p of window %p is gone\n", drop_target, hwnd);
+  }
+  __ENDTRY
 
   return hr;
 }

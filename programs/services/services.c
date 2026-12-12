@@ -43,7 +43,7 @@ struct scmdatabase *active_database;
 
 DWORD service_pipe_timeout = 10000;
 DWORD service_kill_timeout = 60000;
-static DWORD default_preshutdown_timeout = 180000;
+static DWORD default_preshutdown_timeout = 10000;  /* 180000 before Windows 10 1709 */
 static DWORD autostart_delay = 120000;
 static void *environment = NULL;
 static HKEY service_current_key = NULL;
@@ -131,8 +131,201 @@ void free_service_entry(struct service_entry *entry)
     free(entry->description);
     free(entry->dependOnServices);
     free(entry->dependOnGroups);
+    free(entry->failure_actions);
+    free(entry->reboot_msg);
+    free(entry->failure_command);
+    free(entry->required_privileges);
+    free(entry->triggers);
     if (entry->process) release_process(entry->process);
     free(entry);
+}
+
+/* The FailureActions value is a SERVICE_FAILURE_ACTIONS structure with 32-bit members, followed
+ * by the actions. Windows stores 1 in the two string members if the call that set the actions
+ * passed that string and 0 otherwise, and the size of the header in the last member; the strings
+ * are values of their own. Installers that write the value themselves leave a stale pointer in
+ * the last member, so it is not used to find the actions. */
+struct failure_actions_header
+{
+    DWORD reset_period;
+    DWORD reboot_msg_given;
+    DWORD command_given;
+    DWORD count;
+    DWORD actions_offset;
+};
+
+/* a service is loaded even if these values are malformed, they may come from an .inf file */
+static void load_failure_actions(HKEY hKey, struct service_entry *entry)
+{
+    struct failure_actions_header header;
+    DWORD type, size = 0;
+    BYTE *data;
+
+    if (!RegQueryValueExW(hKey, L"RebootMessage", NULL, &type, NULL, &size) && (type == REG_SZ || type == REG_EXPAND_SZ))
+        load_reg_string(hKey, L"RebootMessage", TRUE, &entry->reboot_msg);
+    if (!RegQueryValueExW(hKey, L"FailureCommand", NULL, &type, NULL, &size) && (type == REG_SZ || type == REG_EXPAND_SZ))
+        load_reg_string(hKey, L"FailureCommand", TRUE, &entry->failure_command);
+    if (entry->reboot_msg && !entry->reboot_msg[0])
+    {
+        free(entry->reboot_msg);
+        entry->reboot_msg = NULL;
+    }
+    if (entry->failure_command && !entry->failure_command[0])
+    {
+        free(entry->failure_command);
+        entry->failure_command = NULL;
+    }
+
+    if (RegQueryValueExW(hKey, L"FailureActions", NULL, &type, NULL, &size)) return;
+    if (type != REG_BINARY || size < sizeof(header) || !(data = malloc(size))) return;
+    if (!RegQueryValueExW(hKey, L"FailureActions", NULL, &type, data, &size) && size >= sizeof(header))
+    {
+        memcpy(&header, data, sizeof(header));
+        header.count = min(header.count, (size - sizeof(header)) / sizeof(SC_ACTION));
+        if (header.count && (entry->failure_actions = malloc(header.count * sizeof(SC_ACTION))))
+        {
+            memcpy(entry->failure_actions, data + sizeof(header), header.count * sizeof(SC_ACTION));
+            entry->failure_action_count = header.count;
+            entry->failure_reset_period = header.reset_period;
+            entry->failure_strings_given[0] = header.reboot_msg_given;
+            entry->failure_strings_given[1] = header.command_given;
+        }
+    }
+    free(data);
+}
+
+static BYTE *load_reg_binary(HKEY hKey, const WCHAR *name, DWORD *size)
+{
+    DWORD type;
+    BYTE *data;
+
+    *size = 0;
+    if (RegQueryValueExW(hKey, name, NULL, &type, NULL, size) || type != REG_BINARY || !*size) return NULL;
+    if (!(data = malloc(*size))) return NULL;
+    if (RegQueryValueExW(hKey, name, NULL, &type, data, size) || type != REG_BINARY || !*size)
+    {
+        free(data);
+        return NULL;
+    }
+    return data;
+}
+
+static BOOL append_data(BYTE **buffer, DWORD *size, const void *data, DWORD len)
+{
+    BYTE *ptr = realloc(*buffer, *size + len);
+
+    if (!ptr) return FALSE;
+    memcpy(ptr + *size, data, len);
+    *buffer = ptr;
+    *size += len;
+    return TRUE;
+}
+
+/* TriggerInfo\<n> with the values Type, Action, Guid and Data<m>, DataType<m> for the data items */
+static void load_triggers(HKEY hKey, struct service_entry *entry)
+{
+    DWORD i, j, type, size, count = 0, blob_size = 0;
+    BYTE *blob = NULL, *guid, *data;
+    HKEY triggers_key, key;
+    WCHAR name[32];
+
+    if (RegOpenKeyExW(hKey, L"TriggerInfo", 0, KEY_READ, &triggers_key)) return;
+    if (!append_data(&blob, &blob_size, &count, sizeof(count))) goto done;
+
+    for (i = 0; i < 64; i++)
+    {
+        struct service_trigger trigger;
+        DWORD trigger_offset = blob_size;
+
+        swprintf(name, ARRAY_SIZE(name), L"%u", i);
+        if (RegOpenKeyExW(triggers_key, name, 0, KEY_READ, &key)) break;
+
+        memset(&trigger, 0, sizeof(trigger));
+        size = sizeof(DWORD);
+        if (RegQueryValueExW(key, L"Type", NULL, &type, (BYTE *)&trigger.type, &size) || type != REG_DWORD) goto next;
+        size = sizeof(DWORD);
+        if (RegQueryValueExW(key, L"Action", NULL, &type, (BYTE *)&trigger.action, &size) || type != REG_DWORD) goto next;
+        if (!(guid = load_reg_binary(key, L"Guid", &size))) goto next;
+        if (size == sizeof(GUID)) memcpy(&trigger.subtype, guid, sizeof(GUID));
+        free(guid);
+        if (size != sizeof(GUID)) goto next;
+        if (!append_data(&blob, &blob_size, &trigger, sizeof(trigger))) goto next;
+
+        for (j = 0; j < 64; j++)
+        {
+            struct service_trigger_item item;
+            BOOL ret;
+
+            swprintf(name, ARRAY_SIZE(name), L"DataType%u", j);
+            size = sizeof(DWORD);
+            if (RegQueryValueExW(key, name, NULL, &type, (BYTE *)&item.type, &size) || type != REG_DWORD) break;
+            swprintf(name, ARRAY_SIZE(name), L"Data%u", j);
+            if (!(data = load_reg_binary(key, name, &item.size))) break;
+            ret = append_data(&blob, &blob_size, &item, sizeof(item)) && append_data(&blob, &blob_size, data, item.size);
+            free(data);
+            if (!ret) break;
+            trigger.item_count++;
+        }
+        memcpy(blob + trigger_offset, &trigger, sizeof(trigger));
+        count++;
+    next:
+        RegCloseKey(key);
+    }
+
+    if (count)
+    {
+        memcpy(blob, &count, sizeof(count));
+        entry->triggers = blob;
+        entry->triggers_size = blob_size;
+        blob = NULL;
+    }
+done:
+    free(blob);
+    RegCloseKey(triggers_key);
+}
+
+/* the configuration the other levels of ChangeServiceConfig2 set; a value that cannot be read is ignored */
+static void load_service_config2(HKEY hKey, struct service_entry *entry)
+{
+    DWORD type, size, value;
+    BYTE *data;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW(hKey, L"FailureActionsOnNonCrashFailures", NULL, &type, (BYTE *)&value, &size) &&
+        type == REG_DWORD)
+        entry->failure_actions_flag = value != 0;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW(hKey, L"ServiceSidType", NULL, &type, (BYTE *)&value, &size) && type == REG_DWORD &&
+        (value == SERVICE_SID_TYPE_NONE || value == SERVICE_SID_TYPE_UNRESTRICTED || value == SERVICE_SID_TYPE_RESTRICTED))
+        entry->sid_type = value;
+
+    size = 0;
+    if (!RegQueryValueExW(hKey, L"RequiredPrivileges", NULL, &type, NULL, &size) && type == REG_MULTI_SZ &&
+        size > sizeof(WCHAR))
+    {
+        WCHAR *privileges = NULL, *end;
+
+        if (!load_reg_multisz(hKey, L"RequiredPrivileges", FALSE, &privileges) && privileges && privileges[0])
+        {
+            for (end = privileges; *end; end += lstrlenW(end) + 1) /* nothing */;
+            entry->required_privileges = privileges;
+            entry->required_privileges_size = (end + 1 - privileges) * sizeof(WCHAR);
+        }
+        else free(privileges);
+    }
+
+    if ((data = load_reg_binary(hKey, L"PreferredNode", &size)))
+    {
+        if (size == sizeof(USHORT))
+        {
+            memcpy(&entry->preferred_node, data, sizeof(USHORT));
+            entry->has_preferred_node = TRUE;
+        }
+        free(data);
+    }
+
+    load_triggers(hKey, entry);
 }
 
 static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
@@ -157,6 +350,8 @@ static DWORD load_service_config(HKEY hKey, struct service_entry *entry)
         entry->is_wow64 = TRUE;
     if (load_reg_dword(hKey, L"DelayedAutoStart", &value) == 0 && value == 1)
         entry->delayed_autostart = TRUE;
+    load_failure_actions(hKey, entry);
+    load_service_config2(hKey, entry);
 
     WINE_TRACE("Image path           = %s\n", wine_dbgstr_w(entry->config.lpBinaryPathName) );
     WINE_TRACE("Group                = %s\n", wine_dbgstr_w(entry->config.lpLoadOrderGroup) );
@@ -210,6 +405,137 @@ static DWORD reg_set_multisz_value(HKEY hKey, LPCWSTR value_name, LPCWSTR string
 static DWORD reg_set_dword_value(HKEY hKey, LPCWSTR value_name, DWORD val)
 {
     return RegSetValueExW(hKey, value_name, 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+}
+
+/* Not part of save_service_config(): the values are only written when the failure actions are
+ * set, so that a value this code could not read survives other changes of the service. */
+DWORD save_service_failure_actions(struct service_entry *entry)
+{
+    struct failure_actions_header header;
+    BYTE *data = NULL;
+    DWORD err, size;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+
+    if ((err = reg_set_string_value(hKey, L"RebootMessage", entry->reboot_msg, FALSE))) goto cleanup;
+    if ((err = reg_set_string_value(hKey, L"FailureCommand", entry->failure_command, FALSE))) goto cleanup;
+
+    if (!entry->failure_action_count)
+    {
+        err = RegDeleteValueW(hKey, L"FailureActions");
+        if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+        goto cleanup;
+    }
+
+    size = sizeof(header) + entry->failure_action_count * sizeof(SC_ACTION);
+    if (!(data = malloc(size)))
+    {
+        err = ERROR_NOT_ENOUGH_SERVER_MEMORY;
+        goto cleanup;
+    }
+    header.reset_period = entry->failure_reset_period;
+    header.reboot_msg_given = entry->failure_strings_given[0];
+    header.command_given = entry->failure_strings_given[1];
+    header.count = entry->failure_action_count;
+    header.actions_offset = sizeof(header);
+    memcpy(data, &header, sizeof(header));
+    memcpy(data + sizeof(header), entry->failure_actions, entry->failure_action_count * sizeof(SC_ACTION));
+    err = RegSetValueExW(hKey, L"FailureActions", 0, REG_BINARY, data, size);
+
+cleanup:
+    free(data);
+    RegCloseKey(hKey);
+    return err;
+}
+
+/* The values of the levels below are written when they are set and not by save_service_config(),
+ * like the failure actions. */
+DWORD save_service_dword(struct service_entry *entry, const WCHAR *name, DWORD value)
+{
+    DWORD err;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    err = reg_set_dword_value(hKey, name, value);
+    RegCloseKey(hKey);
+    return err;
+}
+
+DWORD save_service_required_privileges(struct service_entry *entry)
+{
+    DWORD err;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    err = reg_set_multisz_value(hKey, L"RequiredPrivileges", entry->required_privileges);
+    RegCloseKey(hKey);
+    return err;
+}
+
+DWORD save_service_preferred_node(struct service_entry *entry)
+{
+    DWORD err;
+    HKEY hKey;
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    if (entry->has_preferred_node)
+        err = RegSetValueExW(hKey, L"PreferredNode", 0, REG_BINARY, (const BYTE *)&entry->preferred_node,
+                             sizeof(entry->preferred_node));
+    else
+    {
+        err = RegDeleteValueW(hKey, L"PreferredNode");
+        if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+    }
+    RegCloseKey(hKey);
+    return err;
+}
+
+DWORD save_service_triggers(struct service_entry *entry)
+{
+    HKEY hKey, triggers_key = NULL, key;
+    DWORD i, j, err, count = 0;
+    const BYTE *ptr;
+    WCHAR name[32];
+
+    if ((err = RegCreateKeyW(entry->db->root_key, entry->name, &hKey))) return err;
+    err = RegDeleteTreeW(hKey, L"TriggerInfo");
+    if (err == ERROR_FILE_NOT_FOUND) err = ERROR_SUCCESS;
+    if (err || !entry->triggers) goto done;
+    if ((err = RegCreateKeyW(hKey, L"TriggerInfo", &triggers_key))) goto done;
+
+    memcpy(&count, entry->triggers, sizeof(count));
+    ptr = entry->triggers + sizeof(count);
+    for (i = 0; i < count && !err; i++)
+    {
+        struct service_trigger trigger;
+
+        memcpy(&trigger, ptr, sizeof(trigger));
+        ptr += sizeof(trigger);
+        swprintf(name, ARRAY_SIZE(name), L"%u", i);
+        if ((err = RegCreateKeyW(triggers_key, name, &key))) break;
+        err = reg_set_dword_value(key, L"Type", trigger.type);
+        if (!err) err = reg_set_dword_value(key, L"Action", trigger.action);
+        if (!err) err = RegSetValueExW(key, L"Guid", 0, REG_BINARY, (const BYTE *)&trigger.subtype, sizeof(GUID));
+        for (j = 0; j < trigger.item_count; j++)
+        {
+            struct service_trigger_item item;
+
+            memcpy(&item, ptr, sizeof(item));
+            ptr += sizeof(item);
+            swprintf(name, ARRAY_SIZE(name), L"Data%u", j);
+            if (!err) err = RegSetValueExW(key, name, 0, REG_BINARY, ptr, item.size);
+            swprintf(name, ARRAY_SIZE(name), L"DataType%u", j);
+            if (!err) err = reg_set_dword_value(key, name, item.type);
+            ptr += item.size;
+        }
+        RegCloseKey(key);
+    }
+
+done:
+    if (triggers_key) RegCloseKey(triggers_key);
+    RegCloseKey(hKey);
+    return err;
 }
 
 DWORD save_service_config(struct service_entry *entry)
@@ -404,6 +730,109 @@ static BOOL is_root_pnp_service(HDEVINFO set, const struct service_entry *servic
     }
 
     return FALSE;
+}
+
+/* The network endpoint trigger of a named pipe, NAMED_PIPE_EVENT_GUID. */
+static const GUID named_pipe_event_guid = {0x1f81d131, 0x3fac, 0x4537, {0x9e, 0x0c, 0x7e, 0x7b, 0x0c, 0x2f, 0x4b, 0x55}};
+
+/* Whether a named pipe that a start trigger of the service names does not exist yet. */
+static BOOL service_trigger_pipe_missing(const struct service_entry *service)
+{
+    const BYTE *ptr, *end;
+    DWORD i, j, count;
+
+    if (!service->triggers || service->triggers_size < sizeof(count)) return FALSE;
+    memcpy(&count, service->triggers, sizeof(count));
+    ptr = service->triggers + sizeof(count);
+    end = service->triggers + service->triggers_size;
+
+    for (i = 0; i < count && end - ptr >= sizeof(struct service_trigger); i++)
+    {
+        struct service_trigger trigger;
+        BOOL pipe_trigger;
+
+        memcpy(&trigger, ptr, sizeof(trigger));
+        ptr += sizeof(trigger);
+        pipe_trigger = trigger.type == SERVICE_TRIGGER_TYPE_NETWORK_ENDPOINT
+                && trigger.action == SERVICE_TRIGGER_ACTION_SERVICE_START
+                && IsEqualGUID(&trigger.subtype, &named_pipe_event_guid);
+
+        for (j = 0; j < trigger.item_count && end - ptr >= sizeof(struct service_trigger_item); j++)
+        {
+            static const WCHAR prefix[] = L"\\\\.\\pipe\\";
+            struct service_trigger_item item;
+            WCHAR path[MAX_PATH];
+            DWORD len;
+
+            memcpy(&item, ptr, sizeof(item));
+            ptr += sizeof(item);
+            if (item.size > end - ptr) return FALSE;
+            len = item.size / sizeof(WCHAR);
+            if (pipe_trigger && item.type == SERVICE_TRIGGER_DATA_TYPE_STRING
+                    && len && len < ARRAY_SIZE(path) - ARRAY_SIZE(prefix))
+            {
+                wcscpy(path, prefix);
+                memcpy(path + ARRAY_SIZE(prefix) - 1, ptr, len * sizeof(WCHAR));
+                path[ARRAY_SIZE(prefix) - 1 + len] = 0;
+                if (!WaitNamedPipeW(path, 1) && GetLastError() == ERROR_FILE_NOT_FOUND)
+                {
+                    TRACE("%s: %s does not exist yet\n", debugstr_w(service->name), debugstr_w(path));
+                    return TRUE;
+                }
+            }
+            ptr += item.size;
+        }
+    }
+    return FALSE;
+}
+
+/* On Windows the service control manager starts a service with a named-pipe
+ * start trigger when a client opens the pipe, so the client only opens the
+ * pipe and neither queries nor starts the service.  Triggers are not acted on
+ * here; such a service runs because it is an auto-start service, and the
+ * auto-start services begin with the first process of the prefix.  That
+ * process continues when the started event is set, in parallel with the
+ * initialisation of the services, and a service reports SERVICE_RUNNING long
+ * before its pipe exists.
+ *
+ * PACE License Services registers two pipes that way.  LDSvc.exe reports
+ * SERVICE_RUNNING 3 ms after it has reached its control dispatcher and
+ * creates the pipes 0.58 s later; Pro Tools 2026.11, started as the first
+ * process, opened the pipe 0.45 s after the dispatcher call, once, and showed
+ * "Error 2000: An iLok background component ... is not running" (issue 709).
+ *
+ * So wait, bounded, until the pipes of the start triggers of the running
+ * auto-start services exist before the prefix counts as started -- as after a
+ * Windows boot, where such a service is reachable when the user's first
+ * program runs. */
+static void scmdatabase_wait_trigger_pipes(struct scmdatabase *db)
+{
+    static const DWORD timeout = 5000, interval = 20;
+    ULONGLONG start = GetTickCount64();
+    struct service_entry *service;
+    BOOL missing;
+
+    for (;;)
+    {
+        missing = FALSE;
+        scmdatabase_lock(db);
+        LIST_FOR_EACH_ENTRY(service, &db->services, struct service_entry, entry)
+        {
+            if (service->config.dwStartType != SERVICE_AUTO_START || service->delayed_autostart) continue;
+            if (service->status.dwCurrentState == SERVICE_STOPPED) continue;
+            if ((missing = service_trigger_pipe_missing(service))) break;
+        }
+        scmdatabase_unlock(db);
+
+        if (!missing) break;
+        if (GetTickCount64() - start >= timeout)
+        {
+            WARN("The pipes of the start triggers did not appear within %lu ms.\n", timeout);
+            break;
+        }
+        Sleep(interval);
+    }
+    TRACE("waited %I64u ms\n", GetTickCount64() - start);
 }
 
 static void scmdatabase_autostart_services(struct scmdatabase *db)
@@ -1349,6 +1778,7 @@ int __cdecl main(int argc, char *argv[])
     if ((err = RPC_Init()) == ERROR_SUCCESS)
     {
         scmdatabase_autostart_services(active_database);
+        scmdatabase_wait_trigger_pipes(active_database);
         process_monitor_thread = CreateThread(NULL, 0, process_monitor_thread_proc, NULL, 0, NULL);
         SetEvent(started_event);
         WaitForSingleObject(exit_event, INFINITE);

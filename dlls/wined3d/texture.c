@@ -177,6 +177,9 @@ void wined3d_texture_invalidate_location(struct wined3d_texture *texture,
     if (location & (WINED3D_LOCATION_TEXTURE_RGB | WINED3D_LOCATION_TEXTURE_SRGB))
         wined3d_texture_set_dirty(texture);
 
+    /* Every write to a sub-resource invalidates its other locations. */
+    ++texture->modification_count;
+
     sub_resource = &texture->sub_resources[sub_resource_idx];
     previous_locations = sub_resource->locations;
     sub_resource->locations &= ~location;
@@ -727,6 +730,17 @@ ULONG CDECL wined3d_texture_decref(struct wined3d_texture *texture)
     }
 
     return refcount;
+}
+
+/* Returns a number that changes with every write to the texture that was
+ * submitted before the call, after waiting for those writes to be executed. */
+unsigned int CDECL wined3d_texture_get_modification_count(struct wined3d_texture *texture)
+{
+    TRACE("texture %p.\n", texture);
+
+    wined3d_resource_wait_idle(&texture->resource);
+
+    return texture->modification_count;
 }
 
 struct wined3d_resource * CDECL wined3d_texture_get_resource(struct wined3d_texture *texture)

@@ -765,6 +765,166 @@ done:
     return alpha;
 }
 
+/* Windows shrinks icon images by sampling, not with StretchBlt (measured on Windows 10 22H2 with
+ * CreateIconFromResourceEx, LoadImage and CopyImage, DIB and PNG alike): along each axis an output pixel takes
+ * the source pixel at the centre of its span when the source is more than twice as large, and the average of
+ * each pair at exactly 2:1. Between 1:1 and 2:1 Windows blends neighbouring pixels with a slightly wider
+ * filter; a linear blend of the two nearest stays within half a pixel of it. The default BLACKONWHITE
+ * mode of a fresh DC would AND the dropped pixels instead and turn a 256x256 image shown at 16x16 almost
+ * black. */
+struct shrink_tap
+{
+    int i0, i1, w1;  /* source indices and the weight of i1 in 1/256 */
+};
+
+static void calc_shrink_taps( struct shrink_tap *taps, int dst, int src )
+{
+    int i, pos;
+
+    for (i = 0; i < dst; i++)
+    {
+        if (src > 2 * dst || src <= dst)
+        {
+            taps[i].i0 = taps[i].i1 = min( (2 * i + 1) * src / (2 * dst), src - 1 );
+            taps[i].w1 = 0;
+        }
+        else
+        {
+            pos = max( 0, (2 * i + 1) * src * 128 / dst - 128 );  /* (i + 0.5) * src / dst - 0.5 */
+            taps[i].i0 = min( pos >> 8, src - 1 );
+            taps[i].i1 = min( taps[i].i0 + 1, src - 1 );
+            taps[i].w1 = pos & 0xff;
+        }
+    }
+}
+
+/* a mask pixel stays transparent (white) only if every source pixel it is made of is transparent */
+static DWORD blend_shrink_pixel( DWORD a, DWORD b, int w1, BOOL is_mask )
+{
+    DWORD ret = 0;
+    int shift;
+
+    if (!w1) return a;
+    if (is_mask) return a & b;
+    for (shift = 0; shift < 32; shift += 8)
+        ret |= ((((a >> shift) & 0xff) * (256 - w1) + ((b >> shift) & 0xff) * w1) >> 8) << shift;
+    return ret;
+}
+
+/* shrink 32 bpp pixels from src_width x src_height to dst_width x dst_height; src and dst have the same row
+ * order, the taps count from the top like on Windows */
+static BOOL shrink_pixels( const DWORD *src, int src_width, int src_height, DWORD *dst,
+                           int dst_width, int dst_height, BOOL bottom_up, BOOL is_mask )
+{
+    struct shrink_tap *tx, *ty;
+    DWORD *rows;
+    int x, y;
+
+    tx = malloc( dst_width * sizeof(*tx) );
+    ty = malloc( dst_height * sizeof(*ty) );
+    rows = malloc( dst_width * src_height * sizeof(*rows) );
+    if (!tx || !ty || !rows)
+    {
+        free( tx );
+        free( ty );
+        free( rows );
+        return FALSE;
+    }
+    calc_shrink_taps( tx, dst_width, src_width );
+    calc_shrink_taps( ty, dst_height, src_height );
+
+    for (y = 0; y < src_height; y++)
+        for (x = 0; x < dst_width; x++)
+            rows[y * dst_width + x] = blend_shrink_pixel( src[y * src_width + tx[x].i0],
+                                                          src[y * src_width + tx[x].i1], tx[x].w1, is_mask );
+    for (y = 0; y < dst_height; y++)
+    {
+        const struct shrink_tap *t = &ty[bottom_up ? dst_height - 1 - y : y];
+        int y0 = bottom_up ? src_height - 1 - t->i0 : t->i0, y1 = bottom_up ? src_height - 1 - t->i1 : t->i1;
+
+        for (x = 0; x < dst_width; x++)
+            dst[y * dst_width + x] = blend_shrink_pixel( rows[y0 * dst_width + x], rows[y1 * dst_width + x],
+                                                         t->w1, is_mask );
+    }
+    free( tx );
+    free( ty );
+    free( rows );
+    return TRUE;
+}
+
+/* Build a bottom-up 32 bpp icon image (XOR bits, then the AND mask if the source has one) of the requested
+ * size from a bottom-up color icon image, for create_icon_frame() to use unscaled. */
+static BITMAPINFO *shrink_icon_image( const BITMAPINFO *bmi, const BITMAPINFO *bmi_half, const void *color_bits,
+                                      const void *mask_bits, int src_width, int src_height, int width, int height,
+                                      DWORD *ret_size )
+{
+    BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), src_width, src_height, 1, 32, BI_RGB }};
+    int src_mask_stride = (src_width + 31) / 32 * 4, mask_stride = (width + 31) / 32 * 4, x, y;
+    DWORD *src = NULL, *dst = NULL, *dib_bits, size;
+    BITMAPINFO *ret = NULL;
+    BYTE *mask;
+    HBITMAP dib;
+    HDC hdc;
+
+    size = sizeof(BITMAPINFOHEADER) + width * height * 4 + (mask_bits ? mask_stride * height : 0);
+    if (!(src = malloc( src_width * src_height * 4 ))) return NULL;
+    if (!(dst = malloc( width * height * 4 ))) goto done;
+    if (!(ret = calloc( 1, size ))) goto done;
+
+    if (bmi->bmiHeader.biSize == sizeof(BITMAPINFOHEADER) && bmi->bmiHeader.biBitCount == 32 &&
+        bmi->bmiHeader.biCompression == BI_RGB)
+        memcpy( src, color_bits, src_width * src_height * 4 );  /* keep the alpha channel */
+    else
+    {
+        /* convert any other depth to 32 bpp; such images have no alpha channel */
+        if (!(hdc = CreateCompatibleDC( 0 ))) goto fail;
+        if (!(dib = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, (void **)&dib_bits, NULL, 0 )))
+        {
+            DeleteDC( hdc );
+            goto fail;
+        }
+        SelectObject( hdc, dib );
+        StretchDIBits( hdc, 0, 0, src_width, src_height, 0, 0, src_width, src_height,
+                       color_bits, bmi_half, DIB_RGB_COLORS, SRCCOPY );
+        for (x = 0; x < src_width * src_height; x++) src[x] = dib_bits[x] & 0xffffff;
+        DeleteDC( hdc );
+        DeleteObject( dib );
+    }
+    if (!shrink_pixels( src, src_width, src_height, dst, width, height, TRUE, FALSE )) goto fail;
+
+    ret->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    ret->bmiHeader.biWidth = width;
+    ret->bmiHeader.biHeight = height * 2;
+    ret->bmiHeader.biPlanes = 1;
+    ret->bmiHeader.biBitCount = 32;
+    ret->bmiHeader.biCompression = BI_RGB;
+    memcpy( ret->bmiColors, dst, width * height * 4 );
+
+    if (mask_bits)
+    {
+        const BYTE *src_mask = mask_bits;
+
+        for (y = 0; y < src_height; y++)
+            for (x = 0; x < src_width; x++)
+                src[y * src_width + x] = (src_mask[y * src_mask_stride + x / 8] & (0x80 >> (x % 8))) ? 0xffffff : 0;
+        if (!shrink_pixels( src, src_width, src_height, dst, width, height, TRUE, TRUE )) goto fail;
+        mask = (BYTE *)ret->bmiColors + width * height * 4;
+        for (y = 0; y < height; y++)
+            for (x = 0; x < width; x++)
+                if (dst[y * width + x]) mask[y * mask_stride + x / 8] |= 0x80 >> (x % 8);
+    }
+    *ret_size = size;
+    goto done;
+
+fail:
+    free( ret );
+    ret = NULL;
+done:
+    free( src );
+    free( dst );
+    return ret;
+}
+
 static BOOL create_icon_frame( const BITMAPINFO *bmi, DWORD maxsize, POINT hotspot, BOOL is_icon,
                                INT width, INT height, UINT flags, struct cursoricon_frame *frame )
 {
@@ -860,6 +1020,22 @@ static BOOL create_icon_frame( const BITMAPINFO *bmi, DWORD maxsize, POINT hotsp
 
     color_bits = (const char*)bmi + size;
     mask_bits = (const char*)color_bits + color_size;
+
+    if (do_stretch && !is_dib_monochrome( bmi ) && bmi_height > 0 && width <= bmi_width && height <= bmi_height)
+    {
+        BITMAPINFO *shrunk;
+        DWORD shrunk_size;
+
+        if ((shrunk = shrink_icon_image( bmi, bmi_copy, color_bits, mask_size ? mask_bits : NULL,
+                                         bmi_width, bmi_height, width, height, &shrunk_size )))
+        {
+            ret = create_icon_frame( shrunk, shrunk_size, hotspot, is_icon, width, height, flags, frame );
+            free( shrunk );
+            DeleteDC( hdc );
+            free( bmi_copy );
+            return ret;
+        }
+    }
 
     if (is_dib_monochrome( bmi ))
     {
@@ -2190,9 +2366,31 @@ HANDLE WINAPI LoadImageW( HINSTANCE hinst, LPCWSTR name, UINT type,
 
 
 /* StretchBlt from src to dest; helper for CopyImage(). */
-static void stretch_bitmap( HBITMAP dst, HBITMAP src, int dst_width, int dst_height, int src_width, int src_height )
+static void stretch_bitmap( HBITMAP dst, HBITMAP src, int dst_width, int dst_height, int src_width, int src_height,
+                            BOOL color_icon )
 {
     HDC src_dc = CreateCompatibleDC( 0 ), dst_dc = CreateCompatibleDC( 0 );
+    BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), src_width, -src_height, 1, 32, BI_RGB }};
+    DWORD *src_bits = NULL, *dst_bits = NULL;
+    BITMAP bm;
+
+    /* shrink the images of a color icon like create_icon_frame() */
+    if (color_icon && dst_width <= src_width && dst_height <= src_height && GetObjectW( dst, sizeof(bm), &bm ) &&
+        (src_bits = malloc( src_width * src_height * 4 )) && (dst_bits = malloc( dst_width * dst_height * 4 )) &&
+        GetDIBits( src_dc, src, 0, src_height, src_bits, &info, DIB_RGB_COLORS ) == src_height &&
+        shrink_pixels( src_bits, src_width, src_height, dst_bits, dst_width, dst_height, FALSE, bm.bmBitsPixel == 1 ))
+    {
+        info.bmiHeader.biWidth = dst_width;
+        info.bmiHeader.biHeight = -dst_height;
+        SetDIBits( dst_dc, dst, 0, dst_height, dst_bits, &info, DIB_RGB_COLORS );
+        free( src_bits );
+        free( dst_bits );
+        DeleteDC( src_dc );
+        DeleteDC( dst_dc );
+        return;
+    }
+    free( src_bits );
+    free( dst_bits );
 
     SelectObject( src_dc, src );
     SelectObject( dst_dc, dst );
@@ -2460,7 +2658,7 @@ HANDLE WINAPI CopyImage( HANDLE hnd, UINT type, INT desiredx,
                         return 0;
                     }
                     stretch_bitmap( info.hbmColor, icon_info.hbmColor, desiredx, desiredy,
-                                    width, height );
+                                    width, height, TRUE );
 
                     if (!(info.hbmMask = CreateBitmap( desiredx, desiredy, 1, 1, NULL )))
                     {
@@ -2471,7 +2669,7 @@ HANDLE WINAPI CopyImage( HANDLE hnd, UINT type, INT desiredx,
                         return 0;
                     }
                     stretch_bitmap( info.hbmMask, icon_info.hbmMask, desiredx, desiredy,
-                                    width, height );
+                                    width, height, TRUE );
                 }
                 else
                 {
@@ -2485,7 +2683,7 @@ HANDLE WINAPI CopyImage( HANDLE hnd, UINT type, INT desiredx,
                         return 0;
                     }
                     stretch_bitmap( info.hbmMask, icon_info.hbmMask, desiredx, desiredy * 2,
-                                    width, height * 2 );
+                                    width, height * 2, FALSE );
                 }
 
                 res = CreateIconIndirect( &info );

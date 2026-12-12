@@ -953,6 +953,265 @@ DWORD __cdecl svcctl_SetServiceStatus(SC_RPC_HANDLE handle, SERVICE_STATUS *stat
     return ERROR_SUCCESS;
 }
 
+static DWORD set_failure_actions( struct sc_service_handle *service, const SERVICE_FAILURE_ACTIONSW *info )
+{
+    struct service_entry *entry = service->service_entry;
+    WCHAR *reboot_msg = NULL, *command = NULL;
+    SC_ACTION *actions = NULL;
+    DWORD i, count = 0, err;
+
+    if (!info) return ERROR_INVALID_PARAMETER;
+
+    /* without the array only the strings are changed, with an empty array the actions are deleted */
+    if (info->lpsaActions)
+    {
+        count = info->cActions;
+        for (i = 0; i < count; i++)
+        {
+            switch (info->lpsaActions[i].Type)
+            {
+            case SC_ACTION_NONE:
+            case SC_ACTION_REBOOT:
+            case SC_ACTION_RUN_COMMAND:
+                break;
+            case SC_ACTION_RESTART:
+                if (!(service->hdr.access & SERVICE_START)) return ERROR_ACCESS_DENIED;
+                break;
+            default:
+                return ERROR_INVALID_PARAMETER;
+            }
+        }
+        if (count)
+        {
+            if (!(actions = malloc( count * sizeof(*actions) ))) return ERROR_NOT_ENOUGH_SERVER_MEMORY;
+            memcpy( actions, info->lpsaActions, count * sizeof(*actions) );
+        }
+    }
+    else if (info->cActions) return ERROR_INVALID_PARAMETER;
+
+    /* an empty string deletes the string, NULL leaves it as it is */
+    if (info->lpRebootMsg && info->lpRebootMsg[0] && !(reboot_msg = wcsdup( info->lpRebootMsg ))) goto no_memory;
+    if (info->lpCommand && info->lpCommand[0] && !(command = wcsdup( info->lpCommand ))) goto no_memory;
+
+    WINE_TRACE( "service %p: period %lu msg %s cmd %s actions %lu (%p)\n", service, info->dwResetPeriod,
+                wine_dbgstr_w(info->lpRebootMsg), wine_dbgstr_w(info->lpCommand), info->cActions, info->lpsaActions );
+
+    service_lock( entry );
+    if (info->lpRebootMsg)
+    {
+        free( entry->reboot_msg );
+        entry->reboot_msg = reboot_msg;
+    }
+    if (info->lpCommand)
+    {
+        free( entry->failure_command );
+        entry->failure_command = command;
+    }
+    if (info->lpsaActions)
+    {
+        free( entry->failure_actions );
+        entry->failure_actions = actions;
+        entry->failure_action_count = count;
+        entry->failure_reset_period = count ? info->dwResetPeriod : 0;
+        entry->failure_strings_given[0] = count && info->lpRebootMsg;
+        entry->failure_strings_given[1] = count && info->lpCommand;
+    }
+    err = save_service_failure_actions( entry );
+    service_unlock( entry );
+    return err;
+
+no_memory:
+    free( actions );
+    free( reboot_msg );
+    free( command );
+    return ERROR_NOT_ENOUGH_SERVER_MEMORY;
+}
+
+static DWORD set_required_privileges( struct service_entry *entry, const SERVICE_RPC_REQUIRED_PRIVILEGES_INFO *info )
+{
+    const WCHAR *names, *name;
+    WCHAR *privileges = NULL;
+    DWORD err, size;
+    LUID luid;
+
+    /* without a list nothing changes, an empty list deletes the privileges */
+    if (!info || !info->pRequiredPrivileges || !info->cbRequiredPrivileges) return ERROR_SUCCESS;
+    names = (const WCHAR *)info->pRequiredPrivileges;
+    size = info->cbRequiredPrivileges;
+    if (size % sizeof(WCHAR) || !check_multisz( names, size )) return ERROR_INVALID_PARAMETER;
+
+    /* Windows stores nothing if one of the names is not a privilege; what it returns then differs
+     * from call to call (success or ERROR_INVALID_HANDLE) */
+    for (name = names; *name; name += lstrlenW( name ) + 1)
+        if (!LookupPrivilegeValueW( NULL, name, &luid )) return ERROR_SUCCESS;
+
+    if (names[0])
+    {
+        if (!(privileges = malloc( size ))) return ERROR_NOT_ENOUGH_SERVER_MEMORY;
+        memcpy( privileges, names, size );
+    }
+
+    service_lock( entry );
+    free( entry->required_privileges );
+    entry->required_privileges = privileges;
+    entry->required_privileges_size = privileges ? size : 0;
+    err = save_service_required_privileges( entry );
+    service_unlock( entry );
+    return err;
+}
+
+static DWORD set_preferred_node( struct service_entry *entry, const SERVICE_PREFERRED_NODE_INFO *info )
+{
+    ULONG highest = 0;
+    DWORD err;
+
+    if (!info) return ERROR_INVALID_PARAMETER;
+
+    service_lock( entry );
+    if (info->fDelete)
+    {
+        if (!entry->has_preferred_node) err = ERROR_FILE_NOT_FOUND;
+        else
+        {
+            entry->has_preferred_node = FALSE;
+            err = save_service_preferred_node( entry );
+        }
+    }
+    else if (!GetNumaHighestNodeNumber( &highest ) || info->usPreferredNode > highest) err = ERROR_INVALID_PARAMETER;
+    else
+    {
+        entry->has_preferred_node = TRUE;
+        entry->preferred_node = info->usPreferredNode;
+        err = save_service_preferred_node( entry );
+    }
+    service_unlock( entry );
+    return err;
+}
+
+static const GUID rpc_interface_event_guid = { 0xbc90d167, 0x9470, 0x4139, { 0xa9, 0xba, 0xbe, 0x0b, 0xbb, 0xf5, 0xb7, 0x4d } };
+static const GUID named_pipe_event_guid = { 0x1f81d131, 0x3fac, 0x4537, { 0x9e, 0x0c, 0x7e, 0x7b, 0x0c, 0x2f, 0x4b, 0x55 } };
+
+/* the checks of Windows 10 as far as they were measured; what a trigger type needs beyond them is not checked */
+static DWORD check_trigger( const SERVICE_TRIGGER *trigger )
+{
+    DWORD i;
+
+    switch (trigger->dwTriggerType)
+    {
+    case SERVICE_TRIGGER_TYPE_DEVICE_INTERFACE_ARRIVAL:
+    case SERVICE_TRIGGER_TYPE_IP_ADDRESS_AVAILABILITY:
+    case SERVICE_TRIGGER_TYPE_DOMAIN_JOIN:
+    case SERVICE_TRIGGER_TYPE_FIREWALL_PORT_EVENT:
+    case SERVICE_TRIGGER_TYPE_GROUP_POLICY:
+    case SERVICE_TRIGGER_TYPE_NETWORK_ENDPOINT:
+    case SERVICE_TRIGGER_TYPE_CUSTOM:
+    case SERVICE_TRIGGER_TYPE_AGGREGATE:
+        break;
+    default:
+        /* SERVICE_TRIGGER_TYPE_CUSTOM_SYSTEM_STATE_CHANGE was refused with every subtype and data tried */
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (trigger->dwAction != SERVICE_TRIGGER_ACTION_SERVICE_START &&
+        trigger->dwAction != SERVICE_TRIGGER_ACTION_SERVICE_STOP)
+        return ERROR_INVALID_PARAMETER;
+    if (!trigger->pTriggerSubtype) return ERROR_INVALID_PARAMETER;
+    if (trigger->cDataItems > 64 || (trigger->cDataItems && !trigger->pDataItems)) return ERROR_INVALID_PARAMETER;
+
+    for (i = 0; i < trigger->cDataItems; i++)
+    {
+        const SERVICE_TRIGGER_SPECIFIC_DATA_ITEM *item = &trigger->pDataItems[i];
+
+        if (!item->pData) return ERROR_INVALID_PARAMETER;
+        switch (item->dwDataType)
+        {
+        case SERVICE_TRIGGER_DATA_TYPE_BINARY:
+        case SERVICE_TRIGGER_DATA_TYPE_STRING:
+            if (!item->cbData || item->cbData > 512) return ERROR_INVALID_PARAMETER;
+            break;
+        case SERVICE_TRIGGER_DATA_TYPE_LEVEL:
+            if (item->cbData != sizeof(BYTE)) return ERROR_INVALID_PARAMETER;
+            break;
+        case SERVICE_TRIGGER_DATA_TYPE_KEYWORD_ANY:
+        case SERVICE_TRIGGER_DATA_TYPE_KEYWORD_ALL:
+            if (item->cbData != sizeof(ULONGLONG)) return ERROR_INVALID_PARAMETER;
+            break;
+        default:
+            return ERROR_INVALID_PARAMETER;
+        }
+    }
+
+    /* an aggregate names a set of triggers registered elsewhere, there is none here */
+    if (trigger->dwTriggerType == SERVICE_TRIGGER_TYPE_AGGREGATE) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (trigger->dwTriggerType == SERVICE_TRIGGER_TYPE_NETWORK_ENDPOINT)
+    {
+        if (!IsEqualGUID( trigger->pTriggerSubtype, &rpc_interface_event_guid ) &&
+            !IsEqualGUID( trigger->pTriggerSubtype, &named_pipe_event_guid ))
+            return ERROR_NOT_FOUND;
+        if (!trigger->cDataItems) return ERROR_ALREADY_EXISTS;
+    }
+    return ERROR_SUCCESS;
+}
+
+/* the triggers are stored and reported, none of them starts or stops the service */
+static DWORD set_triggers( struct service_entry *entry, const SERVICE_TRIGGER_INFO *info )
+{
+    DWORD i, j, err, size;
+    BYTE *blob = NULL, *ptr;
+
+    if (!info) return ERROR_INVALID_PARAMETER;
+    if (info->cTriggers > 64) return ERROR_INVALID_PARAMETER;
+    /* no triggers and no array deletes them */
+    if (!info->cTriggers != !info->pTriggers) return ERROR_INVALID_PARAMETER;
+
+    size = sizeof(DWORD);
+    for (i = 0; i < info->cTriggers; i++)
+    {
+        if ((err = check_trigger( &info->pTriggers[i] ))) return err;
+        size += sizeof(struct service_trigger);
+        for (j = 0; j < info->pTriggers[i].cDataItems; j++)
+            size += sizeof(struct service_trigger_item) + info->pTriggers[i].pDataItems[j].cbData;
+    }
+
+    if (info->cTriggers)
+    {
+        if (!(blob = malloc( size ))) return ERROR_NOT_ENOUGH_SERVER_MEMORY;
+        ptr = blob;
+        memcpy( ptr, &info->cTriggers, sizeof(DWORD) );
+        ptr += sizeof(DWORD);
+        for (i = 0; i < info->cTriggers; i++)
+        {
+            const SERVICE_TRIGGER *trigger = &info->pTriggers[i];
+            struct service_trigger t;
+
+            t.type = trigger->dwTriggerType;
+            t.action = trigger->dwAction;
+            t.subtype = *trigger->pTriggerSubtype;
+            t.item_count = trigger->cDataItems;
+            memcpy( ptr, &t, sizeof(t) );
+            ptr += sizeof(t);
+            for (j = 0; j < trigger->cDataItems; j++)
+            {
+                struct service_trigger_item item;
+
+                item.type = trigger->pDataItems[j].dwDataType;
+                item.size = trigger->pDataItems[j].cbData;
+                memcpy( ptr, &item, sizeof(item) );
+                ptr += sizeof(item);
+                memcpy( ptr, trigger->pDataItems[j].pData, item.size );
+                ptr += item.size;
+            }
+        }
+    }
+
+    service_lock( entry );
+    free( entry->triggers );
+    entry->triggers = blob;
+    entry->triggers_size = blob ? size : 0;
+    err = save_service_triggers( entry );
+    service_unlock( entry );
+    return err;
+}
+
 DWORD __cdecl svcctl_ChangeServiceConfig2W( SC_RPC_HANDLE hService, SC_RPC_CONFIG_INFOW config )
 {
     struct sc_service_handle *service;
@@ -985,10 +1244,8 @@ DWORD __cdecl svcctl_ChangeServiceConfig2W( SC_RPC_HANDLE hService, SC_RPC_CONFI
         }
         break;
     case SERVICE_CONFIG_FAILURE_ACTIONS:
-        WINE_FIXME( "SERVICE_CONFIG_FAILURE_ACTIONS not implemented: period %lu msg %s cmd %s\n",
-                    config.actions->dwResetPeriod,
-                    wine_dbgstr_w(config.actions->lpRebootMsg),
-                    wine_dbgstr_w(config.actions->lpCommand) );
+        /* the actions are stored and reported, a failing service does not trigger them */
+        err = set_failure_actions( service, config.actions );
         break;
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
         WINE_TRACE( "changing service %p preshutdown timeout to %ld\n",
@@ -1010,9 +1267,48 @@ DWORD __cdecl svcctl_ChangeServiceConfig2W( SC_RPC_HANDLE hService, SC_RPC_CONFI
         save_service_config( service->service_entry );
         service_unlock( service->service_entry );
         break;
+    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+        if (!config.actionsflag || (config.actionsflag->fFailureActionsOnNonCrashFailures != FALSE &&
+                                    config.actionsflag->fFailureActionsOnNonCrashFailures != TRUE))
+            return ERROR_INVALID_PARAMETER;
+
+        service_lock( service->service_entry );
+        service->service_entry->failure_actions_flag = config.actionsflag->fFailureActionsOnNonCrashFailures;
+        err = save_service_dword( service->service_entry, L"FailureActionsOnNonCrashFailures",
+                                  service->service_entry->failure_actions_flag );
+        service_unlock( service->service_entry );
+        break;
     case SERVICE_CONFIG_SERVICE_SID_INFO:
-        WINE_FIXME( "SERVICE_CONFIG_SERVICE_SID_INFO not implemented: type %lu\n",
-                    config.sid->dwServiceSidType );
+        /* the type is stored and reported, the service token gets no service SID */
+        if (!config.sid || (config.sid->dwServiceSidType != SERVICE_SID_TYPE_NONE &&
+                            config.sid->dwServiceSidType != SERVICE_SID_TYPE_UNRESTRICTED &&
+                            config.sid->dwServiceSidType != SERVICE_SID_TYPE_RESTRICTED))
+            return ERROR_INVALID_PARAMETER;
+
+        service_lock( service->service_entry );
+        service->service_entry->sid_type = config.sid->dwServiceSidType;
+        err = save_service_dword( service->service_entry, L"ServiceSidType", service->service_entry->sid_type );
+        service_unlock( service->service_entry );
+        break;
+    case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+        /* the privileges are stored and reported, the service token keeps all of them */
+        err = set_required_privileges( service->service_entry, config.privinfo );
+        break;
+    case SERVICE_CONFIG_TRIGGER_INFO:
+        err = set_triggers( service->service_entry, config.triggers );
+        break;
+    case SERVICE_CONFIG_PREFERRED_NODE:
+        err = set_preferred_node( service->service_entry, config.node );
+        break;
+    case SERVICE_CONFIG_LAUNCH_PROTECTED:
+        if (!config.launch_protected) return ERROR_INVALID_PARAMETER;
+        /* No service is protected here. Windows 10 answers the removal of a protection that was never
+         * set with ERROR_FILE_NOT_FOUND; setting one was not measured. */
+        if (config.launch_protected->dwLaunchProtected == SERVICE_LAUNCH_PROTECTED_NONE)
+            return ERROR_FILE_NOT_FOUND;
+        WINE_FIXME( "SERVICE_CONFIG_LAUNCH_PROTECTED not implemented: protection %lu\n",
+                    config.launch_protected->dwLaunchProtected );
+        err = ERROR_NOT_SUPPORTED;
         break;
     default:
         WINE_FIXME("level %lu not implemented\n", config.dwInfoLevel);
@@ -1062,6 +1358,106 @@ DWORD __cdecl svcctl_QueryServiceConfig2W( SC_RPC_HANDLE hService, DWORD level,
         service_unlock(service->service_entry);
     }
     break;
+
+    case SERVICE_CONFIG_FAILURE_ACTIONS:
+    {
+        struct service_failure_actions *actions = (struct service_failure_actions *)buffer;
+        struct service_entry *entry = service->service_entry;
+        DWORD actions_size, msg_size = 0, cmd_size = 0;
+
+        service_lock(entry);
+        actions_size = FIELD_OFFSET(struct service_failure_actions, actions[entry->failure_action_count]);
+        if (entry->reboot_msg) msg_size = (lstrlenW(entry->reboot_msg) + 1) * sizeof(WCHAR);
+        if (entry->failure_command) cmd_size = (lstrlenW(entry->failure_command) + 1) * sizeof(WCHAR);
+
+        *needed = actions_size + msg_size + cmd_size;
+        if (size >= *needed)
+        {
+            actions->reset_period = entry->failure_reset_period;
+            actions->count = entry->failure_action_count;
+            if (entry->failure_action_count)
+                memcpy(actions->actions, entry->failure_actions, entry->failure_action_count * sizeof(SC_ACTION));
+            if (msg_size)
+            {
+                actions->reboot_msg = actions_size;
+                memcpy(buffer + actions_size, entry->reboot_msg, msg_size);
+            }
+            if (cmd_size)
+            {
+                actions->command = actions_size + msg_size;
+                memcpy(buffer + actions_size + msg_size, entry->failure_command, cmd_size);
+            }
+        }
+        else err = ERROR_INSUFFICIENT_BUFFER;
+        service_unlock(entry);
+    }
+    break;
+
+    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+    case SERVICE_CONFIG_SERVICE_SID_INFO:
+    case SERVICE_CONFIG_LAUNCH_PROTECTED:
+        service_lock(service->service_entry);
+
+        *needed = sizeof(DWORD);
+        if (size >= *needed)
+        {
+            DWORD value = SERVICE_LAUNCH_PROTECTED_NONE;
+
+            if (level == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG) value = service->service_entry->failure_actions_flag;
+            else if (level == SERVICE_CONFIG_SERVICE_SID_INFO) value = service->service_entry->sid_type;
+            memcpy(buffer, &value, sizeof(value));
+        }
+        else err = ERROR_INSUFFICIENT_BUFFER;
+
+        service_unlock(service->service_entry);
+        break;
+
+    case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+        /* the multi-string alone, the client puts the structure in front of it */
+        service_lock(service->service_entry);
+
+        *needed = service->service_entry->required_privileges_size;
+        if (size >= *needed)
+        {
+            if (*needed) memcpy(buffer, service->service_entry->required_privileges, *needed);
+        }
+        else err = ERROR_INSUFFICIENT_BUFFER;
+
+        service_unlock(service->service_entry);
+        break;
+
+    case SERVICE_CONFIG_TRIGGER_INFO:
+        service_lock(service->service_entry);
+
+        *needed = service->service_entry->triggers ? service->service_entry->triggers_size : sizeof(DWORD);
+        if (size >= *needed)
+        {
+            /* the buffer was cleared: without triggers the count is 0 */
+            if (service->service_entry->triggers) memcpy(buffer, service->service_entry->triggers, *needed);
+        }
+        else err = ERROR_INSUFFICIENT_BUFFER;
+
+        service_unlock(service->service_entry);
+        break;
+
+    case SERVICE_CONFIG_PREFERRED_NODE:
+        service_lock(service->service_entry);
+
+        if (!service->service_entry->has_preferred_node)
+        {
+            *needed = 0;
+            err = ERROR_INVALID_PARAMETER;
+        }
+        else
+        {
+            *needed = sizeof(SERVICE_PREFERRED_NODE_INFO);
+            if (size >= *needed)
+                ((SERVICE_PREFERRED_NODE_INFO *)buffer)->usPreferredNode = service->service_entry->preferred_node;
+            else err = ERROR_INSUFFICIENT_BUFFER;
+        }
+
+        service_unlock(service->service_entry);
+        break;
 
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
         service_lock(service->service_entry);

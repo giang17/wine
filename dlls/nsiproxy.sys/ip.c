@@ -963,9 +963,9 @@ static NTSTATUS ipv4_interface_get_all_parameters( const void *key, UINT key_siz
                                                    void *dynamic_data, UINT dynamic_size, void *static_data, UINT static_size )
 {
     struct nsi_ip_interface_key *ip_key = (void *)key;
-    const char *unix_name;
+    char unix_name[IFNAMSIZ];
 
-    if (!convert_luid_to_unix_name( &ip_key->luid, &unix_name )) return STATUS_NOT_FOUND;
+    if (!convert_luid_to_unix_name( &ip_key->luid, unix_name )) return STATUS_NOT_FOUND;
 
     return ip_interface_fill( AF_INET, unix_name, ip_key, key_size, rw_data, rw_size, dynamic_data, dynamic_size,
                               static_data, static_size, NULL );
@@ -983,9 +983,9 @@ static NTSTATUS ipv6_interface_get_all_parameters( const void *key, UINT key_siz
                                                    void *dynamic_data, UINT dynamic_size, void *static_data, UINT static_size )
 {
     struct nsi_ip_interface_key *ip_key = (void *)key;
-    const char *unix_name;
+    char unix_name[IFNAMSIZ];
 
-    if (!convert_luid_to_unix_name( &ip_key->luid, &unix_name )) return STATUS_NOT_FOUND;
+    if (!convert_luid_to_unix_name( &ip_key->luid, unix_name )) return STATUS_NOT_FOUND;
 
     return ip_interface_fill( AF_INET6, unix_name, ip_key, key_size, rw_data, rw_size, dynamic_data, dynamic_size,
                               static_data, static_size, NULL );
@@ -1112,12 +1112,12 @@ static NTSTATUS ip_unicast_get_all_parameters( const void *key, UINT key_size, v
     const struct nsi_ipv6_unicast_key *key6 = key;
     const struct nsi_ipv4_unicast_key *key4 = key;
     struct ifaddrs *addrs, *entry;
-    const char *unix_name;
+    char unix_name[IFNAMSIZ];
 
     TRACE( "%p %d %p %d %p %d %p %d\n", key, key_size, rw_data, rw_size, dynamic_data, dynamic_size,
            static_data, static_size );
 
-    if (!convert_luid_to_unix_name( &key6->luid, &unix_name )) return STATUS_NOT_FOUND;
+    if (!convert_luid_to_unix_name( &key6->luid, unix_name )) return STATUS_NOT_FOUND;
 
     if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
 

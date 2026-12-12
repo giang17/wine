@@ -310,6 +310,7 @@ static struct if_entry *add_entry( UINT index, char *name )
 static unsigned int update_if_table( void )
 {
     struct if_nameindex *indices, *entry;
+    struct if_entry *cur, *next;
     unsigned int append_count = 0;
 
     indices = if_nameindex();
@@ -317,6 +318,19 @@ static unsigned int update_if_table( void )
     {
         ERR( "if_nameindex failed, errno %d.\n", errno );
         return 0;
+    }
+
+    /* Forget the interfaces that are gone, an index that has another name now included. */
+    LIST_FOR_EACH_ENTRY_SAFE( cur, next, &if_list, struct if_entry, entry )
+    {
+        for (entry = indices; entry->if_index; entry++)
+            if (entry->if_index == cur->if_index && !strcmp( entry->if_name, cur->if_unix_name )) break;
+        if (entry->if_index) continue;
+
+        TRACE( "interface %u %s is gone.\n", cur->if_index, debugstr_a(cur->if_unix_name) );
+        list_remove( &cur->entry );
+        free( cur->if_name );
+        free( cur );
     }
 
     for (entry = indices; entry->if_index; entry++)
@@ -329,6 +343,32 @@ static unsigned int update_if_table( void )
     return append_count;
 }
 
+/* An entry stands for the interface that has both its index and its name. */
+static BOOL entry_is_current( const struct if_entry *entry )
+{
+    char name[IF_NAMESIZE];
+
+    return if_indextoname( entry->if_index, name ) && !strcmp( name, entry->if_unix_name );
+}
+
+static struct if_entry *get_entry_from_index( UINT index )
+{
+    struct if_entry *entry = find_entry_from_index( index );
+
+    if (entry && entry_is_current( entry )) return entry;
+    update_if_table();
+    return find_entry_from_index( index );
+}
+
+static struct if_entry *get_entry_from_luid( const NET_LUID *luid )
+{
+    struct if_entry *entry = find_entry_from_luid( luid );
+
+    if (entry && entry_is_current( entry )) return entry;
+    update_if_table();
+    return find_entry_from_luid( luid );
+}
+
 static void if_counted_string_init( IF_COUNTED_STRING *str, const WCHAR *value )
 {
     str->Length = value ? min( lstrlenW( value ), ARRAY_SIZE(str->String) - 1 ) * sizeof(WCHAR) : 0;
@@ -336,7 +376,37 @@ static void if_counted_string_init( IF_COUNTED_STRING *str, const WCHAR *value )
     memset( (char *)str->String + str->Length, 0, sizeof(str->String) - str->Length );
 }
 
-static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_dynamic *data )
+/* The contents of /proc/net/dev, so that a listing reads the file once and not once per interface. */
+static char *read_net_dev( void )
+{
+#ifdef __linux__
+    size_t size = 4096, len = 0, ret;
+    char *buf, *new_buf;
+    FILE *fp;
+
+    if (!(fp = fopen( "/proc/net/dev", "r" ))) return NULL;
+    if (!(buf = malloc( size )))
+    {
+        fclose( fp );
+        return NULL;
+    }
+    while ((ret = fread( buf + len, 1, size - len - 1, fp )))
+    {
+        len += ret;
+        if (len < size - 1) continue;
+        size *= 2;
+        if (!(new_buf = realloc( buf, size ))) break;
+        buf = new_buf;
+    }
+    fclose( fp );
+    buf[len] = 0;
+    return buf;
+#else
+    return NULL;
+#endif
+}
+
+static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_dynamic *data, const char *net_dev )
 {
     int fd, name_len = strlen( entry->if_unix_name );
     struct ifreq req;
@@ -387,38 +457,37 @@ static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_
 
 #ifdef __linux__
     {
-        FILE *fp;
+        char *buf = NULL;
+        const char *ptr, *next;
 
-        if ((fp = fopen( "/proc/net/dev", "r" )))
+        if (!net_dev) net_dev = buf = read_net_dev();
+
+        for (ptr = net_dev; ptr && *ptr; ptr = next)
         {
-            char buf[512], *ptr;
-
-            while ((ptr = fgets( buf, sizeof(buf), fp )))
+            if ((next = strchr( ptr, '\n' ))) next++;
+            while (*ptr == ' ' || *ptr == '\t') ptr++;
+            if (!ascii_strncasecmp( ptr, entry->if_unix_name, name_len ) && ptr[name_len] == ':')
             {
-                while (*ptr && isspace( *ptr )) ptr++;
-                if (!ascii_strncasecmp( ptr, entry->if_unix_name, name_len ) && ptr[name_len] == ':')
-                {
-                    unsigned long long values[9];
-                    ptr += name_len + 1;
-                    sscanf( ptr, "%llu %llu %llu %llu %*u %*u %*u %llu %llu %llu %llu %llu",
-                            values, values + 1, values + 2, values + 3, values + 4,
-                            values + 5, values + 6, values + 7, values + 8 );
-                    data->in_octets      = values[0];
-                    data->in_ucast_pkts  = values[1];
-                    data->in_errors      = values[2];
-                    data->in_discards    = values[3];
-                    data->in_mcast_pkts  = values[4];
-                    data->out_octets     = values[5];
-                    data->out_ucast_pkts = values[6];
-                    data->out_errors     = values[7];
-                    data->out_discards   = values[8];
-                    /* Some applications check for link speed >= 1000000 */
-                    data->rcv_speed = data->xmit_speed = 1000000;
-                    break;
-                }
+                unsigned long long values[9];
+                ptr += name_len + 1;
+                sscanf( ptr, "%llu %llu %llu %llu %*u %*u %*u %llu %llu %llu %llu %llu",
+                        values, values + 1, values + 2, values + 3, values + 4,
+                        values + 5, values + 6, values + 7, values + 8 );
+                data->in_octets      = values[0];
+                data->in_ucast_pkts  = values[1];
+                data->in_errors      = values[2];
+                data->in_discards    = values[3];
+                data->in_mcast_pkts  = values[4];
+                data->out_octets     = values[5];
+                data->out_ucast_pkts = values[6];
+                data->out_errors     = values[7];
+                data->out_discards   = values[8];
+                /* Some applications check for link speed >= 1000000 */
+                data->rcv_speed = data->xmit_speed = 1000000;
+                break;
             }
-            fclose( fp );
         }
+        free( buf );
     }
 #elif defined(HAVE_SYS_SYSCTL_H) && defined(NET_RT_IFLIST)
     {
@@ -458,7 +527,8 @@ static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_
 }
 
 static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi_ndis_ifinfo_rw *rw,
-                               struct nsi_ndis_ifinfo_dynamic *dyn, struct nsi_ndis_ifinfo_static *stat )
+                               struct nsi_ndis_ifinfo_dynamic *dyn, struct nsi_ndis_ifinfo_static *stat,
+                               const char *net_dev )
 {
     if (key) memcpy( key, &entry->if_luid, sizeof(entry->if_luid) );
 
@@ -473,7 +543,7 @@ static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi
         rw->unk = 0;
     }
 
-    if (dyn) ifinfo_fill_dynamic( entry, dyn );
+    if (dyn) ifinfo_fill_dynamic( entry, dyn, net_dev );
 
     if (stat)
     {
@@ -502,9 +572,12 @@ static NTSTATUS ifinfo_enumerate_all( void *key_data, UINT key_size, void *rw_da
     UINT num = 0;
     NTSTATUS status = STATUS_SUCCESS;
     BOOL want_data = key_size || rw_size || dynamic_size || static_size;
+    char *net_dev = NULL;
 
     TRACE( "%p %d %p %d %p %d %p %d %p\n", key_data, key_size, rw_data, rw_size,
            dynamic_data, dynamic_size, static_data, static_size, count );
+
+    if (dynamic_data && *count) net_dev = read_net_dev();
 
     pthread_mutex_lock( &if_list_lock );
 
@@ -514,7 +587,7 @@ static NTSTATUS ifinfo_enumerate_all( void *key_data, UINT key_size, void *rw_da
     {
         if (num < *count)
         {
-            ifinfo_fill_entry( entry, key_data, rw_data, dynamic_data, static_data );
+            ifinfo_fill_entry( entry, key_data, rw_data, dynamic_data, static_data, net_dev );
             key_data = (BYTE *)key_data + key_size;
             rw_data = (BYTE *)rw_data + rw_size;
             dynamic_data = (BYTE *)dynamic_data + dynamic_size;
@@ -524,6 +597,8 @@ static NTSTATUS ifinfo_enumerate_all( void *key_data, UINT key_size, void *rw_da
     }
 
     pthread_mutex_unlock( &if_list_lock );
+
+    free( net_dev );
 
     if (!want_data || num <= *count) *count = num;
     else status = STATUS_BUFFER_OVERFLOW;
@@ -543,14 +618,9 @@ static NTSTATUS ifinfo_get_all_parameters( const void *key, UINT key_size, void 
 
     pthread_mutex_lock( &if_list_lock );
 
-    if (!(entry = find_entry_from_luid( (const NET_LUID *)key )))
+    if ((entry = get_entry_from_luid( (const NET_LUID *)key )))
     {
-        update_if_table();
-        entry = find_entry_from_luid( (const NET_LUID *)key );
-    }
-    if (entry)
-    {
-        ifinfo_fill_entry( entry, NULL, rw_data, dynamic_data, static_data );
+        ifinfo_fill_entry( entry, NULL, rw_data, dynamic_data, static_data, NULL );
         status = STATUS_SUCCESS;
     }
 
@@ -607,12 +677,7 @@ static NTSTATUS ifinfo_get_parameter( const void *key, UINT key_size, UINT param
 
     pthread_mutex_lock( &if_list_lock );
 
-    if (!(entry = find_entry_from_luid( (const NET_LUID *)key )))
-    {
-        update_if_table();
-        entry = find_entry_from_luid( (const NET_LUID *)key );
-    }
-    if (entry)
+    if ((entry = get_entry_from_luid( (const NET_LUID *)key )))
     {
         switch (param_type)
         {
@@ -643,12 +708,7 @@ static NTSTATUS index_luid_get_parameter( const void *key, UINT key_size, UINT p
 
     pthread_mutex_lock( &if_list_lock );
 
-    if (!(entry = find_entry_from_index( *(UINT *)key )))
-    {
-        update_if_table();
-        entry = find_entry_from_index( *(UINT *)key );
-    }
-    if (entry)
+    if ((entry = get_entry_from_index( *(UINT *)key )))
     {
         *(NET_LUID *)data = entry->if_luid;
         status = STATUS_SUCCESS;
@@ -669,12 +729,11 @@ BOOL convert_unix_name_to_luid( const char *unix_name, NET_LUID *luid )
     {
         LIST_FOR_EACH_ENTRY( entry, &if_list, struct if_entry, entry )
         {
-            if (!strcmp( entry->if_unix_name, unix_name ))
-            {
-                *luid = entry->if_luid;
-                ret = TRUE;
-                goto done;
-            }
+            if (strcmp( entry->if_unix_name, unix_name )) continue;
+            if (!entry_is_current( entry )) break; /* the name belongs to another interface now */
+            *luid = entry->if_luid;
+            ret = TRUE;
+            goto done;
         }
     } while (!updated++ && update_if_table());
 
@@ -684,31 +743,19 @@ done:
     return ret;
 }
 
-BOOL convert_luid_to_unix_name( const NET_LUID *luid, const char **unix_name )
+/* unix_name must have room for IFNAMSIZ chars; the entry itself may be dropped once the lock is released */
+BOOL convert_luid_to_unix_name( const NET_LUID *luid, char *unix_name )
 {
     struct if_entry *entry;
-    BOOL ret = FALSE;
-    int updated = 0;
 
     pthread_mutex_lock( &if_list_lock );
 
-    do
-    {
-        LIST_FOR_EACH_ENTRY( entry, &if_list, struct if_entry, entry )
-        {
-            if (entry->if_luid.Value == luid->Value)
-            {
-                *unix_name = entry->if_unix_name;
-                ret = TRUE;
-                goto done;
-            }
-        }
-    } while (!updated++ && update_if_table());
+    if ((entry = get_entry_from_luid( luid )))
+        memcpy( unix_name, entry->if_unix_name, sizeof(entry->if_unix_name) );
 
-done:
     pthread_mutex_unlock( &if_list_lock );
 
-    return ret;
+    return entry != NULL;
 }
 
 static const struct module_table tables[] =
