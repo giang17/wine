@@ -1078,6 +1078,19 @@ This is the recommended branch. What it changes, by subsystem:
   writable view of the same section read the old content before and reads the new one
   now; `ntdll:virtual`, `ntdll:file`, `kernel32:virtual` and `kernel32:file` have 0
   failures before and after on both architectures
+- **ntdll (xmm6–xmm15 across a system call)**: backport of 1d50ae9762c from Wine 12.0-rc2
+  (Alexandre Julliard, WineHQ bug 60504). The system call dispatcher saves the floating-point
+  state with `xsavec`, and its fast return path reloads MXCSR and xmm6–xmm15 from that frame.
+  `xsavec` leaves out a state component the processor holds in its initial configuration:
+  with every xmm register zero and MXCSR at its default the SSE area of the frame was not
+  written, and the registers came back with what an earlier system call had left there —
+  they are callee-saved in the Win64 ABI, so compiled code that kept a zero in one of them
+  across a call into the system saw it change. The dispatcher now stores MXCSR and
+  xmm6–xmm15 itself when `xsavec` reports the SSE component as not saved. The report is
+  from an AMD Ryzen 5 7600X. A reproduction after it (a pattern in xmm6–xmm15, `Sleep(0)`,
+  all sixteen registers zeroed, `Sleep(0)`) reads zero registers before and after the
+  backport on an Intel Core Ultra 7 265, 3 of 3 runs each, so that processor does not show
+  the defect; `ntdll:exception` passes there with 0 failures in 5425 tests after it
 - **Per-pixel alpha for GPU-painted layered windows**: `DwmExtendFrameIntoClientArea`
   with `margins = -1` asks for full glass, which on Windows makes the client area
   per-pixel alpha capable. Wine stubbed it, so a plugin dragging a bitmap around — Serum
