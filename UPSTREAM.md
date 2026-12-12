@@ -5,8 +5,8 @@ matching WineHQ bug report where one exists and the state of upstream Wine.
 The list covers fixes that were checked against upstream; it is not complete.
 PATCHES.md describes every change of the fork.
 
-As of 2026-12-06: branch `d2d1-dcomp-11.0` at `81434d90c59`, upstream master
-at `wine-12.0-rc1`.
+As of 2026-12-12: branch `d2d1-dcomp-11.0` at `8a361a3bc72`, upstream master
+at `wine-12.0-rc2`.
 
 None of the fork's own fixes is submitted to WineHQ: Wine's Clean-Room
 Guidelines do not accept LLM-generated code, and this fork is developed with
