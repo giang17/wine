@@ -1546,6 +1546,28 @@ BOOL X11DRV_SetCursorPos( INT x, INT y )
     return TRUE;
 }
 
+/* whether the X server is Xwayland: it does not see the pointer once that is off the X windows, on
+ * a frame the compositor draws for instance, and repeats the last position inside the window */
+static BOOL is_xwayland(void)
+{
+    static int cached = -1;
+    int opcode, event, error;
+
+    if (cached < 0) cached = XQueryExtension( gdi_display, "XWAYLAND", &opcode, &event, &error );
+    return cached;
+}
+
+/* whether a pointer position (in root window coords) is only the one where Xwayland lost sight of the
+ * pointer. It keeps the pointer there until it sees it again, and lets it enter and leave the X windows
+ * that happen to get under that point in the meantime, as the window it left is moved or hidden. */
+static BOOL is_lost_pointer_pos( int root_x, int root_y )
+{
+    struct x11drv_thread_data *data = x11drv_thread_data();
+
+    return data->pointer_left_hwnd && data->pointer_lost &&
+           root_x == data->pointer_lost_pos.x && root_y == data->pointer_lost_pos.y;
+}
+
 /***********************************************************************
  *		GetCursorPos (X11DRV.@)
  */
@@ -1560,8 +1582,17 @@ BOOL X11DRV_GetCursorPos(LPPOINT pos)
     ret = XQueryPointer( display, root_window, &root, &child, &rootX, &rootY, &winX, &winY, &xstate );
     if (ret)
     {
+        struct x11drv_thread_data *thread_data = x11drv_thread_data();
+        struct x11drv_win_data *data;
         POINT old = *pos;
         *pos = root_to_virtual_screen( winX, winY );
+        /* not where the pointer is, but where it was last seen before it left our window (X11DRV_LeaveNotify) */
+        if (is_lost_pointer_pos( rootX, rootY ) && (data = get_win_data( thread_data->pointer_left_hwnd )))
+        {
+            pos->x = data->rects.visible.left + thread_data->pointer_left_rel.x;
+            pos->y = data->rects.visible.top + thread_data->pointer_left_rel.y;
+            release_win_data( data );
+        }
         TRACE( "pointer at %s server pos %s\n", wine_dbgstr_point(pos), wine_dbgstr_point(&old) );
     }
     return ret;
@@ -1676,7 +1707,7 @@ BOOL X11DRV_ButtonPress( HWND hwnd, XEvent *xev )
     POINT pt = { event->x, event->y }, root = { event->x_root, event->y_root };
     struct x11drv_win_data *data;
 
-    x11drv_thread_data()->stale_leave_hwnd = 0; /* the pointer is seen again */
+    x11drv_thread_data()->pointer_left_hwnd = 0; /* the pointer is seen again */
 
     if (button >= NB_BUTTONS) return FALSE;
     flags = button_down_flags[button];
@@ -1704,7 +1735,7 @@ BOOL X11DRV_ButtonRelease( HWND hwnd, XEvent *xev )
     UINT button = event->button - 1, flags, time = EVENT_x11_time_to_win32_time( event->time );
     POINT pt = { event->x, event->y }, root = { event->x_root, event->y_root };
 
-    x11drv_thread_data()->stale_leave_hwnd = 0; /* the pointer is seen again */
+    x11drv_thread_data()->pointer_left_hwnd = 0; /* the pointer is seen again */
     if (button >= NB_BUTTONS || !(flags = button_up_flags[button])) return FALSE;
 
     TRACE( "hwnd %p/%lx button %u pos %s\n", hwnd, event->window, button, wine_dbgstr_point( &pt ) );
@@ -1726,7 +1757,7 @@ BOOL X11DRV_MotionNotify( HWND hwnd, XEvent *xev )
 
     TRACE( "hwnd %p/%lx pos %s is_hint %d serial %lu\n", hwnd, event->window, wine_dbgstr_point( &pt ),
            event->is_hint, event->serial );
-    x11drv_thread_data()->stale_leave_hwnd = 0; /* the pointer is seen again */
+    x11drv_thread_data()->pointer_left_hwnd = 0; /* the pointer is seen again */
 
     if (is_old_motion_event( event->serial ))
     {
@@ -1737,18 +1768,6 @@ BOOL X11DRV_MotionNotify( HWND hwnd, XEvent *xev )
     pt = map_event_coords( hwnd, event->window, event->root, root, pt );
     send_mouse_input( hwnd, pt, MOUSEEVENTF_ABSOLUTE, 0, time, NULL );
     return TRUE;
-}
-
-
-/* whether the X server is Xwayland: it stops seeing the pointer once that is on a decoration the
- * compositor draws, and reports the last position inside the window instead */
-static BOOL is_xwayland(void)
-{
-    static int cached = -1;
-    int opcode, event, error;
-
-    if (cached < 0) cached = XQueryExtension( gdi_display, "XWAYLAND", &opcode, &event, &error );
-    return cached;
 }
 
 
@@ -1764,7 +1783,12 @@ BOOL X11DRV_EnterNotify( HWND hwnd, XEvent *xev )
     TRACE( "hwnd %p/%lx pos %s detail %d\n", hwnd, event->window, wine_dbgstr_point( &pt ), event->detail );
 
     x11drv_thread_data()->keymapnotify_hwnd = hwnd;
-    x11drv_thread_data()->stale_leave_hwnd = 0; /* the pointer is seen again */
+    if (is_lost_pointer_pos( event->x_root, event->y_root ) && hwnd != x11drv_thread_data()->pointer_left_hwnd)
+    {
+        TRACE( "the pointer is not there, ignoring\n" );
+        return FALSE;
+    }
+    x11drv_thread_data()->pointer_left_hwnd = 0; /* the pointer is seen again */
 
     if (is_capture_or_grab_window( hwnd )) return FALSE;
 
@@ -1783,21 +1807,25 @@ BOOL X11DRV_EnterNotify( HWND hwnd, XEvent *xev )
 /***********************************************************************
  *           X11DRV_LeaveNotify
  *
- * The pointer left one of our windows for a window that is not ours, such
- * as the frame the window manager draws around it, or another client's
- * grab took it away. No motion event follows while it stays there, so the
- * position the server holds would stay where the pointer was last seen
- * inside the window. After every window move the server synthesizes a
- * WM_MOUSEMOVE at that position, and a stale one shows up as hover
- * feedback wandering across the window while the window manager drags it.
+ * The pointer left one of our windows. If it went to another one, the EnterNotify of that
+ * window tells where it is, and if it went to a window of another client, it is none of our
+ * business. What nobody else reports is the pointer on the frame the window manager draws around
+ * the window: to win32 that is the non-client area of the window, and no motion event follows
+ * while the pointer stays there. The position the server holds would stay where the pointer was
+ * last seen inside the window, and the WM_MOUSEMOVE the server synthesizes after every window
+ * move would show up as hover feedback wandering across the window while the window manager drags
+ * it. Report the position on the frame, for this window: a window behind it must not get it.
  *
- * Report where the pointer is now, not where the event says it was: a
- * crossing caused by another window being mapped over ours is queued
- * before a warp by another process, and reporting the event position
- * then would move the pointer back. Like a button event on a foreign
- * window, leave the window under the position to the server: the pointer
- * is no longer in this one, so it must not claim the point the way
- * send_mouse_input() does for the z-order.
+ * Ask the X server where the pointer is instead of using the event: a crossing caused by another
+ * window being mapped over ours is queued before a warp by another process, and reporting the
+ * event position then would move the pointer back.
+ *
+ * Xwayland does not see the pointer once it is off the X windows, the frames a Wayland compositor
+ * draws included. It puts the pointer on the root window then, at the point where it was last seen
+ * inside the window. It does the same for an instant on every crossing from one X window to
+ * another, so wait for the X server to tell that no X window has the pointer, and even then do
+ * nothing that would do harm if the EnterNotify of another window is still to come. The pointer is
+ * taken to be just outside the edge next to that point.
  */
 BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
 {
@@ -1807,7 +1835,7 @@ BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
     Window root, child;
     int root_x, root_y, win_x, win_y;
     unsigned int state;
-    BOOL stale = FALSE;
+    BOOL on_frame = FALSE;
     INPUT input;
     POINT pt;
 
@@ -1825,48 +1853,50 @@ BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
         return FALSE;
     }
 
-    /* Xwayland does not see the pointer once it is on a decoration the compositor draws (KWin
-     * on Wayland): the crossing to the ancestor arrives with a position still inside the window,
-     * where the pointer was last seen, and XQueryPointer() repeats that point.  The server then
-     * puts every WM_MOUSEMOVE it synthesizes after a window move at that stale point, which
-     * wanders across the window while the window manager drags it (vatSys's menu bar lit up
-     * item by item).  A leave to the ancestor from a point inside the window is impossible
-     * otherwise, so put the pointer just outside the edge it left through, and keep it there
-     * relative to the window while the window manager moves it (X11DRV_GetWindowStateUpdates). */
-    if (event->mode == NotifyNormal && (event->detail == NotifyAncestor || event->detail == NotifyVirtual) &&
-        is_xwayland() && (data = get_win_data( hwnd )))
+    if (is_lost_pointer_pos( event->x_root, event->y_root ) && hwnd != thread_data->pointer_left_hwnd)
     {
-        int x = event->x, y = event->y, w = data->rects.visible.right - data->rects.visible.left,
-            h = data->rects.visible.bottom - data->rects.visible.top;
+        TRACE( "the pointer was not there, ignoring\n" );
+        return FALSE;
+    }
 
-        if (event->window == data->whole_window && data->pending_state.wm_state == NormalState &&
-            x >= 0 && x < w && y >= 0 && y < h)
+    thread_data->pointer_left_hwnd = 0;
+    /* the frame window is an ancestor of ours, the root window is as well */
+    if (event->detail != NotifyAncestor && event->detail != NotifyVirtual) return FALSE;
+    if (!XQueryPointer( event->display, root_window, &root, &child, &root_x, &root_y, &win_x, &win_y, &state ))
+        return FALSE;
+    pt = root_to_virtual_screen( win_x, win_y );
+
+    if (!(data = get_win_data( hwnd ))) return FALSE;
+    if (event->window == data->whole_window && data->pending_state.wm_state == NormalState)
+    {
+        const RECT *visible = &data->rects.visible;
+        BOOL lost = FALSE;
+
+        if (!child && is_xwayland() && PtInRect( visible, pt ))
         {
-            int dl = x, dr = w - 1 - x, dt = y, db = h - 1 - y;
+            int dl = pt.x - visible->left, dr = visible->right - 1 - pt.x;
+            int dt = pt.y - visible->top, db = visible->bottom - 1 - pt.y;
 
-            if (dt <= dl && dt <= dr && dt <= db) y = -1;
-            else if (db <= dl && db <= dr) y = h;
-            else if (dl <= dr) x = -1;
-            else x = w;
-            thread_data->stale_leave_hwnd = hwnd;
-            thread_data->stale_leave_rel.x = x;
-            thread_data->stale_leave_rel.y = y;
-            pt = root_to_virtual_screen( event->x_root + x - event->x, event->y_root + y - event->y );
-            TRACE( "stale leave inside %p/%lx (%dx%d) at %d,%d, pointer kept at %d,%d -> %s\n", hwnd, event->window,
-                   w, h, event->x, event->y, x, y, wine_dbgstr_point(&pt) );
-            stale = TRUE;
+            if (dt <= dl && dt <= dr && dt <= db) pt.y = visible->top - 1;
+            else if (db <= dl && db <= dr) pt.y = visible->bottom;
+            else if (dl <= dr) pt.x = visible->left - 1;
+            else pt.x = visible->right;
+            lost = TRUE;
         }
-        release_win_data( data );
+        on_frame = PtInRect( &data->rects.window, pt ) && !PtInRect( visible, pt );
+        if (lost || on_frame)
+        {
+            thread_data->pointer_left_hwnd = hwnd;
+            thread_data->pointer_left_rel.x = pt.x - visible->left;
+            thread_data->pointer_left_rel.y = pt.y - visible->top;
+            thread_data->pointer_lost = lost;
+            thread_data->pointer_lost_pos.x = root_x;
+            thread_data->pointer_lost_pos.y = root_y;
+        }
+        TRACE( "pointer now at %s child %lx, lost %d, on the frame %d\n", wine_dbgstr_point(&pt), child, lost, on_frame );
     }
-
-    if (!stale)
-    {
-        thread_data->stale_leave_hwnd = 0;
-        if (!XQueryPointer( event->display, root_window, &root, &child, &root_x, &root_y, &win_x, &win_y, &state ))
-            return FALSE;
-        pt = root_to_virtual_screen( win_x, win_y );
-        TRACE( "pointer now at %s\n", wine_dbgstr_point(&pt) );
-    }
+    release_win_data( data );
+    if (!on_frame) return FALSE;
 
     input.type           = INPUT_MOUSE;
     input.mi.dx          = pt.x;
@@ -1875,7 +1905,7 @@ BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
     input.mi.dwFlags     = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     input.mi.time        = EVENT_x11_time_to_win32_time( event->time );
     input.mi.dwExtraInfo = 0;
-    NtUserSendHardwareInput( 0, 0, &input, 0 );
+    NtUserSendHardwareInput( hwnd, 0, &input, 0 );
     return TRUE;
 }
 

@@ -1215,6 +1215,31 @@ user_handle_t shallow_window_from_point( struct desktop *desktop, int x, int y )
     return desktop->top_window->handle;
 }
 
+/* check if a point (in absolute raw coords) is on the frame the host window manager draws for a
+ * top-level window: inside its window rect, outside its visible rect, and no other window above it */
+int is_point_on_host_frame( struct desktop *desktop, user_handle_t handle, int x, int y )
+{
+    struct window *ptr;
+
+    if (!handle || !desktop->top_window) return 0;
+
+    map_point_raw_to_virt( desktop, &x, &y );
+
+    LIST_FOR_EACH_ENTRY( ptr, &desktop->top_window->children, struct window, entry )
+    {
+        int x_child = x, y_child = y;
+
+        if (is_point_in_window( ptr, &x_child, &y_child, 0 )) return 0;
+        if (ptr->handle != handle) continue;
+        if (!is_visible( ptr ) || is_minimized( ptr ) || ptr->win_region) return 0;
+        x_child = x;
+        y_child = y;
+        map_dpi_point( ptr, &x_child, &y_child, 0, get_window_dpi( ptr ) );
+        return point_in_rect( &ptr->window_rect, x_child, y_child );
+    }
+    return 0;
+}
+
 /* return thread of top-most window containing point (in absolute raw coords) */
 struct thread *window_thread_from_point( user_handle_t scope, int x, int y )
 {

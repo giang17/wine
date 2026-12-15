@@ -468,9 +468,11 @@ struct x11drv_thread_data
     struct display_state pending_state;       /* display state tracking the pending / requested state */
     struct display_state current_state;       /* display state tracking the current X11 state */
     unsigned long net_active_window_serial;   /* serial of last pending _NET_ACTIVE_WINDOW request */
-    HWND     stale_leave_hwnd;     /* window the pointer left onto a decoration the X server cannot see (Xwayland): its position is stale */
+    HWND     pointer_left_hwnd;    /* window the pointer left onto its frame, or to where Xwayland cannot see it */
     HWND     wm_state_update_hwnd; /* window whose state change by the window manager win32u is applying: its _NET_WM_STATE requests wait for the result */
-    POINT    stale_leave_rel;      /* where the pointer is kept instead, relative to that window's X window, just outside it */
+    POINT    pointer_left_rel;     /* where the pointer is taken to be, relative to the visible rect of that window */
+    BOOL     pointer_lost;         /* Xwayland does not see the pointer since it left that window */
+    POINT    pointer_lost_pos;     /* where Xwayland saw it last, in root window coords */
 };
 
 extern struct x11drv_thread_data *x11drv_init_thread_data(void);
