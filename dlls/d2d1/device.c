@@ -5549,6 +5549,8 @@ static void d2d_fill_aa_shared_pixels(struct d2d_device_context *context, const 
     struct d2d_fill_aa_shared_cell *table;
     struct d2d_fill_aa_owner *owners;
     BOOL curve_area = d2d_curve_area();
+    int clip_x1 = (int)min(context->pixel_size.width, 0x40000000u) - 1;
+    int clip_y1 = (int)min(context->pixel_size.height, 0x40000000u) - 1;
     UINT16 *mask = NULL;
     INT64 gw, gh;
     int x, y;
@@ -5585,16 +5587,24 @@ static void d2d_fill_aa_shared_pixels(struct d2d_device_context *context, const 
         if ((mask = context->fill_aa_mask))
             memset(mask, 0, gw * gh * sizeof(*mask));
     }
+    /* A pixel outside the target is not drawn: of the box of a wall only the
+     * part on the target is looked at. The box of a long wall that crosses the
+     * target at an angle is still most of the target, see below. */
     if (mask)
     {
         for (i = 0; i < wall_count; ++i)
         {
+            int x0, x1, y1;
+
             w = &walls[i];
-            for (y = w->y0; y <= w->y1; ++y)
+            x0 = max(w->x0, 0);
+            x1 = min(w->x1, clip_x1);
+            y1 = min(w->y1, clip_y1);
+            for (y = max(w->y0, 0); y <= y1; ++y)
             {
                 UINT16 *row = &mask[(y - list->y0) * gw - list->x0];
 
-                for (x = w->x0; x <= w->x1; ++x)
+                for (x = x0; x <= x1; ++x)
                     row[x] |= w->sectors;
             }
         }
@@ -5602,12 +5612,56 @@ static void d2d_fill_aa_shared_pixels(struct d2d_device_context *context, const 
 
     for (i = 0; i < wall_count; ++i)
     {
+        int x0, x1, y0, y1;
+        double row_slope = 0.0, row_half = 0.0;
+        BOOL by_row = FALSE;
+
         w = &walls[i];
-        for (y = w->y0; y <= w->y1; ++y)
+        x0 = max(w->x0, 0);
+        x1 = min(w->x1, clip_x1);
+        y0 = max(w->y0, 0);
+        y1 = min(w->y1, clip_y1);
+        if (x0 > x1 || y0 > y1)
+            continue;
+        /* A straight wall reaches the pixels within (ec + es) / 2 of its line and
+         * no others (d2d_fill_aa_wall_reaches()): in each row those lie in a few
+         * columns around the line. Walking them takes a time that grows with the
+         * length of the wall; the box of a wall of n pixels at an angle holds up
+         * to n * n / 2. A small box is cheaper to walk as a whole, the wall of
+         * most of them is never prepared. */
+        if (!w->curve && (INT64)(x1 - x0 + 1) * (y1 - y0 + 1) > 64)
+        {
+            if (!w->ready && !d2d_fill_aa_wall_prepare(w))
+                continue;
+            if (w->len <= 0.0)
+                continue;
+            if (fabs(w->n[0]) > 1.0e-9)
+            {
+                row_slope = -w->n[1] / w->n[0];
+                row_half = 0.5 * (w->ec + w->es) / fabs(w->n[0]);
+                by_row = TRUE;
+            }
+        }
+        for (y = y0; y <= y1; ++y)
         {
             const UINT16 *row = mask ? &mask[(y - list->y0) * gw - list->x0] : NULL;
+            int xa = x0, xb = x1;
 
-            for (x = w->x0; x <= w->x1; ++x)
+            if (by_row)
+            {
+                /* The centre of the pixel x lies at x + 0.5; one pixel more on
+                 * either side for the rounding. */
+                double mid = w->p[0] + (y + 0.5 - w->p[1]) * row_slope - 0.5;
+                double lo = mid - row_half - 1.0, hi = mid + row_half + 1.0;
+
+                if (!(lo <= x1 && hi >= x0))
+                    continue;
+                if (lo > x0)
+                    xa = d2d_fill_aa_floor(lo);
+                if (hi < x1)
+                    xb = d2d_fill_aa_floor(hi) + 1;
+            }
+            for (x = xa; x <= xb; ++x)
             {
                 size_t cell;
 
