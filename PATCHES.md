@@ -1639,6 +1639,31 @@ This is the recommended branch. What it changes, by subsystem:
   Windows 10 19045 sends none of them with the same Z-order. vatSys map clicks: no
   `swp_owner_popups()`, no post-move invalidation; `repro-517` keeps the owned and the tool
   window above after 8 of 8 clicks.
+- **winex11**: a click into the main window no longer drops it behind windows of other
+  applications. The resync of the entries above asked the window manager to put the raised
+  window *below* its win32 predecessor (`_NET_RESTACK_WINDOW`, `Below`). KWin applies that to
+  an internal order in which the predecessor still has the place where it was last raised
+  itself, whatever is shown because of a transient relation, so the main window landed there,
+  behind everything that had come to the front since (vatSys with its VSCS window open and a
+  terminal behind it, giang17/wine issue 41; not limited to Wayland). `raise_predecessors()` raises
+  the windows of the same process that win32 has above the active window instead, only when
+  `_NET_CLIENT_LIST_STACKING` shows one of them below it, only once X and win32 agree on the
+  active window, and once per user input. Windows that are transient for the main window —
+  owned ones, and the tool window directly above it from the fullscreen case — need no
+  request at all. A raise without a sibling is used because KWin 5.27 drops a window to the
+  bottom when it is asked to put it above the window it is directly above already. A Z-order
+  the application sets between its other windows keeps the `Below` request. Measured on `:99`
+  with kwin_x11 5.27.11 and a window of another application over the main window
+  (`projects/appwindow-taskbar-test`): two owned `WS_EX_APPWINDOW` windows (`run-foreign.sh`) — the
+  clicked main window behind the foreign window after 5 of 5 clicks before, in front after 5
+  of 5 now, as with unmodified Wine, and no request instead of one per click; two main windows
+  and two tool windows the application keeps above them (`run-twomains.sh`, the Cubase
+  pattern) — wrong after 9 of 9 clicks before, right after 9 of 9 now. `repro-517`,
+  `repro-432` with and without fullscreen, `childclick` and `latemain` keep their order; user32
+  `win` and `msg` tests without a new failure. vatSys on a desktop with two monitors: five
+  clicks into the map of the active main window put it behind the foreign window before, none
+  of them does now; Cubase 15 keeps its Audio Performance monitor above the project window
+  and the MixConsole (issue 736)
 - **winex11**: an owned popup that is an ordinary application window — neither topmost nor a
   tool window, not layered, click-through or `WS_EX_NOACTIVATE` — is managed by the window
   manager even when it is shown without activation. Before, such a popup without caption,
