@@ -1426,6 +1426,27 @@ This is the recommended branch. What it changes, by subsystem:
   ends 144–249 ms after the release now; with one of 400 ms, 423–778 ms after it; without load
   5–17 ms, as before. The move loop of win32u, used without a window manager, gets the release
   as a message and was not affected (issue 740).
+- **winex11 / win32u**: at scaled DPI the geometry a window manager chooses is not sent back to
+  it rounded. Win32 coordinates cannot express every pixel row at a scale of 1.5, so the visible
+  rect of a window the window manager has placed comes back up to two pixels off, and it was
+  requested like a wish of the application. KWin insists on the geometry of a maximised window
+  and confirms its own again: an exchange without an end, invisible to the application, whose
+  win32 rect does not change, but a `SetWindowPos()` and a caption repaint per round on its UI
+  thread (vatSys at 144 DPI, giang17/wine issue 45). While KWin moves a window it does not
+  answer requests; the one sent at the end of a title bar drag stayed pending, all later changes
+  waited for it, and the X window stood still from then on, also when the application moved or
+  maximised the window. winex11 now remembers the geometry it passed on and the rect it became,
+  and neither requests that rect nor reports it as a change again. A rect that differs from it by
+  a single pixel is a request as before. The exchange also cost clicks, on this branch only: each
+  round cancels a plain mouse capture, and one between the arrival of a button release and the
+  moment the thread read it took the capture from the pressed button. win32u now keeps the
+  capture until the thread has read the release. Measured with
+  `projects/maximized-dpi-fight-45` (KWin 6.7.5, Xwayland 24.1.14, 144 DPI, client area of the
+  maximised window at row 31), `ConfigureNotify` per second with the pointer moving and clicks
+  that arrive: this branch 10042 and 18 of 60 before, 0 and 60 of 60 now, 60 of 60 also with the
+  win32u part alone; unmodified Wine 11.0 3808, 12.0-rc2 80, 60 of 60 clicks each. After a title
+  bar drag, five steps of one unit by the application, maximising and restoring all reach the X
+  window; with unmodified 11.0 and 12.0-rc2 none does. Nothing changes at 96 DPI (issue 742).
 - **winex11**: the window manager is offered no close function (`MWM_FUNC_CLOSE`) while the
   window's `SC_CLOSE` is grayed, disabled or missing in its system menu or the class carries
   `CS_NOCLOSE`. That is the test `WM_DELETE_WINDOW` is already discarded under, and the
