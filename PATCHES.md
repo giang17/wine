@@ -1412,6 +1412,20 @@ This is the recommended branch. What it changes, by subsystem:
   frozen point wandering across 331–1493 px of the window's width in one capture; with the
   capture on the moved window in 405 of 412 samples of a drag, none lit up. A plain capture:
   with `GUI_INMOVESIZE` the driver would grab the pointer the window manager holds.
+- **winex11**: a window manager move ends when the button is released, also while the thread
+  always has a message to dispatch. The loop that waits for the end of the move
+  (`move_resize_window()`) looked at the pointer only once the message queue was empty. A
+  window that is invalidated again before its `WM_PAINT` returns never lets it run empty, nor
+  does a timer whose handler takes longer than its interval: the thread stayed inside
+  `SC_MOVE`, mouse clicks went nowhere, and a press on the caption of another window started
+  the next `SC_MOVE` inside the first one. This matches the stacks of a vatSys that stopped
+  responding with live traffic (giang17/wine issue 43); in vatSys itself it is not reproduced.
+  The loop now returns to the pointer after 100 ms of messages. Measured with a window that
+  is invalidated every 10 ms (`projects/move-loop-busy-43`, KWin 6.8.4, Xwayland 24.1.15): with
+  a `WM_PAINT` of 30 ms the move did not end within 4 s, with unmodified Wine 11.0 either, and
+  ends 144–249 ms after the release now; with one of 400 ms, 423–778 ms after it; without load
+  5–17 ms, as before. The move loop of win32u, used without a window manager, gets the release
+  as a message and was not affected (issue 740).
 - **winex11**: the window manager is offered no close function (`MWM_FUNC_CLOSE`) while the
   window's `SC_CLOSE` is grayed, disabled or missing in its system menu or the class carries
   `CS_NOCLOSE`. That is the test `WM_DELETE_WINDOW` is already discarded under, and the
