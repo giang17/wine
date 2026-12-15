@@ -5922,6 +5922,19 @@ basic_streambuf_char* __thiscall basic_ios_char_rdbuf_set(basic_ios_char *this, 
     return ret;
 }
 
+#if _MSVCP_VER >= 100
+/* ?set_rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@@Z */
+/* ?set_rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@@Z */
+DEFINE_THISCALL_WRAPPER(basic_ios_char_set_rdbuf, 8)
+void __thiscall basic_ios_char_set_rdbuf(basic_ios_char *this, basic_streambuf_char *streambuf)
+{
+    TRACE("(%p %p)\n", this, streambuf);
+
+    /* unlike rdbuf(), this doesn't clear the state */
+    this->strbuf = streambuf;
+}
+#endif
+
 /* ?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QBEPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ */
 /* ?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ */
 DEFINE_THISCALL_WRAPPER(basic_ios_char_rdbuf_get, 4)
@@ -6223,6 +6236,21 @@ basic_streambuf_wchar* __thiscall basic_ios_wchar_rdbuf_set(basic_ios_wchar *thi
     basic_ios_wchar_clear(this, IOSTATE_goodbit);
     return ret;
 }
+
+#if _MSVCP_VER >= 100
+/* ?set_rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QAEXPAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@@Z */
+/* ?set_rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEAAXPEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@@Z */
+/* ?set_rdbuf@?$basic_ios@GU?$char_traits@G@std@@@std@@QAEXPAV?$basic_streambuf@GU?$char_traits@G@std@@@2@@Z */
+/* ?set_rdbuf@?$basic_ios@GU?$char_traits@G@std@@@std@@QEAAXPEAV?$basic_streambuf@GU?$char_traits@G@std@@@2@@Z */
+DEFINE_THISCALL_WRAPPER(basic_ios_wchar_set_rdbuf, 8)
+void __thiscall basic_ios_wchar_set_rdbuf(basic_ios_wchar *this, basic_streambuf_wchar *streambuf)
+{
+    TRACE("(%p %p)\n", this, streambuf);
+
+    /* unlike rdbuf(), this doesn't clear the state */
+    this->strbuf = streambuf;
+}
+#endif
 
 /* ?rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QBEPAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@XZ */
 /* ?rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@XZ */
