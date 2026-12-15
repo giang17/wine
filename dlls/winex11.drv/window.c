@@ -2396,7 +2396,7 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
     struct x11drv_thread_data *thread_data = x11drv_thread_data();
     struct x11drv_win_data *data;
     HWND old_foreground, anchor;
-    POINT stale_pt;
+    POINT frame_pt;
 
     *state_cmd = *swp_flags = 0;
     *foreground = 0;
@@ -2436,24 +2436,25 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
         *swp_flags = window_update_client_config( data );
         if (*state_cmd) thread_data->wm_state_update_hwnd = hwnd;
         *rect = window_rect_from_visible( &data->rects, data->current_state.rect );
-        /* the pointer left this window onto a decoration the X server cannot see (X11DRV_LeaveNotify)
-         * and the window manager is moving the window under it: move the stale pointer position
-         * along, so that the WM_MOUSEMOVE the server synthesizes after the move stays outside */
-        if ((follow = *swp_flags && thread_data->stale_leave_hwnd == hwnd))
+        /* the pointer is on the frame of this window (X11DRV_LeaveNotify) and the window manager is
+         * moving the window with it: move the position along, so that the WM_MOUSEMOVE the server
+         * synthesizes after the move stays on the frame */
+        if ((follow = *swp_flags && thread_data->pointer_left_hwnd == hwnd))
         {
-            stale_pt.x = data->current_state.rect.left + thread_data->stale_leave_rel.x;
-            stale_pt.y = data->current_state.rect.top + thread_data->stale_leave_rel.y;
+            frame_pt.x = data->current_state.rect.left + thread_data->pointer_left_rel.x;
+            frame_pt.y = data->current_state.rect.top + thread_data->pointer_left_rel.y;
+            follow = PtInRect( rect, frame_pt );
         }
         release_win_data( data );
         if (follow)
         {
             INPUT input = {.type = INPUT_MOUSE};
 
-            input.mi.dx = stale_pt.x;
-            input.mi.dy = stale_pt.y;
+            input.mi.dx = frame_pt.x;
+            input.mi.dy = frame_pt.y;
             input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-            TRACE( "hwnd %p moved by the window manager, stale pointer kept at %s\n", hwnd, wine_dbgstr_point(&stale_pt) );
-            NtUserSendHardwareInput( 0, 0, &input, 0 );
+            TRACE( "hwnd %p moved by the window manager, pointer kept on its frame at %s\n", hwnd, wine_dbgstr_point(&frame_pt) );
+            NtUserSendHardwareInput( hwnd, 0, &input, 0 );
         }
     }
 

@@ -2585,6 +2585,25 @@ static BOOL process_keyboard_message( MSG *msg, UINT hw_id, HWND hwnd_filter,
     return TRUE;
 }
 
+/* hit test for a point that is not in the visible part of a window of this thread, but on its frame all
+ * the same: the host window manager draws that, so the visible rectangle does not contain it */
+static BOOL hittest_host_frame( HWND hwnd, POINT pt, INT *hittest )
+{
+    UINT dpi, raw_dpi;
+    RECT rect;
+
+    if (!hwnd || !is_current_thread_window( hwnd ) || !is_window_visible( hwnd )) return FALSE;
+    if (NtUserGetAncestor( hwnd, GA_PARENT ) != get_desktop_window()) return FALSE;
+    if (get_window_long( hwnd, GWL_STYLE ) & (WS_DISABLED | WS_MINIMIZE)) return FALSE;
+
+    if (!(dpi = get_thread_dpi())) dpi = get_win_monitor_dpi( hwnd, &raw_dpi );
+    if (!get_window_rect( hwnd, &rect, dpi ) || !PtInRect( &rect, pt )) return FALSE;
+
+    pt = map_dpi_point( pt, dpi, get_dpi_for_window( hwnd ) );
+    *hittest = send_message( hwnd, WM_NCHITTEST, 0, MAKELPARAM( pt.x, pt.y ) );
+    return TRUE;
+}
+
 /***********************************************************************
  *          process_mouse_message
  *
@@ -2618,7 +2637,12 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
         HWND orig = msg->hwnd;
 
         msg->hwnd = window_from_point( msg->hwnd, msg->pt, &hittest, TRUE );
-        if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
+        if (!msg->hwnd && hittest_host_frame( orig, msg->pt, &hittest ))
+        {
+            /* the driver reported the pointer on the frame the window manager draws for orig */
+            if (hittest > HTCLIENT) msg->hwnd = orig;
+        }
+        else if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
         {
             HWND next = get_window_relative( orig, GW_HWNDNEXT );
 
