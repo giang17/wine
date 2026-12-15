@@ -720,6 +720,9 @@ struct x11drv_win_data
     unsigned long mwm_hints_serial;    /* serial of last pending _MOTIF_WM_HINTS request */
     unsigned long wm_normal_hints_serial;/* serial of last pending WM_NORMAL_HINTS request */
     unsigned long configure_serial;    /* serial of last pending configure request */
+    RECT          wm_rect;             /* geometry chosen by the window manager that win32u was told to apply ... */
+    RECT          wm_rect_win32;       /* ... and the visible rect it became, rounded to the DPI of the window, empty if not (yet) known */
+    int           wm_rect_error;       /* how far the two can be apart by rounding, 0 if the DPI is not scaled */
     BOOL          wm_frame_changed;    /* decorations or _NET_WM_STATE were requested since the last configure request */
     BOOL          configure_retry;     /* the pending configure request follows such a change and may be re-issued once */
     BOOL          unmaximize_retry;    /* _NET_WM_STATE_MAXIMIZED was cleared at our request, the first config the window manager sends on its own may be answered once */
