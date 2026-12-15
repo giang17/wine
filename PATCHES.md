@@ -3000,6 +3000,28 @@ This is the recommended branch. What it changes, by subsystem:
   after the drag went through the held DC at the old origin; with the fresh DC the image
   follows the frame and nothing is left behind. The held DC stays as it is, a GL context
   that is not forced to GDI is bound to it
+- **wined3d**: a present of part of a child window with a copy swap effect reaches the screen.
+  A Direct3D 9 swapchain with `D3DSWAPEFFECT_COPY` may present a rectangle and leave the rest of
+  the window as it is. Wine sends such a present through the GDI blit, because a GL drawable
+  does not keep its content over a swap, and the whole presents of the same swapchain through
+  GL. For a child window the two do not meet: its GL frames are copied to the screen from its
+  client window, and GDI output into it stays in a part of the window surface that is not put
+  on screen. WPF with hardware rendering presents the first frame of a window as a whole and
+  every later one as the rectangle that changed; hosted in a child window (a WinForms
+  `ElementHost`, as the TFMS window of the vatSys plug-in Maestro) its content stood still
+  until a resize (giang17/wine issue 40, wine-dev issue 733; setting `DisableHWAcceleration`
+  under `HKCU\Software\Microsoft\Avalon.Graphics` was the way around it). Unmodified Wine
+  11.0 and 12.0-rc2 do not show the partial presents of a child window either and show those
+  of a top-level window one present late. Such a swapchain now keeps what it shows in a
+  texture of the size of the client area: every present writes its rectangle there, and a
+  partial present draws the whole texture into the drawable and swaps. With five presents
+  (whole, two rectangles, a small rectangle, whole) into a child, an overlapped and a popup
+  top-level window through an additional and the implicit swapchain, the screen equals
+  Windows 10 in 30 of 30 rows for 24 before (unmodified Wine 12), on llvmpipe as x86_64 and
+  i386 and on NVIDIA; a WPF rectangle in an `ElementHost` that changes colour every 700 ms
+  shows 8 of 8 colours for 2. After a resize of the child without a new swapchain a partial
+  present shows the whole back buffer until the next whole present. The d3d9 and d3d8 tests
+  `visual`, `device` and `d3d9ex` fail at the same lines as before.
 - **wined3d**: what the fork adds to the way a swapchain presents — always the GDI blit,
   the GL swap whatever the swap effect, premultiplied alpha, the topmost of the two
   composition layers of a window — is kept in fields of the swapchain and no longer in
