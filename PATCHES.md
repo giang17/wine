@@ -1369,29 +1369,37 @@ This is the recommended branch. What it changes, by subsystem:
   passes, and the two capture checks in the user32 message tests that were marked todo now
   pass as well. Still different: the middle button, which Windows passes to the owner
   during a menu, and `WM_MENURBUTTONUP`, which Wine does not send.
-- **winex11**: the driver reports the pointer position when the pointer leaves one of its
-  windows (`LeaveNotify`), the way it already does when the pointer enters one. Without it
-  the position the server holds stays where the pointer was last seen inside the window
-  while it sits on the frame the window manager draws, and the `WM_MOUSEMOVE` the server
-  synthesizes after every window move to resync hover state lands at that stale point. It
-  falls on a different part of the window after each step of a window manager drag; in
-  SynthEdit 1.5 the menu bar items lit up one after another while the window was dragged
-  by its title bar.
-- **winex11**: on Xwayland, a `LeaveNotify` that takes the pointer to an ancestor while it
-  still reports a position inside the window is treated as stale. Xwayland stops seeing the
-  pointer once it is on a decoration the compositor draws (KWin on Wayland); the crossing
-  event and `XQueryPointer()` then both repeat the point where the pointer was last seen
-  inside the window, so the report above put the server's position back at that point and
-  the `WM_MOUSEMOVE` the server synthesizes after every step of a window manager drag kept
-  landing inside the window. The driver now puts the pointer just outside the edge it left
-  through and, while the window manager moves the window, keeps it there relative to the
-  window (`X11DRV_GetWindowStateUpdates`). vatSys under KWin 5.27.11 on Wayland (Xwayland
-  23.2.6): the menu bar items lit up one after another while the window was dragged by its
-  title bar; in one capture the position the server held stayed at a single point 21–43 px
-  below the top of the window rect through 288 moves of the window, over the menu strip in
-  274 of 290 samples. With the fix no item lights up. An X server that sees the pointer
-  where it is (plain X11) reports the crossing with a position outside the window and is
-  unchanged.
+- **winex11 / win32u / wineserver**: the driver reports the pointer on the frame the window
+  manager draws around a window (`LeaveNotify`), as the non-client area of that window.
+  Without a report the position the server holds stays where the pointer was last seen inside
+  the window, and the `WM_MOUSEMOVE` the server synthesizes after every window move falls on
+  a different part of the window after each step of a window manager drag: in SynthEdit 1.5,
+  and in vatSys under KWin on Wayland, the menu bar items lit up one after another while the
+  window was dragged by its title bar. The visible rectangle of a window does not contain the
+  frame, so a plain position there went to the window behind: the pointer on the title bar of
+  a sub-window activated the main window if that takes the focus on mouse moves. The driver
+  now names the window, win32u runs `WM_NCHITTEST` for it, and the server keeps the position
+  with that window while it is moved (`is_point_on_host_frame()`), so the window gets
+  `WM_NCMOUSEMOVE` with `HTCAPTION`, as on Windows.
+- **winex11**: on Xwayland the pointer is taken to be on the frame only when no X window has
+  it. Xwayland does not see the pointer once it is on a surface that is no X window, the
+  frames a Wayland compositor draws included; it then puts it on the root window, at the
+  point where it was last seen inside the window. With a real mouse it does the same for an
+  instant on every crossing from one X window to another, and the driver used to take that
+  for the title bar as well: it sent a position just outside the window, the window behind
+  got it, and a drop-down closed under the pointer (vatSys, giang17/wine issue 44).
+  `XQueryPointer()` tells the two apart; a window that really was entered reports the pointer
+  itself. Enter and leave events at the point where Xwayland lost the pointer are ignored for
+  other windows, which come under it when the window is moved away, and `GetCursorPos()`
+  returns the place outside, so `WM_MOUSELEAVE` still arrives. Measured with
+  `projects/stale-leave-739` (a window that takes the focus on mouse moves, an owned window
+  over it, a popup that closes when that is deactivated; relative pointer motions as from a
+  mouse), before and after: popups closed under the pointer, KWin 6.8.4 with Xwayland
+  24.1.15 17 of 60 and 0 of 60, KWin 5.27.11 with Xwayland 23.2.6 1 of 60 and 0 of 60; mouse
+  moves the main window got during a title bar drag of 159 steps, 159 and 0, 96 and 0, and
+  126 and 0 with KWin 5.27.11 on X11. vatSys itself under KWin 6.8.4, position menu of the
+  Ground window: 1 of 40 and 0 of 80. The user32 `input`, `msg` and `win` tests have no new
+  failure, and `input` gets 12 spurious `WM_INPUT` messages less.
 - **winex11**: while the window manager moves a window on `_NET_WM_MOVERESIZE` (a title bar
   the application reports as `HTCAPTION`), the driver holds the capture on that window and
   the loop waiting for the end of the move no longer passes it mouse messages — what the move
