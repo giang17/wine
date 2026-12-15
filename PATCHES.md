@@ -2495,6 +2495,24 @@ This is the recommended branch. What it changes, by subsystem:
   26 lines on x86_64 and i386. Filling the 32 paths of a frame of the tap display, with about
   17,600 walls, takes 26.3 to 26.8 ms at best for 24.9 to 25.0 with the switch off, and 30.5 to
   30.8 ms for 27.2 to 27.6 on average.
+- **d2d1**: the search for the pixels two walls of the outline share follows a straight wall row
+  by row and stays on the render target. It visited every pixel of the box around each wall: up
+  to n * n / 2 for a straight wall of n pixels at an angle, also where the box lay outside the
+  target, and with a test of the wall at every visit once the box of all walls was larger than
+  1024 x 1024 pixels. The time of a `FillGeometry()` of an outline that runs past the target
+  grew with the square of the zoom. vatSys with a live connection fills such outlines at close
+  zoom: one fill kept a core busy for seconds and held the lock of the multi-threaded factory,
+  so the map stalled and every other window that draws with Direct2D waited (giang17/wine issue
+  42, wine-dev issue 732). A straight wall whose box holds more than 64 pixels is now walked
+  along its line, a few columns per row, and of every box only the part on the target is
+  visited; a curved wall still visits that part as a whole. On a 1280x800 target a triangle
+  with two long edges, zoomed 1, 4, 16 and 64 times about one of its corners, takes 0.12, 0.05,
+  0.05 and 0.05 ms per fill for 0.50, 6.64, 100.45 and 1599.17 ms, a polygon of 512 edges 6.03,
+  11.96, 4.88 and 0.50 ms for 5.71, 18.61, 68.52 and 778.17 ms; the targets are byte-identical.
+  So are the 2192 renderings of the frames of Minimal Audio Current's tap display, glyphs,
+  scallops, overlapping figures and shapes. Filling the 32 paths of a frame of the tap display
+  takes 26.7 ms at best before and after, and the d2d1 tests fail at 26 lines on x86_64 and
+  i386 as before.
 - **d2d1**: a notch of the fill outline is taken at the size of a pixel. At a corner that points
   inward the faces take the union of the half planes of its two outline edges, but the two
   edges say where the outline goes only as far as they are long, and where two figures of a
