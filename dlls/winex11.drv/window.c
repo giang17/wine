@@ -1869,6 +1869,22 @@ void window_clear_padding( struct x11drv_win_data *data )
     }
 }
 
+/* Win32 coordinates cannot express every position when the DPI of a window is scaled.  When win32u applies
+ * the geometry the window manager chose, the visible rect comes back rounded.  Nothing has asked for another
+ * place then, and requesting the rounded one starts an exchange that never ends with a window manager that
+ * insists on its geometry, as KWin does for a maximized window. */
+static BOOL is_rounded_wm_rect( struct x11drv_win_data *data, const RECT *rect )
+{
+    const RECT *wm_rect = &data->wm_rect;
+
+    if (!data->wm_rect_error || !EqualRect( wm_rect, &data->pending_state.rect )) return FALSE;
+    if (IsRectEmpty( &data->wm_rect_win32 ) &&
+        abs( rect->left - wm_rect->left ) <= data->wm_rect_error && abs( rect->top - wm_rect->top ) <= data->wm_rect_error &&
+        abs( rect->right - wm_rect->right ) <= data->wm_rect_error && abs( rect->bottom - wm_rect->bottom ) <= data->wm_rect_error)
+        data->wm_rect_win32 = *rect;
+    return !IsRectEmpty( rect ) && EqualRect( rect, &data->wm_rect_win32 );
+}
+
 static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL above )
 {
     const RECT *old_rect = &data->pending_state.rect;
@@ -1876,6 +1892,13 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
     XWindowChanges changes;
     RECT *new_rect = &rect;
     UINT mask = 0;
+
+    if (data->managed && is_rounded_wm_rect( data, &rect ))
+    {
+        TRACE( "window %p/%lx, %s is the rounded config %s of the window manager\n", data->hwnd, data->whole_window,
+               wine_dbgstr_rect(&rect), wine_dbgstr_rect(old_rect) );
+        rect = *old_rect;
+    }
 
     /* only the size is allowed to change for the desktop window or systray docked windows */
     if (data->whole_window == root_window || data->embedded)
@@ -2348,6 +2371,8 @@ static UINT window_update_client_config( struct x11drv_win_data *data )
     if (data->net_wm_state_serial && !was_moved) return 0; /* another _NET_WM_STATE update is pending, wait for it to complete */
     if (data->mwm_hints_serial) return 0; /* another MWM_HINT update is pending, wait for it to complete */
     if (data->configure_serial) return 0; /* another config update is pending, wait for it to complete */
+    /* win32 has the rect already, as close as its coordinates get */
+    if (EqualRect( &data->current_state.rect, &data->wm_rect ) && is_rounded_wm_rect( data, &data->rects.visible )) return 0;
 
     /* Ignore fullscreen config changes when it's still on the same monitor. This is needed because
      * adding __NET_WM_STATE_FULLSCREEN will make WMs move the window to cover exactly the monitor
@@ -2404,6 +2429,7 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
 {
     struct x11drv_thread_data *thread_data = x11drv_thread_data();
     struct x11drv_win_data *data;
+    UINT dpi = NtUserGetDpiForWindow( hwnd ), raw_dpi = NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI );
     HWND old_foreground, anchor;
     POINT frame_pt;
 
@@ -2456,6 +2482,13 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
         *state_cmd = window_update_client_state( data );
         *swp_flags = window_update_client_config( data );
         if (*state_cmd) thread_data->wm_state_update_hwnd = hwnd;
+        if (*swp_flags)
+        {
+            data->wm_rect = data->current_state.rect;
+            SetRectEmpty( &data->wm_rect_win32 );
+            /* half a unit of the window to win32 and half a pixel back, and a pixel for the frame in between */
+            data->wm_rect_error = !dpi || dpi == raw_dpi ? 0 : (raw_dpi + 3 * dpi) / (2 * dpi);
+        }
         *rect = window_rect_from_visible( &data->rects, data->current_state.rect );
         /* the pointer is on the frame of this window (X11DRV_LeaveNotify) and the window manager is
          * moving the window with it: move the position along, so that the WM_MOUSEMOVE the server
