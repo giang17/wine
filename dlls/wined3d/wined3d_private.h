@@ -4189,6 +4189,14 @@ struct wined3d_swapchain
     unsigned int layer_tex_height;
     BOOL layer_sink;
 
+    /* What a swapchain with a copy swap effect shows in a child window, see
+     * swapchain_gl_prepare_copy_front().  copy_front_fresh: the texture does
+     * not hold the last present. */
+    struct wined3d_texture *copy_front;
+    unsigned int copy_front_width;
+    unsigned int copy_front_height;
+    BOOL copy_front_fresh;
+
     /* The 8-bit sRGB copy the GDI blit reads when the back buffer has no DDI
      * format (a floating-point swapchain), see swapchain_update_gdi_texture(). */
     struct wined3d_texture *gdi_texture;
