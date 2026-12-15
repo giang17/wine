@@ -1666,6 +1666,8 @@ void move_resize_window( HWND hwnd, int dir, POINT pos )
     for (;;)
     {
         MSG msg;
+        BOOL pending;
+        DWORD start;
         int x, y, rootX, rootY;
         UINT flags = button_up_flags[button];
 
@@ -1675,7 +1677,12 @@ void move_resize_window( HWND hwnd, int dir, POINT pos )
             send_mouse_input( hwnd, root_to_virtual_screen( x, y ), MOUSEEVENTF_ABSOLUTE | flags,
                               button_up_data[button], NtGetTickCount(), NULL );
 
-        while (NtUserPeekMessage( &msg, 0, 0, 0, PM_REMOVE ))
+        /* The queue may never run empty: a window that is invalidated again while it paints, or
+         * a timer whose handler takes longer than its interval, always leaves a message.  Look at
+         * the pointer in between, or the move goes on after the button was released, and a press
+         * on another caption starts the next one inside it. */
+        start = NtGetTickCount();
+        while ((pending = NtUserPeekMessage( &msg, 0, 0, 0, PM_REMOVE )))
         {
             /* The move loop consumes the mouse, as on Windows: the window does not
              * see the captured moves nor the button release that ends the move. */
@@ -1685,10 +1692,11 @@ void move_resize_window( HWND hwnd, int dir, POINT pos )
                 NtUserTranslateMessage( &msg, 0 );
                 NtUserDispatchMessage( &msg );
             }
+            if (NtGetTickCount() - start >= 100) break;
         }
 
         if (!(xstate & (Button1Mask << button))) break;
-        NtUserMsgWaitForMultipleObjectsEx( 0, NULL, 100, QS_ALLINPUT, 0 );
+        if (!pending) NtUserMsgWaitForMultipleObjectsEx( 0, NULL, 100, QS_ALLINPUT, 0 );
     }
 
     TRACE( "hwnd %p/%lx done\n", hwnd, win );
