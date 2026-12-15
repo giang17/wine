@@ -764,6 +764,8 @@ struct x11drv_win_data
     Window        map_predecessor;     /* owned WS_EX_APPWINDOW: X window of the win32 predecessor when the map was requested */
     HWND          zorder_transient_child; /* ownerless tool window above this one that update_zorder_transient() made transient for it */
     Window        zorder_transient_for;   /* X window update_zorder_transient() made this window transient for, 0 if none */
+    BOOL          raise_pending;       /* raise_predecessors() sent requests the stacking did not show yet ... */
+    Time          raise_user_time;     /* ... at this user time */
     BOOL          noactivate_map;      /* the last map did not ask for activation, a demands-attention state is the window manager's own */
     BOOL          flashing;            /* FlashWindowEx() asked for demands-attention */
     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
