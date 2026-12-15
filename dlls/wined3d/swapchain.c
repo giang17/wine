@@ -284,6 +284,13 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
     }
     swapchain->layer = NULL;
 
+    if (swapchain->copy_front)
+    {
+        wined3d_texture_decref(swapchain->copy_front);
+        swapchain->copy_front = NULL;
+        swapchain->copy_front_width = swapchain->copy_front_height = 0;
+    }
+
     if (swapchain->gdi_texture)
     {
         wined3d_texture_decref(swapchain->gdi_texture);
@@ -2564,6 +2571,167 @@ static bool swapchain_present_is_partial_copy(struct wined3d_swapchain *swapchai
     return false;
 }
 
+/* --- The presented image of a copy swapchain on a child window (issue 733) ---
+ *
+ * A present of a swapchain with a copy swap effect changes the destination
+ * rectangle and leaves the rest of the window as it is.  The GL drawable does
+ * not keep its content over a swap unless the pixel format says so, which is
+ * why a present of part of the window goes through the GDI blit
+ * (swapchain_present_is_partial_copy()).  The whole presents of the same
+ * swapchain go through GL all the same, and for a child window those two do
+ * not meet: its GL frames reach the screen as a copy of its client window
+ * (winex11, client_surface_present()), GDI output into it goes to the window
+ * surface, and of the surface the part under such a child is never put on
+ * screen.  WPF presents every window through a copy swapchain, the first
+ * frame as a whole and each later one as the rectangle that changed: hosted
+ * in a child window its content stood still until a resize brought the next
+ * whole present.
+ *
+ * Such a swapchain keeps what it shows in a texture of its own, as large as
+ * the client area.  Every present writes its destination rectangle there; a
+ * present of part of the window then draws the whole texture into the
+ * drawable and swaps, so that nothing depends on what the drawable kept.
+ *
+ * The texture is created before the present acquires its context, like the
+ * layer texture above and for the same reason.  A texture that is new holds
+ * nothing of the window: a whole present fills it, and before a partial one
+ * the whole back buffer stands in for what the window showed. */
+static BOOL swapchain_gl_wants_copy_front(const struct wined3d_swapchain *swapchain)
+{
+    const struct wined3d_swapchain_desc *desc = &swapchain->state.desc;
+
+    if (desc->swap_effect != WINED3D_SWAP_EFFECT_COPY && desc->swap_effect != WINED3D_SWAP_EFFECT_COPY_VSYNC)
+        return FALSE;
+    if (!desc->windowed || !swapchain->win_handle || swapchain->prefer_gl_present
+            || wined3d_swapchain_gdi_present_forced(swapchain))
+        return FALSE;
+    return !!(GetWindowLongW(swapchain->win_handle, GWL_STYLE) & WS_CHILD);
+}
+
+static void swapchain_gl_prepare_copy_front(struct wined3d_swapchain *swapchain)
+{
+    struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
+    struct wined3d_resource_desc desc;
+    RECT client = {0};
+    HRESULT hr;
+
+    if (swapchain_gl_wants_copy_front(swapchain))
+        GetClientRect(swapchain->win_handle, &client);
+
+    if (swapchain->copy_front && swapchain->copy_front_width == (unsigned int)client.right
+            && swapchain->copy_front_height == (unsigned int)client.bottom
+            && swapchain->copy_front->resource.format == back_buffer->resource.format)
+        return;
+
+    if (swapchain->copy_front)
+    {
+        wined3d_texture_decref(swapchain->copy_front);
+        swapchain->copy_front = NULL;
+        swapchain->copy_front_width = swapchain->copy_front_height = 0;
+    }
+    if (client.right <= 0 || client.bottom <= 0)
+        return;
+
+    desc.resource_type = WINED3D_RTYPE_TEXTURE_2D;
+    desc.format = back_buffer->resource.format->id;
+    desc.multisample_type = WINED3D_MULTISAMPLE_NONE;
+    desc.multisample_quality = 0;
+    desc.usage = WINED3DUSAGE_CS;
+    desc.bind_flags = WINED3D_BIND_RENDER_TARGET | WINED3D_BIND_SHADER_RESOURCE;
+    desc.access = WINED3D_RESOURCE_ACCESS_GPU;
+    desc.width = client.right;
+    desc.height = client.bottom;
+    desc.depth = 1;
+    desc.size = 0;
+
+    if (FAILED(hr = wined3d_texture_create(swapchain->device, &desc, 1, 1, 0,
+            NULL, NULL, &wined3d_null_parent_ops, &swapchain->copy_front)))
+    {
+        ERR("Failed to create the %ldx%ld texture of the presented image, hr %#lx.\n",
+                client.right, client.bottom, hr);
+        swapchain->copy_front = NULL;
+        return;
+    }
+    swapchain->copy_front_width = client.right;
+    swapchain->copy_front_height = client.bottom;
+    swapchain->copy_front_fresh = TRUE;
+    TRACE("Created a %ldx%ld texture of the presented image for hwnd %p.\n",
+            client.right, client.bottom, swapchain->win_handle);
+}
+
+/* Whether the present to dst_rect can go through the texture. */
+static BOOL swapchain_gl_copy_front_usable(const struct wined3d_swapchain *swapchain, const RECT *dst_rect)
+{
+    return swapchain->copy_front && dst_rect->left >= 0 && dst_rect->top >= 0
+            && dst_rect->left < dst_rect->right && dst_rect->top < dst_rect->bottom
+            && dst_rect->right <= (LONG)swapchain->copy_front_width
+            && dst_rect->bottom <= (LONG)swapchain->copy_front_height;
+}
+
+/* Writes the present into the texture.  For a present of part of the window
+ * the whole texture is then drawn into the drawable, and TRUE says that the
+ * frame is complete; a whole present is left to swapchain_blit(). */
+static BOOL swapchain_gl_blit_copy_front(struct wined3d_swapchain *swapchain, struct wined3d_context *context,
+        const RECT *src_rect, const RECT *dst_rect, BOOL partial)
+{
+    struct wined3d_texture *back_buffer = swapchain->back_buffers[0], *front = swapchain->copy_front;
+    struct wined3d_device *device = swapchain->device;
+    enum wined3d_texture_filter_type filter;
+    RECT front_rect, back_rect;
+    DWORD location;
+
+    if (!swapchain_gl_copy_front_usable(swapchain, dst_rect))
+    {
+        swapchain->copy_front_fresh = TRUE;
+        return FALSE;
+    }
+
+    SetRect(&front_rect, 0, 0, swapchain->copy_front_width, swapchain->copy_front_height);
+    SetRect(&back_rect, 0, 0, wined3d_texture_get_level_width(back_buffer, 0),
+            wined3d_texture_get_level_height(back_buffer, 0));
+
+    location = WINED3D_LOCATION_TEXTURE_RGB;
+    if (back_buffer->resource.multisample_type)
+        location = WINED3D_LOCATION_RB_RESOLVED;
+
+    if (swapchain->copy_front_fresh && partial)
+    {
+        filter = EqualRect(&front_rect, &back_rect) ? WINED3D_TEXF_NONE : WINED3D_TEXF_LINEAR;
+        device->blitter->ops->blitter_blit(device->blitter, WINED3D_BLIT_OP_COLOR_BLIT, context, back_buffer, 0,
+                location, &back_rect, front, 0, WINED3D_LOCATION_TEXTURE_RGB, &front_rect, NULL, filter, NULL);
+        /* Valid before the next blit, which loads the location for a
+         * destination that is not the whole texture: a texture created
+         * without data would be cleared then. */
+        wined3d_texture_validate_location(front, 0, WINED3D_LOCATION_TEXTURE_RGB);
+        wined3d_texture_invalidate_location(front, 0, ~WINED3D_LOCATION_TEXTURE_RGB);
+    }
+
+    if ((src_rect->right - src_rect->left == dst_rect->right - dst_rect->left
+            && src_rect->bottom - src_rect->top == dst_rect->bottom - dst_rect->top)
+            || is_complex_fixup(back_buffer->resource.format->color_fixup))
+        filter = WINED3D_TEXF_NONE;
+    else
+        filter = WINED3D_TEXF_LINEAR;
+    device->blitter->ops->blitter_blit(device->blitter, WINED3D_BLIT_OP_COLOR_BLIT, context, back_buffer, 0,
+            location, src_rect, front, 0, WINED3D_LOCATION_TEXTURE_RGB, dst_rect, NULL, filter, NULL);
+    wined3d_texture_validate_location(front, 0, WINED3D_LOCATION_TEXTURE_RGB);
+    wined3d_texture_invalidate_location(front, 0, ~WINED3D_LOCATION_TEXTURE_RGB);
+    swapchain->copy_front_fresh = FALSE;
+
+    if (!partial)
+        return FALSE;
+
+    wined3d_texture_validate_location(back_buffer, 0, WINED3D_LOCATION_DRAWABLE);
+    device->blitter->ops->blitter_blit(device->blitter, WINED3D_BLIT_OP_COLOR_BLIT, context, front, 0,
+            WINED3D_LOCATION_TEXTURE_RGB, &front_rect, back_buffer, 0, WINED3D_LOCATION_DRAWABLE, &front_rect,
+            NULL, WINED3D_TEXF_NONE, NULL);
+    wined3d_texture_invalidate_location(back_buffer, 0, WINED3D_LOCATION_DRAWABLE);
+
+    TRACE("Presented %s of hwnd %p through the texture of the presented image.\n",
+            wine_dbgstr_rect(dst_rect), swapchain->win_handle);
+    return TRUE;
+}
+
 static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
         const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
 {
@@ -2572,12 +2740,14 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
     const struct wined3d_gl_info *gl_info;
     struct wined3d_context_gl *context_gl;
     struct wined3d_context *context;
+    BOOL partial = FALSE;
 
     /* Before the context is acquired: it is bound by what this finds. */
     swapchain_dcomp_window_update_layered(swapchain);
 
     /* Before the context is acquired, see the comment on the function. */
     swapchain_gl_prepare_layer_texture(swapchain);
+    swapchain_gl_prepare_copy_front(swapchain);
 
     context = context_acquire(swapchain->device, swapchain->front_buffer, 0);
     context_gl = wined3d_context_gl(context);
@@ -2619,8 +2789,11 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
     else if (context_gl->dc == wined3d_device_gl(swapchain->device)->backup_dc
             || wined3d_swapchain_gdi_present_forced(swapchain)
             || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
-            && swapchain_present_is_partial_copy(swapchain, dst_rect)))
+            && (partial = swapchain_present_is_partial_copy(swapchain, dst_rect))
+            && !swapchain_gl_copy_front_usable(swapchain, dst_rect)))
     {
+        /* The texture of the presented image misses this present. */
+        swapchain->copy_front_fresh = TRUE;
         swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
     }
     else
@@ -2631,7 +2804,11 @@ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
 
         wined3d_texture_load_location(back_buffer, 0, context, back_buffer->resource.draw_binding);
 
-        swapchain_blit(swapchain, context, src_rect, dst_rect);
+        /* A present of part of a child window with a copy swap effect draws
+         * the whole presented image, see swapchain_gl_prepare_copy_front(). */
+        if (!swapchain->copy_front
+                || !swapchain_gl_blit_copy_front(swapchain, context, src_rect, dst_rect, partial))
+            swapchain_blit(swapchain, context, src_rect, dst_rect);
 
         /* The dcomp leaf layer into the frame, before the swap (issue 206). */
         swapchain_gl_draw_layer(swapchain, context, dst_rect);
