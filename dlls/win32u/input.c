@@ -614,6 +614,9 @@ void cancel_capture_for_wm_change( HWND hwnd )
         for (i = 0; i < ARRAY_SIZE(buttons); i++) keystate[i] = desktop_shm->keystate[buttons[i]];
     if (status) return;
     for (i = 0; i < ARRAY_SIZE(buttons); i++) if (keystate[i] & 0x80) return;
+    /* The state of the desktop changes when the release arrives.  Until the thread has read it the
+     * click is not over: a button that loses the capture now does not report it. */
+    for (i = 0; i < ARRAY_SIZE(buttons); i++) if (NtUserGetKeyState( buttons[i] ) & 0x8000) return;
 
     TRACE( "window manager changed %p, cancelling capture %p\n", hwnd, info.hwndCapture );
     send_message( info.hwndCapture, WM_CANCELMODE, 0, 0 );
