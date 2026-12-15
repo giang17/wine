@@ -374,6 +374,9 @@ static void* (__thiscall *p_basic_streambuf_char_ctor)(void*);
 static void (__thiscall *p_basic_streambuf_char_dtor)(void*);
 static void (__thiscall *p_basic_streambuf_char_setg)(void*, char*, char*, char*);
 static void* (__thiscall *p_basic_ios_char_rdbuf_get)(const void*);
+static void* (__thiscall *p_basic_ios_char_rdbuf_set)(void*, void*);
+static void (__thiscall *p_basic_ios_char_set_rdbuf)(void*, void*);
+static void (__thiscall *p_basic_ios_char_setstate)(void*, int, MSVCP_bool);
 static char (__thiscall *p_basic_ios_char_fill_get)(const void*);
 static char (__thiscall *p_basic_ios_char_fill_set)(void*, char);
 static void* (__thiscall *p_basic_ios_char_tie_get)(const void*);
@@ -444,6 +447,9 @@ static BOOL init(void)
         SET(p_basic_streambuf_char_dtor, "??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAA@XZ");
         SET(p_basic_streambuf_char_setg, "?setg@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAD00@Z");
         SET(p_basic_ios_char_rdbuf_get, "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ");
+        SET(p_basic_ios_char_rdbuf_set, "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@PEAV32@@Z");
+        SET(p_basic_ios_char_set_rdbuf, "?set_rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@@Z");
+        SET(p_basic_ios_char_setstate, "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z");
         SET(p_basic_ios_char_fill_get, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBADXZ");
         SET(p_basic_ios_char_fill_set, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAADD@Z");
         SET(p_basic_ios_char_tie_get, "?tie@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_ostream@DU?$char_traits@D@std@@@2@XZ");
@@ -487,6 +493,9 @@ static BOOL init(void)
         SET(p_basic_streambuf_char_dtor, "??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UAA@XZ");
         SET(p_basic_streambuf_char_setg, "?setg@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAAXPAD00@Z");
         SET(p_basic_ios_char_rdbuf_get, "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QBAPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ");
+        SET(p_basic_ios_char_rdbuf_set, "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QAAPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@PAV32@@Z");
+        SET(p_basic_ios_char_set_rdbuf, "?set_rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QAAXPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@@Z");
+        SET(p_basic_ios_char_setstate, "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAAXH_N@Z");
         SET(p_basic_ios_char_fill_get, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QBADXZ");
         SET(p_basic_ios_char_fill_set, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QAADD@Z");
         SET(p_basic_ios_char_tie_get, "?tie@?$basic_ios@DU?$char_traits@D@std@@@std@@QBAPAV?$basic_ostream@DU?$char_traits@D@std@@@2@XZ");
@@ -529,6 +538,9 @@ static BOOL init(void)
         SET(p_basic_streambuf_char_dtor, "??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UAE@XZ");
         SET(p_basic_streambuf_char_setg, "?setg@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXPAD00@Z");
         SET(p_basic_ios_char_rdbuf_get, "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QBEPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ");
+        SET(p_basic_ios_char_rdbuf_set, "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@PAV32@@Z");
+        SET(p_basic_ios_char_set_rdbuf, "?set_rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXPAV?$basic_streambuf@DU?$char_traits@D@std@@@2@@Z");
+        SET(p_basic_ios_char_setstate, "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z");
         SET(p_basic_ios_char_fill_get, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QBEDXZ");
         SET(p_basic_ios_char_fill_set, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEDD@Z");
         SET(p_basic_ios_char_tie_get, "?tie@?$basic_ios@DU?$char_traits@D@std@@@std@@QBEPAV?$basic_ostream@DU?$char_traits@D@std@@@2@XZ");
@@ -2677,6 +2689,48 @@ static void test_stream_move(void)
     call_func1(p_basic_streambuf_char_dtor, &sb);
 }
 
+static void test_ios_set_rdbuf(void)
+{
+    union { char buf[256]; void *align; } sb1, sb2, is;
+    char data1[] = "a", data2[] = "b";
+    void *ios, *ret;
+    int c;
+
+    call_func1(p_basic_streambuf_char_ctor, &sb1);
+    call_func4(p_basic_streambuf_char_setg, &sb1, data1, data1, data1 + 1);
+    call_func1(p_basic_streambuf_char_ctor, &sb2);
+    call_func4(p_basic_streambuf_char_setg, &sb2, data2, data2, data2 + 1);
+    call_func4(p_basic_istream_char_ctor, &is, &sb1, FALSE, TRUE);
+    ios = GET_BASIC_IOS(&is);
+    call_func2(p_basic_ios_char_fill_set, ios, 'x');
+    CHECK_IOS(&is, &sb1, IOSTATE_goodbit, 'x', NULL);
+
+    /* the stream reads from the new buffer */
+    call_func2(p_basic_ios_char_set_rdbuf, ios, &sb2);
+    CHECK_IOS(&is, &sb2, IOSTATE_goodbit, 'x', NULL);
+    c = (int)(INT_PTR)call_func1(p_basic_istream_char_get, &is);
+    ok(c == 'b', "get() = %d\n", c);
+
+    /* set_rdbuf() leaves the state alone, rdbuf() clears it */
+    call_func3(p_basic_ios_char_setstate, ios, IOSTATE_failbit, FALSE);
+    call_func2(p_basic_ios_char_set_rdbuf, ios, &sb1);
+    CHECK_IOS(&is, &sb1, IOSTATE_failbit, 'x', NULL);
+    ret = call_func2(p_basic_ios_char_rdbuf_set, ios, &sb2);
+    ok(ret == &sb1, "ret = %p, expected %p\n", ret, &sb1);
+    CHECK_IOS(&is, &sb2, IOSTATE_goodbit, 'x', NULL);
+
+    /* a NULL buffer doesn't set badbit */
+    call_func2(p_basic_ios_char_set_rdbuf, ios, NULL);
+    CHECK_IOS(&is, NULL, IOSTATE_goodbit, 'x', NULL);
+    ret = call_func2(p_basic_ios_char_rdbuf_set, ios, NULL);
+    ok(!ret, "ret = %p\n", ret);
+    CHECK_IOS(&is, NULL, IOSTATE_badbit, 'x', NULL);
+
+    call_func1(p_basic_istream_char_vbase_dtor, &is);
+    call_func1(p_basic_streambuf_char_dtor, &sb2);
+    call_func1(p_basic_streambuf_char_dtor, &sb1);
+}
+
 START_TEST(msvcp140)
 {
     if(!init()) return;
@@ -2709,5 +2763,6 @@ START_TEST(msvcp140)
     test_codecvt_char16();
     test_thread_library_reference();
     test_stream_move();
+    test_ios_set_rdbuf();
     FreeLibrary(msvcp);
 }
