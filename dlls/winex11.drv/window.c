@@ -2053,6 +2053,7 @@ static void set_xembed_flags( struct x11drv_win_data *data, unsigned long flags 
 
 static HWND get_visible_predecessor( HWND hwnd );
 static void window_restack_below( struct x11drv_win_data *data, Window sibling );
+static void raise_predecessors( struct x11drv_win_data *data );
 
 /* whether set_style_hints() makes hwnd a group transient (WM_TRANSIENT_FOR = root) instead of transient for its owner */
 static BOOL is_owned_appwindow( HWND hwnd )
@@ -2869,45 +2870,18 @@ static void update_zorder_transient( struct x11drv_win_data *data, HWND prev )
 void net_client_list_stacking_notify(void)
 {
     struct x11drv_win_data *data;
-    unsigned long i, count, remaining, idx_window = ~0ul, idx_sibling = ~0ul;
-    Window sibling, *list = NULL;
     HWND foreground, prev;
-    Display *display;
-    int format;
-    Atom type;
 
     if (is_virtual_desktop()) return;
     if (!(foreground = NtUserGetForegroundWindow())) return;
     if (NtUserGetWindowThread( foreground, NULL ) != GetCurrentThreadId()) return;
 
-    prev = get_visible_predecessor( foreground );
-    if (!prev || !(sibling = X11DRV_get_whole_window( prev ))) return;
+    if (!(prev = get_visible_predecessor( foreground ))) return;
 
     if (!(data = get_win_data( foreground ))) return;
-    if (!data->whole_window || !data->managed || data->embedded || sibling == data->whole_window) goto done;
+    if (!data->whole_window || !data->managed || data->embedded) goto done;
     update_zorder_transient( data, prev );
-    /* only when X and win32 agree on the active window: right after a click the win32
-     * foreground still lags behind, the activation path takes care of that case */
-    if (x11drv_thread_data()->current_state.net_active_window != data->whole_window) goto done;
-
-    display = data->display;
-    if (XGetWindowProperty( display, DefaultRootWindow( display ), x11drv_atom(_NET_CLIENT_LIST_STACKING), 0,
-                            65536 / sizeof(Window), False, XA_WINDOW, &type, &format, &count,
-                            &remaining, (unsigned char **)&list ))
-        goto done;
-    if (type == XA_WINDOW && format == 32)
-    {
-        for (i = 0; i < count; i++) /* bottom-to-top */
-        {
-            if (list[i] == data->whole_window) idx_window = i;
-            else if (list[i] == sibling) idx_sibling = i;
-        }
-    }
-    XFree( list );
-    if (idx_window == ~0ul || idx_sibling == ~0ul || idx_window < idx_sibling) goto done;
-
-    TRACE( "window %p/%lx stacked above win32 predecessor %p/%lx, restacking\n", foreground, data->whole_window, prev, sibling );
-    window_restack_below( data, sibling );
+    raise_predecessors( data );
 
 done:
     release_win_data( data );
@@ -3051,6 +3025,24 @@ void make_window_embedded( struct x11drv_win_data *data )
 }
 
 
+static void send_net_restack_window( Display *display, Window window, Window sibling, int detail )
+{
+    XEvent xev = {0};
+
+    xev.xclient.type = ClientMessage;
+    xev.xclient.window = window;
+    xev.xclient.message_type = x11drv_atom(_NET_RESTACK_WINDOW);
+    xev.xclient.serial = 0;
+    xev.xclient.display = display;
+    xev.xclient.send_event = True;
+    xev.xclient.format = 32;
+    xev.xclient.data.l[0] = sibling ? 1 : 2; /* source indication: normal application, or pager */
+    xev.xclient.data.l[1] = sibling;
+    xev.xclient.data.l[2] = detail;
+    XSendEvent( display, root_window, False, SubstructureRedirectMask | SubstructureNotifyMask, &xev );
+}
+
+
 /***********************************************************************
  *     window_restack_below
  *
@@ -3063,25 +3055,84 @@ void make_window_embedded( struct x11drv_win_data *data )
  */
 static void window_restack_below( struct x11drv_win_data *data, Window sibling )
 {
-    XEvent xev = {0};
-
     if (!data->whole_window || !data->managed || data->embedded) return;
     if (data->pending_state.wm_state == WithdrawnState) return; /* the window manager doesn't know the window yet */
     if (sibling == data->whole_window) return;
 
-    xev.xclient.type = ClientMessage;
-    xev.xclient.window = data->whole_window;
-    xev.xclient.message_type = x11drv_atom(_NET_RESTACK_WINDOW);
-    xev.xclient.serial = 0;
-    xev.xclient.display = data->display;
-    xev.xclient.send_event = True;
-    xev.xclient.format = 32;
-    xev.xclient.data.l[0] = 1; /* source indication: normal application */
-    xev.xclient.data.l[1] = sibling;
-    xev.xclient.data.l[2] = Below;
-
     TRACE( "window %p/%lx, requesting restack below %lx\n", data->hwnd, data->whole_window, sibling );
-    XSendEvent( data->display, root_window, False, SubstructureRedirectMask | SubstructureNotifyMask, &xev );
+    send_net_restack_window( data->display, data->whole_window, sibling, Below );
+}
+
+
+/***********************************************************************
+ *     raise_predecessors
+ *
+ * The window manager raised the active window on its own.  Ask it to raise the windows
+ * of this process that win32 has above that window as well, if one of them is stacked
+ * below it.
+ *
+ * Lowering the window below its predecessor instead takes it away from the user:
+ * KWin applies a restack request to an internal order, in which the predecessor still
+ * has the place where it was last raised itself, whatever is shown because of
+ * WM_TRANSIENT_FOR.  The window lands there, behind every window of another
+ * application that came to the front since (giang17/wine issue 41).  And a request to
+ * put the predecessor directly above the window must not be repeated: KWin 5 drops it
+ * to the bottom when it is there already.  A raise without a sibling is safe to repeat.
+ * KWin only takes that from a pager, and it is sent once per user input until the
+ * stacking shows its effect.
+ *
+ * Windows with WM_TRANSIENT_FOR follow the window they are transient for.
+ */
+static void raise_predecessors( struct x11drv_win_data *data )
+{
+    unsigned long i, count, remaining, idx_window = ~0ul;
+    struct x11drv_win_data *prev_data;
+    Window window, *list = NULL;
+    BOOL raise = FALSE;
+    int format;
+    HWND prev;
+    Atom type;
+
+    if (!data->whole_window || !data->managed || data->embedded) return;
+    /* only when X and win32 agree on the active window: the window manager raises it once more when
+     * it handles an activation request, net_active_window_notify() gets here when that is done */
+    if (x11drv_thread_data()->current_state.net_active_window != data->whole_window) return;
+
+    if (XGetWindowProperty( data->display, DefaultRootWindow( data->display ), x11drv_atom(_NET_CLIENT_LIST_STACKING),
+                            0, 65536 / sizeof(CARD32), False, XA_WINDOW, &type, &format, &count,
+                            &remaining, (unsigned char **)&list ))
+        return;
+    if (type != XA_WINDOW || format != 32) count = 0;
+    for (i = 0; i < count; i++) /* bottom-to-top */
+        if (list[i] == data->whole_window) idx_window = i;
+    if (idx_window == ~0ul) goto done;
+
+    for (prev = NtUserGetWindowRelative( data->hwnd, GW_HWNDPREV ); prev;
+         prev = NtUserGetWindowRelative( prev, GW_HWNDPREV ))
+    {
+        if ((NtUserGetWindowLongW( prev, GWL_STYLE ) & (WS_VISIBLE | WS_MINIMIZE)) != WS_VISIBLE) continue;
+        if (NtUserGetWindowRelative( prev, GW_OWNER ) && !is_owned_appwindow( prev )) continue;
+        if (!(prev_data = get_win_data( prev ))) continue; /* not a window of this process */
+        window = prev_data->managed && !prev_data->embedded ? prev_data->whole_window : 0;
+        if (window && prev_data->zorder_transient_for == data->whole_window) window = 0;
+        release_win_data( prev_data );
+
+        for (i = 0; window && i < count; i++) if (list[i] == window) break;
+        if (!window || i == count) continue;
+        if (!raise)
+        {
+            if (i > idx_window) continue;
+            if (data->raise_pending && data->raise_user_time == data->user_time) goto done;
+            raise = TRUE; /* and all the windows above it, to keep their order */
+        }
+        TRACE( "window %p/%lx, requesting raise of %p/%lx\n", data->hwnd, data->whole_window, prev, window );
+        send_net_restack_window( data->display, window, 0, Above );
+    }
+    data->raise_pending = raise;
+    data->raise_user_time = data->user_time;
+
+done:
+    if (list) XFree( list );
 }
 
 
@@ -3094,8 +3145,8 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags, 
 {
     DWORD style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
     DWORD ex_style = NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE );
+    BOOL above = FALSE, raise_above = FALSE;
     RECT new_rect, window_rect;
-    BOOL above = FALSE;
     Window sibling = 0;
 
     if (data->managed && ((style & WS_MINIMIZE) || data->desired_state.wm_state == IconicState)) return;
@@ -3112,9 +3163,18 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags, 
         /* for managed windows the sibling-relative order goes out as _NET_RESTACK_WINDOW instead;
          * the window's own popups are no sibling there, the window manager keeps them above
          * (an unmanaged window must not be raised over them, so they still count for "top") */
-        else if (data->managed && (prev = get_visible_predecessor( data->hwnd )))
-            sibling = X11DRV_get_whole_window( prev );
+        else if (data->managed) prev = get_visible_predecessor( data->hwnd );
         update_zorder_transient( data, prev );
+        if (prev && data->managed)
+        {
+            /* after a raise by the window manager the windows above follow; so do those it keeps above by
+             * itself (group transients, tool windows from update_zorder_transient), for any Z-order change */
+            if ((swp_flags & SWP_WINE_ZORDER_SYNC) || is_owned_by( prev, data->hwnd ) ||
+                prev == data->zorder_transient_child)
+                raise_above = TRUE;
+            else
+                sibling = X11DRV_get_whole_window( prev );
+        }
     }
 
     set_size_hints( data, style );
@@ -3141,7 +3201,8 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags, 
                                         window_rect.top - old_rects->window.top );
 
     window_set_config( data, new_rect, above );
-    if (sibling) window_restack_below( data, sibling );
+    if (raise_above) raise_predecessors( data );
+    else if (sibling) window_restack_below( data, sibling );
 }
 
 
