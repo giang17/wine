@@ -1321,15 +1321,18 @@ TOOLTIPS_GetBubbleSize (const TOOLTIPS_INFO *infoPtr, const TTTOOLINFOW *lpToolI
 static LRESULT
 TOOLTIPS_GetCurrentToolT (const TOOLTIPS_INFO *infoPtr, TTTOOLINFOW *ti, BOOL isW)
 {
+    /* the tool of a tracking tooltip is the current one as well */
+    INT nTool = infoPtr->bTrackActive ? infoPtr->nTrackTool : infoPtr->nCurrentTool;
+
     if (ti) {
         if (ti->cbSize < TTTOOLINFOW_V1_SIZE)
             return FALSE;
 
-        if (infoPtr->nCurrentTool != -1)
-            TOOLTIPS_CopyInfoT (infoPtr, infoPtr->nCurrentTool, ti, isW);
+        if (nTool != -1)
+            TOOLTIPS_CopyInfoT (infoPtr, nTool, ti, isW);
     }
 
-    return infoPtr->nCurrentTool != -1;
+    return nTool != -1;
 }
 
 

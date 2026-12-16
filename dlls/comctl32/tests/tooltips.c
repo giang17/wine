@@ -919,7 +919,7 @@ static void test_track(void)
 static void test_track_hide(void)
 {
     static WCHAR text1[] = L"text 1", text2[] = L"text 2";
-    TTTOOLINFOW info1 = { 0 }, info2;
+    TTTOOLINFOW info = { 0 }, info1 = { 0 }, info2;
     HWND parent, tt;
     LRESULT res;
 
@@ -948,12 +948,21 @@ static void test_track_hide(void)
     ok(res, "adding the tool to the tooltip failed\n");
     SendMessageW(tt, TTM_TRACKPOSITION, 0, MAKELPARAM(10, 10));
 
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+
     /* Deactivating the tooltip hides it and ends the tracking. */
     SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
     ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+    info.cbSize = TTTOOLINFOW_V1_SIZE;
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, (LPARAM)&info);
+    ok(res, "Expected a current tool.\n");
+    ok(info.uId == 2, "Got unexpected id %Iu.\n", info.uId);
     SendMessageW(tt, TTM_ACTIVATE, FALSE, 0);
     flush_events(500); /* version 6 fades out */
     ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
     SendMessageW(tt, TTM_ACTIVATE, TRUE, 0);
     ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
 
