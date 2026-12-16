@@ -3030,6 +3030,19 @@ This is the recommended branch. What it changes, by subsystem:
   their own window and reparent it into the host (yabridge, FL Studio's `ilbridge.exe`)
   render into a window of their own process and take the unchanged path; the test case for
   that (`test_other_process_parent()`) gives the same results before and after (issue 464)
+- **win32u / winex11 / winewayland**: backport of dd5f1b7ef90, 8ca623237ee and 022c1ed06cb from
+  Wine 11.19 (Rémi Bernon): the EGL backend offers each double-buffered pixel format a second
+  time as sRGB-capable. Before, `wglChoosePixelFormatARB()` with
+  `WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB = 1` returned no format at all, and a program that
+  insists on one got no OpenGL context (Euro Truck Simulator 2, WineHQ bug 60343). A test
+  program that asks for 8 alpha bits and sRGB gets 21 formats on the NVIDIA driver and 6 on
+  llvmpipe instead of 0, and a 3.2 core context, 64- and 32-bit; without the sRGB request it
+  gets the same first format as before. One change of the fork on top: winex11 built the
+  attribute list with `EGL_GL_COLORSPACE_SRGB` and passed NULL, as Wine 12.0-rc2 does; with the
+  list the default framebuffer reports `GL_SRGB` as its colour encoding on NVIDIA instead of
+  `GL_LINEAR`. Every sRGB window format can be made current on X11, 75 on NVIDIA and 50 on
+  llvmpipe; on winewayland with NVIDIA 35 of 91 cannot, all of them 16-bit ones, and the same 35
+  fail without sRGB. Wine's `opengl32` test: 0 failures (issue 749)
 - **win32u / winex11**: backport of the commit of upstream merge request 12489 (Jason A.
   Donenfeld, `4d351f5d3cd`, not merged as of 15.11.2026): the driver gets a `pFlushDisplay`
   entry, `XFlush( gdi_display )` in winex11, that win32u calls when it flushes the window
