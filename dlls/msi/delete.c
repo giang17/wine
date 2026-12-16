@@ -35,19 +35,6 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(msidb);
 
-
-/*
- * Code to delete rows from a table.
- *
- * We delete rows by blanking them out rather than trying to remove the row.
- * This appears to be what the native MSI does (or tries to do). For the query:
- *
- * delete from Property
- *
- * some non-zero entries are left in the table by native MSI.  I'm not sure if
- * that's a bug in the way I'm running the query, or a just a bug.
- */
-
 struct delete_view
 {
     MSIVIEW        view;
@@ -93,9 +80,10 @@ static UINT DELETE_execute( struct tagMSIVIEW *view, MSIRECORD *record )
 
     TRACE("deleting %d rows\n", rows);
 
-    /* blank out all the rows that match */
-    for ( i=0; i<rows; i++ )
-        dv->table->ops->delete_row( dv->table, i );
+    /* Deleting a row moves the ones after it up, so start with the last one. The rows that a
+     * WHERE clause selected keep the numbers they had when it was executed. */
+    for (i = rows; i > 0; i--)
+        dv->table->ops->delete_row( dv->table, i - 1 );
 
     return ERROR_SUCCESS;
 }
