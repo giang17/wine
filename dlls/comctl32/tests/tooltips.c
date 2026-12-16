@@ -948,6 +948,22 @@ static void test_track_hide(void)
     ok(res, "adding the tool to the tooltip failed\n");
     SendMessageW(tt, TTM_TRACKPOSITION, 0, MAKELPARAM(10, 10));
 
+    /* Deactivating the tooltip hides it and ends the tracking. */
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+    SendMessageW(tt, TTM_ACTIVATE, FALSE, 0);
+    flush_events(500); /* version 6 fades out */
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_ACTIVATE, TRUE, 0);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+
+    /* A deactivated tooltip is not shown. */
+    SendMessageW(tt, TTM_ACTIVATE, FALSE, 0);
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_ACTIVATE, TRUE, 0);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+
     /* Deleting another tool keeps the tracking tooltip. */
     SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
     ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
