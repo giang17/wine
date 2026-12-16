@@ -88,6 +88,7 @@ enum d2d_brush_type
     D2D_BRUSH_TYPE_RADIAL,
     D2D_BRUSH_TYPE_BITMAP,
     D2D_BRUSH_TYPE_IMAGE,
+    D2D_BRUSH_TYPE_GLYPH_MASK, /* Internal, only as an opacity brush; see d2d_glyph_mask_write_buffer(). */
     D2D_BRUSH_TYPE_COUNT,
 };
 
@@ -212,6 +213,11 @@ struct d2d_brush_cb
             BOOL ignore_alpha;
             float source_left, source_top, source_right, source_bottom;
         } bitmap;
+        struct
+        {
+            unsigned int offset, width, height, pitch;
+            float left, top, scale_x, scale_y;
+        } glyph_mask;
     } u;
 };
 
@@ -381,6 +387,15 @@ struct d2d_glyph_mask
     size_t coverage_size;
     BYTE *data;                   /* The plane as it is uploaded, with a spare column and row. */
     size_t data_size;
+
+    /* The ring buffer the planes go into instead of the bitmap, see
+     * d2d_glyph_mask_write_buffer(). */
+    ID3D11Buffer *buffer;
+    ID3D11ShaderResourceView *buffer_view;
+    struct d2d_brush *buffer_brush;
+    unsigned int buffer_size;
+    unsigned int buffer_used;
+    BOOL no_buffer;
 };
 
 struct d2d_device_context
@@ -667,6 +682,12 @@ struct d2d_brush
             D2D1_INTERPOLATION_MODE interpolation_mode;
             D2D1_RECT_F source_rect;
         } image;
+        struct
+        {
+            ID3D11ShaderResourceView *view;
+            unsigned int offset, width, height, pitch;
+            float left, top, scale_x, scale_y;
+        } glyph_mask;
     } u;
 };
 
