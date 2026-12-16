@@ -3211,6 +3211,23 @@ This is the recommended branch. What it changes, by subsystem:
   drivers. Checked in Studio Pro 8, Serum 2, with the d3d10core and d3d11 tests and with 60
   Direct2D pictures that are byte-identical. How much an application gains was not measured
   (issue 747)
+- **d2d1 / wined3d**: the masks of glyph runs go into a ring buffer that the pixel shader reads,
+  no longer into a texture. Each run used to upload its mask and then draw, and the card waited
+  at every change from an upload to a draw, about 5 us with the NVIDIA driver, wherever in the
+  texture the mask went. The buffer is written with `D3D11_MAP_WRITE_NO_OVERWRITE`, which
+  wined3d serves from mapped memory without a command in between. For that wined3d no longer
+  replaces the buffer object of a buffer with itself after such a map: D3D10 and D3D11 map the
+  whole buffer, so every map invalidated all the views of it, and with that the ring took 28.8 ms
+  per frame. 1420 small text draws into an HWND render target take 7.5 ms per frame for 15.4 ms in
+  a 64-bit process and 11.8 ms for 16.4 ms in a 32-bit one (RTX 2000 Ada, driver 580.196.07).
+  In vatSys a repaint of 20 or 40 flight strips takes about 6.2 ms for 10.3 ms, and scrolling them
+  the same; while the window is resized a repaint takes 22.6 ms for 20.6 ms, with less CPU
+  time of the whole process. Studio Pro 8 and Serum 2 draw little text this way and gain nothing
+  to speak of. Both are identical to the pixel, and so are 120 pictures of text on llvmpipe; the
+  d2d1, ddraw, d3d8, d3d9, d3d10core and d3d11 tests give the same results before and after. On
+  the NVIDIA card single pixels of crowded pictures differ by one step of 255, less than the
+  build before differs from itself with other pictures drawn first.
+  `WINE_D2D_GLYPH_BUFFER=0` brings the texture back (issue 748)
 - **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
   contexts from it on the command stream thread, before it is destroyed. A context keeps a
   pointer to the swap chain it last drew to and takes it from the texture whenever it is
