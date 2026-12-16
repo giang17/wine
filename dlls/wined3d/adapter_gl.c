@@ -862,6 +862,22 @@ static BOOL match_no_independent_bit_depths(const struct wined3d_gl_info *gl_inf
     return status != GL_FRAMEBUFFER_COMPLETE;
 }
 
+/* Context activation is done by the caller. */
+static BOOL match_slow_client_storage(const struct wined3d_gl_info *gl_info,
+        struct wined3d_caps_gl_ctx *ctx, const char *gl_renderer, enum wined3d_gl_vendor gl_vendor,
+        enum wined3d_pci_vendor card_vendor, enum wined3d_pci_device device)
+{
+    /* A draw takes about 0.6 us more on the GPU for each vertex attribute that
+     * glVertexAttribPointer() has pointed into a buffer with
+     * GL_CLIENT_STORAGE_BIT. The buffer is in system memory either way.
+     *
+     * Under WoW64 opengl32 allocates the storage through Vulkan. The OpenGL
+     * driver doesn't see the flag then, and without it the storage would go to
+     * the part of the video memory that the CPU can map, which may be as small
+     * as 256 MiB for all processes. */
+    return gl_vendor == GL_VENDOR_NVIDIA && sizeof(void *) >= sizeof(uint64_t);
+}
+
 static void quirk_apple_glsl_constants(struct wined3d_gl_info *gl_info)
 {
     /* MacOS needs uniforms for relative addressing offsets. This can
@@ -987,6 +1003,11 @@ static void quirk_broken_viewport_subpixel_bits(struct wined3d_gl_info *gl_info)
 static void quirk_no_independent_bit_depths(struct wined3d_gl_info *gl_info)
 {
     gl_info->quirks |= WINED3D_QUIRK_NO_INDEPENDENT_BIT_DEPTHS;
+}
+
+static void quirk_slow_client_storage(struct wined3d_gl_info *gl_info)
+{
+    gl_info->quirks |= WINED3D_QUIRK_SLOW_CLIENT_STORAGE;
 }
 
 static const struct wined3d_gpu_description *query_gpu_description(const struct wined3d_gl_info *gl_info,
@@ -1115,6 +1136,11 @@ static void fixup_extensions(struct wined3d_gl_info *gl_info, struct wined3d_cap
             match_no_independent_bit_depths,
             quirk_no_independent_bit_depths,
             "No support for MRT with independent bit depths"
+        },
+        {
+            match_slow_client_storage,
+            quirk_slow_client_storage,
+            "NVIDIA slow client storage"
         },
     };
 
