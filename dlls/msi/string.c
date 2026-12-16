@@ -574,7 +574,13 @@ end:
     return st;
 }
 
-UINT msi_save_string_table( const string_table *st, IStorage *storage, UINT *bytes_per_strref )
+/* size of a string reference in the table streams of a database saved with this string table */
+UINT msi_get_string_ref_size( const string_table *st )
+{
+    return max_persistent( st ) > 0xffff ? LONG_STR_BYTES : sizeof(USHORT);
+}
+
+UINT msi_save_string_table( const string_table *st, IStorage *storage )
 {
     UINT i, datasize = 0, poolsize = 0, sz, used, r, codepage, n, count;
     UINT ret = ERROR_FUNCTION_FAILED;
@@ -605,13 +611,7 @@ UINT msi_save_string_table( const string_table *st, IStorage *storage, UINT *byt
     codepage = st->codepage;
     pool[0] = codepage & 0xffff;
     pool[1] = codepage >> 16;
-    if (count > 0xffff)
-    {
-        pool[1] |= 0x8000;
-        *bytes_per_strref = LONG_STR_BYTES;
-    }
-    else
-        *bytes_per_strref = sizeof(USHORT);
+    if (msi_get_string_ref_size( st ) == LONG_STR_BYTES) pool[1] |= 0x8000;
 
     n = 1;
     for (i = 1; i < count; i++)

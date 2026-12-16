@@ -5834,6 +5834,130 @@ static void test_stringpoolflag(void)
     DeleteFileA(msifile);
 }
 
+static void insert_string_rows(MSIHANDLE hdb, const char *table, UINT first, UINT last)
+{
+    MSIHANDLE hview, hrec;
+    char buffer[64];
+    UINT i, r;
+
+    sprintf(buffer, "INSERT INTO `%s` (`K`, `V`) VALUES (?, ?)", table);
+    r = MsiDatabaseOpenViewA(hdb, buffer, &hview);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    hrec = MsiCreateRecord(2);
+
+    for (i = first; i < last; i++)
+    {
+        sprintf(buffer, "%s%05u", table, i);
+        MsiRecordSetStringA(hrec, 1, buffer);
+        sprintf(buffer, "%s value %05u", table, i);
+        MsiRecordSetStringA(hrec, 2, buffer);
+        if ((r = MsiViewExecute(hview, hrec))) break;
+    }
+    ok(r == ERROR_SUCCESS, "row %u: got %u\n", i, r);
+
+    MsiCloseHandle(hrec);
+    MsiViewClose(hview);
+    MsiCloseHandle(hview);
+}
+
+#define check_string_rows(a, b, c) check_string_rows_(__LINE__, a, b, c)
+static void check_string_rows_(int line, MSIHANDLE hdb, const char *table, UINT count)
+{
+    UINT r, i, rows = 0, bad = 0;
+    char buffer[64], expect[64];
+    MSIHANDLE hview, hrec;
+    DWORD size;
+
+    sprintf(buffer, "SELECT `K`, `V` FROM `%s`", table);
+    r = MsiDatabaseOpenViewA(hdb, buffer, &hview);
+    ok_(__FILE__, line)(r == ERROR_SUCCESS, "%s: got %u\n", table, r);
+    r = MsiViewExecute(hview, 0);
+    ok_(__FILE__, line)(r == ERROR_SUCCESS, "%s: got %u\n", table, r);
+
+    while (!MsiViewFetch(hview, &hrec))
+    {
+        size = sizeof(buffer);
+        r = MsiRecordGetStringA(hrec, 1, buffer, &size);
+        if (r || strncmp(buffer, table, strlen(table))) bad++;
+        else
+        {
+            i = atoi(buffer + strlen(table));
+            sprintf(expect, "%s value %05u", table, i);
+            size = sizeof(buffer);
+            r = MsiRecordGetStringA(hrec, 2, buffer, &size);
+            if (r || strcmp(buffer, expect)) bad++;
+        }
+        rows++;
+        MsiCloseHandle(hrec);
+    }
+    ok_(__FILE__, line)(rows == count, "%s: got %u rows, expected %u\n", table, rows, count);
+    ok_(__FILE__, line)(!bad, "%s: %u bad rows\n", table, bad);
+
+    MsiViewClose(hview);
+    MsiCloseHandle(hview);
+}
+
+static void test_string_reference_size(void)
+{
+    MSIHANDLE hdb;
+    UINT r;
+
+    r = MsiOpenDatabaseW(msifileW, MSIDBOPEN_CREATE, &hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    r = run_query(hdb, 0, "CREATE TABLE `Keep` (`K` CHAR(72) NOT NULL, `V` CHAR(72) PRIMARY KEY `K`)");
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    r = run_query(hdb, 0, "CREATE TABLE `Late` (`K` CHAR(72) NOT NULL, `V` CHAR(72) PRIMARY KEY `K`)");
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    r = run_query(hdb, 0, "CREATE TABLE `Grow` (`K` CHAR(72) NOT NULL, `V` CHAR(72) PRIMARY KEY `K`)");
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    insert_string_rows(hdb, "Keep", 0, 3000);
+    insert_string_rows(hdb, "Late", 0, 3);
+    insert_string_rows(hdb, "Grow", 0, 20000);
+    r = MsiDatabaseCommit(hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    MsiCloseHandle(hdb);
+
+    /* More than 0xffff strings make every string reference one byte longer. Only one
+     * of the tables is used before the commit that gets there. */
+    r = MsiOpenDatabaseW(msifileW, MSIDBOPEN_TRANSACT, &hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    insert_string_rows(hdb, "Grow", 20000, 35000);
+    r = MsiDatabaseCommit(hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+
+    /* the same handle */
+    check_string_rows(hdb, "Late", 3);
+    insert_string_rows(hdb, "Late", 3, 5);
+    r = MsiDatabaseCommit(hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    MsiCloseHandle(hdb);
+
+    r = MsiOpenDatabaseW(msifileW, MSIDBOPEN_TRANSACT, &hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    check_string_rows(hdb, "Grow", 35000);
+    check_string_rows(hdb, "Keep", 3000);
+    check_string_rows(hdb, "Late", 5);
+    MsiCloseHandle(hdb);
+
+    /* and back */
+    r = MsiOpenDatabaseW(msifileW, MSIDBOPEN_TRANSACT, &hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    r = run_query(hdb, 0, "DELETE FROM `Grow`");
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    r = MsiDatabaseCommit(hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    MsiCloseHandle(hdb);
+
+    r = MsiOpenDatabaseW(msifileW, MSIDBOPEN_READONLY, &hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    check_string_rows(hdb, "Grow", 0);
+    check_string_rows(hdb, "Keep", 3000);
+    check_string_rows(hdb, "Late", 5);
+    MsiCloseHandle(hdb);
+
+    DeleteFileA(msifile);
+}
+
 static void fill_delete_table(MSIHANDLE hdb)
 {
     char buffer[64];
@@ -9562,6 +9686,7 @@ START_TEST(db)
     test_viewmodify_assign();
     test_stringtable();
     test_stringpoolflag();
+    test_string_reference_size();
     test_delete_rows();
     test_viewmodify_delete();
     test_defaultdatabase();
