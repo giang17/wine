@@ -2806,12 +2806,19 @@ This is the recommended branch. What it changes, by subsystem:
   `TTM_TRACKACTIVATE(TRUE)` showed one on a deactivated control. In WinForms these are
   `ToolTip.Show()` followed by `RemoveAll()`, `SetToolTip(control, null)` or `Active = false`. The
   strip tooltips of the vatSys plug-in OzStrips stayed until the next one was shown; its trace has
-  the tool deleted before the tracking ends (giang17/wine issue 47). Windows 10 sends `TTN_POP` while the tool still exists and hides the window, with
-  version 5.82 and version 6. A test program of twelve message sequences differed from Windows 10
-  in 25 of 49 steps and differs in 3 now, in both versions; the rest is one sequence, tracking a
-  second tool while the first one is shown, which Windows ignores. `TTM_POP` hides a tracking
-  tooltip since April (`d9e0e588582`, VSTGUI plug-ins such as Serum 2), confirmed by the same
-  measurement. The comctl32 `tooltips` test covers both and passes on x86_64 and i386 (issue 743)
+  the tool deleted before the tracking ends (giang17/wine issue 47).
+  `TTM_GETCURRENTTOOL` returns the tracked tool, also during `TTN_SHOW`, `TTN_POP` and
+  `WM_WINDOWPOSCHANGING`. Without it `ToolTip.Show(text, control, point)` on a control that has no
+  text from `SetToolTip()` appeared next to the pointer instead of at the point, and the `Popup`
+  event was never raised. A changed text (`TTM_UPDATETIPTEXT`, `TTM_SETTOOLINFO`) is shown at once
+  and not with the next change of the position; without a text the tracking ends.
+  All of it follows Windows 10, version 5.82 and version 6. In the twelve message sequences of a
+  test program that concern showing and hiding, 25 of 49 steps differed and 3 do now, in both
+  versions: tracking a second tool while the first one is shown, which Windows ignores. `TTM_POP`
+  hides a tracking tooltip since April (`d9e0e588582`, VSTGUI plug-ins such as Serum 2), confirmed
+  by the same measurement. The comctl32 `tooltips` test covers the changes and passes on
+  Windows 10, x86_64 and i386. Open: with .NET Framework 4.8 such a tooltip without an owner
+  window is given the focus by KWin and hidden by WinForms after about 12 ms (issue 743)
 - **win32u / winex11**: an offscreen Vulkan surface (a child window presenting through DXVK or
   vkd3d) shows the frame it has just presented, not the one before. Such a surface reaches the
   top-level through a copy of its composite-redirected client window right after the host
