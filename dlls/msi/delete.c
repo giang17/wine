@@ -80,8 +80,10 @@ static UINT DELETE_execute( struct tagMSIVIEW *view, MSIRECORD *record )
 
     TRACE("deleting %u rows\n", rows);
 
-    for (i = 0; i < rows; i++)
-        dv->table->ops->delete_row( dv->table, 0 );
+    /* Deleting a row moves the ones after it up, so start with the last one. The rows that a
+     * WHERE clause selected keep the numbers they had when it was executed. */
+    for (i = rows; i > 0; i--)
+        dv->table->ops->delete_row( dv->table, i - 1 );
 
     return ERROR_SUCCESS;
 }

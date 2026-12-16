@@ -5834,6 +5834,74 @@ static void test_stringpoolflag(void)
     DeleteFileA(msifile);
 }
 
+static void fill_delete_table(MSIHANDLE hdb)
+{
+    char buffer[64];
+    UINT i, r;
+
+    r = run_query(hdb, 0, "CREATE TABLE `T` (`A` SHORT NOT NULL, `B` SHORT PRIMARY KEY `A`)");
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+    for (i = 1; i <= 8; i++)
+    {
+        sprintf(buffer, "INSERT INTO `T` (`A`, `B`) VALUES (%u, %u)", i, i % 2);
+        r = run_query(hdb, 0, buffer);
+        ok(r == ERROR_SUCCESS, "got %u\n", r);
+    }
+}
+
+static void test_delete_rows(void)
+{
+    static const struct
+    {
+        const char *query;
+        const char *left;
+    }
+    tests[] =
+    {
+        { "DELETE FROM `T` WHERE `B` = 1", " 2 4 6 8" },
+        { "DELETE FROM `T` WHERE `B` = 0", " 1 3 5 7" },
+        { "DELETE FROM `T` WHERE `A` > 3 AND `A` < 7", " 1 2 3 7 8" },
+        { "DELETE FROM `T` WHERE `A` = 8", " 1 2 3 4 5 6 7" },
+        { "DELETE FROM `T` WHERE `A` = 9", " 1 2 3 4 5 6 7 8" },
+        { "DELETE FROM `T`", "" },
+    };
+    MSIHANDLE hdb, hview, hrec;
+    char buffer[64];
+    UINT i, r;
+
+    r = MsiOpenDatabaseW(msifileW, MSIDBOPEN_CREATE, &hdb);
+    ok(r == ERROR_SUCCESS, "got %u\n", r);
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        winetest_push_context("%s", tests[i].query);
+        fill_delete_table(hdb);
+        r = run_query(hdb, 0, tests[i].query);
+        ok(r == ERROR_SUCCESS, "got %u\n", r);
+
+        r = MsiDatabaseOpenViewA(hdb, "SELECT `A` FROM `T` ORDER BY `A`", &hview);
+        ok(r == ERROR_SUCCESS, "got %u\n", r);
+        r = MsiViewExecute(hview, 0);
+        ok(r == ERROR_SUCCESS, "got %u\n", r);
+        buffer[0] = 0;
+        while (!MsiViewFetch(hview, &hrec))
+        {
+            sprintf(buffer + strlen(buffer), " %d", MsiRecordGetInteger(hrec, 1));
+            MsiCloseHandle(hrec);
+        }
+        ok(!strcmp(buffer, tests[i].left), "got rows%s, expected%s\n", buffer, tests[i].left);
+        MsiViewClose(hview);
+        MsiCloseHandle(hview);
+
+        r = run_query(hdb, 0, "DROP TABLE `T`");
+        ok(r == ERROR_SUCCESS, "got %u\n", r);
+        winetest_pop_context();
+    }
+
+    MsiCloseHandle(hdb);
+    DeleteFileA(msifile);
+}
+
 static void test_viewmodify_delete(void)
 {
     MSIHANDLE hdb = 0, hview = 0, hrec = 0;
@@ -9494,6 +9562,7 @@ START_TEST(db)
     test_viewmodify_assign();
     test_stringtable();
     test_stringpoolflag();
+    test_delete_rows();
     test_viewmodify_delete();
     test_defaultdatabase();
     test_order();
