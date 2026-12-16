@@ -30,10 +30,12 @@
 #include "config.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
 #include <sys/socket.h>
+#include <time.h>
 #ifdef HAVE_SYS_UN_H
 #include <sys/un.h>
 #endif
@@ -198,6 +200,12 @@ struct gl_drawable
 {
     struct opengl_drawable         base;
     GLXDrawable                    drawable;     /* drawable for rendering with GL */
+
+    /* offscreen EGL swaps, see x11drv_egl_surface_swap() */
+    int                            egl_interval; /* interval set on the EGL surface, -1 if none was set yet */
+    ULONGLONG                      frame_time;   /* duration of a frame on the monitor of the window, in ns */
+    ULONGLONG                      frame_check;  /* time at which frame_time has to be queried again */
+    ULONGLONG                      next_frame;   /* time before which the next swap doesn't return */
 };
 
 static struct gl_drawable *impl_from_opengl_drawable( struct opengl_drawable *base )
@@ -638,6 +646,7 @@ static BOOL x11drv_egl_surface_create( HWND hwnd, int format, struct opengl_draw
     gl = opengl_drawable_create( sizeof(*gl), &x11drv_egl_surface_funcs, format, client );
     client_surface_release( client );
     if (!gl) return FALSE;
+    gl->egl_interval = -1;
     gl->base.buffer_map[0] = GL_BACK_LEFT;
     gl->base.buffer_map[1] = GL_BACK_RIGHT;
     gl->base.buffer_map[GL_FRONT - GL_FRONT_LEFT] = GL_BACK;
@@ -1630,11 +1639,83 @@ static void x11drv_egl_surface_destroy( struct opengl_drawable *base )
     TRACE( "drawable %s\n", debugstr_opengl_drawable( base ) );
 }
 
+static ULONGLONG get_monotonic_time(void)
+{
+    struct timespec ts;
+
+    clock_gettime( CLOCK_MONOTONIC, &ts );
+    return ts.tv_sec * (ULONGLONG)1000000000 + ts.tv_nsec;
+}
+
+/* The interval the application asked for, 1 if it didn't. */
+static int get_swap_interval( const struct gl_drawable *gl )
+{
+    return gl->base.interval == INT_MIN ? 1 : abs( gl->base.interval );
+}
+
+/* An offscreen drawable is swapped without an interval, see x11drv_egl_surface_swap(). */
+static void set_egl_swap_interval( struct gl_drawable *gl, BOOL offscreen )
+{
+    int interval = offscreen ? 0 : get_swap_interval( gl );
+
+    if (gl->egl_interval == interval) return;
+    funcs->p_eglSwapInterval( egl->display, interval );
+    gl->egl_interval = interval;
+}
+
+static ULONGLONG get_window_frame_time( HWND hwnd )
+{
+    MONITORINFOEXW info = {.cbSize = sizeof(info)};
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+    UNICODE_STRING device;
+    HMONITOR monitor;
+
+    if ((monitor = NtUserMonitorFromWindow( hwnd, MONITOR_DEFAULTTOPRIMARY )) &&
+        NtUserGetMonitorInfo( monitor, (MONITORINFO *)&info ))
+    {
+        RtlInitUnicodeString( &device, info.szDevice );
+        if (NtUserEnumDisplaySettings( &device, ENUM_CURRENT_SETTINGS, &mode, 0 ) && mode.dmDisplayFrequency > 1)
+            return 1000000000 / mode.dmDisplayFrequency;
+    }
+    return 1000000000 / 60;
+}
+
+/* Stands in for the swap interval of an offscreen drawable: returns when the
+ * frame after the one that was presented last begins. A drawable that is
+ * swapped on demand, less often than the monitor refreshes, doesn't wait. */
+static void wait_offscreen_frame( struct gl_drawable *gl )
+{
+    ULONGLONG now = get_monotonic_time(), frame;
+    int interval = get_swap_interval( gl );
+    struct timespec ts;
+
+    if (!interval) return;
+
+    if (now >= gl->frame_check)
+    {
+        gl->frame_time = get_window_frame_time( gl->base.client->hwnd );
+        gl->frame_check = now + 1000000000;
+    }
+    frame = gl->frame_time * interval;
+
+    if (now < gl->next_frame)
+    {
+        ts.tv_sec = (gl->next_frame - now) / 1000000000;
+        ts.tv_nsec = (gl->next_frame - now) % 1000000000;
+        while (nanosleep( &ts, &ts ) && errno == EINTR) /* nothing */;
+        gl->next_frame += frame;
+    }
+    else if (now - gl->next_frame < frame) gl->next_frame += frame;
+    else gl->next_frame = now + frame;
+}
+
 static void x11drv_egl_surface_flush( struct opengl_drawable *base, UINT flags )
 {
+    struct gl_drawable *gl = impl_from_opengl_drawable( base );
+
     TRACE( "%s\n", debugstr_opengl_drawable( base ) );
 
-    if (flags & GL_FLUSH_INTERVAL) funcs->p_eglSwapInterval( egl->display, abs( base->interval ) );
+    if (flags & GL_FLUSH_INTERVAL) set_egl_swap_interval( gl, InterlockedCompareExchange( &base->client->offscreen, 0, 0 ) );
     if (!(flags & GL_FLUSH_PRESENT)) return;
 
     if (InterlockedCompareExchange( &base->client->offscreen, 0, 0 ))
@@ -1649,33 +1730,39 @@ static void x11drv_egl_surface_flush( struct opengl_drawable *base, UINT flags )
 static BOOL x11drv_egl_surface_swap( struct opengl_drawable *base )
 {
     struct gl_drawable *gl = impl_from_opengl_drawable( base );
+    BOOL offscreen = InterlockedCompareExchange( &base->client->offscreen, 0, 0 );
 
     TRACE( "%s\n", debugstr_opengl_drawable( base ) );
 
+    /* An offscreen drawable is presented by blitting its client window, and the
+     * blit below reads the window straight after the swap.  What it finds there
+     * depends on the swap interval.  With an interval the swap lands in the
+     * composite-redirected window with the next refresh of the monitor only, and
+     * on NVIDIA nothing that is fast waits for that: in a row of swaps
+     * eglSwapBuffers() blocks until the swap before this one has landed,
+     * glFinish() returns at once, and the blit copied the frame before this one
+     * in 597 of 600 swaps.  Every frame was shown one late, and the last one of a
+     * row not at all until the application drew again (issue 746).
+     * eglWaitClient() does wait for the swap, but takes 17-18 ms for it whatever
+     * the monitor and the interval are, and held FabFilter Pro-Q 4 at 34 instead
+     * of 60 frames per second.
+     *
+     * The interval is of no use here, the window that is swapped isn't on screen.
+     * Swap without one, so that the blit finds the frame (600 of 600) and the
+     * frame is on its way one refresh earlier, and wait for the next frame after
+     * it was presented.  glFinish() is for the black Studio Assistant popup of
+     * issue 308, where the swap had not landed yet either. */
+    set_egl_swap_interval( gl, offscreen );
     funcs->p_eglSwapBuffers( egl->display, gl->base.surface );
 
     if (InterlockedCompareExchange( &base->client->offscreen, 0, 0 ))
     {
-        /* An offscreen drawable is presented by blitting its client window, and the
-         * blit below reads the window straight after the swap.  eglSwapBuffers()
-         * returns before the swap has landed in the composite-redirected window on
-         * NVIDIA - measured with a fence sync right here, the wait takes 3 ms on
-         * average - and the blit then copies what the window held before it, which
-         * after a move offscreen is undefined.  Nothing presents again until the
-         * application draws: the Studio Assistant popup of issue 308 came up black
-         * in half of its openings, healed by hovering a control.
-         *
-         * Wait for the swap, the way the GLX path does with glXWaitForSbcOML(), and
-         * the way the flush path above already does with glFinish().  Not with
-         * eglWaitClient(): on NVIDIA under Xwayland it blocks for 18-19 ms per
-         * swap where glFinish() returns after about 2 ms, and that alone held
-         * FabFilter Pro-Q 4, whose OpenGL editor is a child window and therefore
-         * always offscreen, at 34 instead of 60 frames per second. */
         funcs->p_glFinish();
         XFlush( gdi_display );
     }
 
     client_surface_present( base->client );
+    if (offscreen) wait_offscreen_frame( gl );
     return TRUE;
 }
 
