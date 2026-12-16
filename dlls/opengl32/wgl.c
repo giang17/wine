@@ -212,13 +212,14 @@ static struct handle_entry *get_handle_ptr( struct handle_table *table, HANDLE h
     if (index >= ARRAY_SIZE(table->handles)) return NULL;
     ptr = table->handles + index;
 
-    AcquireSRWLockShared( &table->lock );
-    if (index >= table->count || ULongToHandle( ptr->handle ) != handle)
+    /* Every GL call looks up the current context here, some of them three times. The entries are
+     * never moved, and the callers use them after this returns, so a lock would only cover the
+     * comparison. With the NVIDIA driver it takes as long as the rest of a draw call. */
+    if (ULongToHandle( ReadNoFence( (LONG *)&ptr->handle ) ) != handle)
     {
         RtlSetLastWin32Error( ERROR_INVALID_HANDLE );
-        ptr = NULL;
+        return NULL;
     }
-    ReleaseSRWLockShared( &table->lock );
 
     return ptr;
 }
@@ -301,27 +302,41 @@ BOOL WINAPI wglDestroyPbufferARB( HPBUFFERARB handle )
 struct object_table
 {
     enum object_type    type;                   /* object type of the id table */
-    SRWLOCK             lock;                   /* lock for accessing the table */
+    SRWLOCK             lock;                   /* lock for changing the table, lookups don't need it */
     GLuint            **host_ids[L1_COUNT];     /* client -> host id mapping sparse array */
     GLuint            **client_ids[L1_COUNT];   /* host -> client id mapping sparse array */
     GLuint              min_free;               /* id to start looking for a free slot */
     BOOL                implicit;               /* table allows implicit allocation */
 };
 
+/* may be called without the table lock, the blocks are only freed together with the table */
 static GLuint *find_object_id( GLuint **ids[L1_COUNT], GLuint client_id )
 {
     GLuint i = client_id / L3_COUNT / L2_COUNT, j = (client_id / L3_COUNT) % L2_COUNT, k = client_id % L3_COUNT;
-    return ids[i] ? ids[i][j] ? ids[i][j] + k : NULL : NULL;
+    GLuint **l1_block, *l2_block;
+
+    if (!(l1_block = ReadPointerAcquire( (void **)&ids[i] ))) return NULL;
+    if (!(l2_block = ReadPointerAcquire( (void **)&l1_block[j] ))) return NULL;
+    return l2_block + k;
 }
 
 static GLuint *alloc_object_ids( GLuint **ids[L1_COUNT], GLuint client_id )
 {
     GLuint i = client_id / L3_COUNT / L2_COUNT, j = (client_id / L3_COUNT) % L2_COUNT;
-    GLuint **ptr;
+    GLuint **l1_block, *l2_block;
 
-    if (!(ptr = ids[i]) && !(ptr = ids[i] = calloc( L2_COUNT, sizeof(*ptr) ))) return NULL;
-    if (!ptr[j] && !(ptr[j] = calloc( L3_COUNT, sizeof(*ptr[j]) ))) return NULL;
-    return ptr[j];
+    /* a block has to be empty before a lookup in another thread can see it */
+    if (!(l1_block = ids[i]))
+    {
+        if (!(l1_block = calloc( L2_COUNT, sizeof(*l1_block) ))) return NULL;
+        WritePointerRelease( (void **)&ids[i], l1_block );
+    }
+    if (!(l2_block = l1_block[j]))
+    {
+        if (!(l2_block = calloc( L3_COUNT, sizeof(*l2_block) ))) return NULL;
+        WritePointerRelease( (void **)&l1_block[j], l2_block );
+    }
+    return l2_block;
 }
 
 static void free_object_ids( struct object_table *table, GLuint **ids[L1_COUNT],
@@ -400,7 +415,7 @@ static GLuint del_object( struct object_table *table, GLuint client_id )
 static GLuint get_object( struct object_table *table, GLuint client_id, BOOL check )
 {
     const GLuint *object = find_object_id( table->host_ids, client_id );
-    GLuint host_id = object ? *object : 0;
+    GLuint host_id = object ? ReadNoFence( (const LONG *)object ) : 0;
 
     TRACE( "Found %s client %#x, host %#x\n", debugstr_object_type( table->type ), client_id, host_id );
     return check || host_id ? host_id : -1;
@@ -850,10 +865,8 @@ BOOL alloc_context_objects( enum object_type type, UINT n, const GLuint *handles
         break;
     }
 
-    AcquireSRWLockShared( &table->lock );
     for (UINT i = 0; i < n && !needs_client; i++)
         needs_client = handles[i] && !get_object( table, handles[i], TRUE );
-    ReleaseSRWLockShared( &table->lock );
     if (!needs_client) return TRUE;
 
     if (alloc_client) alloc_client_objects( ctx, type, n, handles );
@@ -885,9 +898,7 @@ GLuint *map_context_objects( enum object_type type, UINT n, GLuint *handles )
     if (!handles || !(ctx = get_current_context())) return handles;
     if (!(table = get_object_table( ctx, type, FALSE ))) return handles;
 
-    AcquireSRWLockShared( &table->lock );
     while (n--) handles[n] = handles[n] ? get_object( table, handles[n], FALSE ) : 0;
-    ReleaseSRWLockShared( &table->lock );
 
     return handles;
 }
