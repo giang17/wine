@@ -3197,6 +3197,20 @@ This is the recommended branch. What it changes, by subsystem:
   3.7 and 4.0 % for 14.3 and 14.4 %. KORG's Trinity, which takes the same present path and
   issues the draws of a frame without a pause, is unchanged at 66 frames per second. A
   swap chain that swaps is not flushed. `WINE_D3D_IDLE_FLUSH=0` turns it off (issue 634)
+- **wined3d**: buffers that Direct3D 10 and 11 applications only write are created without
+  `GL_CLIENT_STORAGE_BIT` on the NVIDIA driver, in 64-bit processes. With the flag a draw
+  takes about 0.6 us more on the GPU for each vertex attribute that
+  `glVertexAttribPointer()` has pointed into the buffer, and the vertices of Direct2D have
+  up to nine of them; the command stream thread waits for that time when it reads the frame
+  back for a GDI present. 1420 small text draws into a 64-bit HWND render target take 16.0 ms
+  per frame for 24.3 ms (RTX 2000 Ada, driver 580.196.07); the same load in a 32-bit process
+  takes 16.3 ms before and after. The memory stays in the system memory, but it is
+  write-combined now, as dynamic buffers are on Windows: reading it with the CPU is slow.
+  Buffers that can be read and devices below feature level 10, where wined3d may have to
+  fetch the contents of a dynamic buffer, keep the flag, and so do 32-bit processes and other
+  drivers. Checked in Studio Pro 8, Serum 2, with the d3d10core and d3d11 tests and with 60
+  Direct2D pictures that are byte-identical. How much an application gains was not measured
+  (issue 747)
 - **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
   contexts from it on the command stream thread, before it is destroyed. A context keeps a
   pointer to the swap chain it last drew to and takes it from the texture whenever it is
