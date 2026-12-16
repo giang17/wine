@@ -901,6 +901,21 @@ TOOLTIPS_StopTracking (TOOLTIPS_INFO *infoPtr)
     infoPtr->nTrackTool = -1;
 }
 
+/* Show a tracking tooltip with the text its tool has now; without a text the tracking ends. */
+static void
+TOOLTIPS_UpdateTracking (TOOLTIPS_INFO *infoPtr)
+{
+    if (infoPtr->nTrackTool == -1)
+        return;
+
+    TOOLTIPS_GetTipText (infoPtr, infoPtr->nTrackTool, infoPtr->szTipText);
+
+    if (infoPtr->szTipText[0] == 0)
+        TOOLTIPS_StopTracking (infoPtr);
+    else
+        TOOLTIPS_Show (infoPtr, TRUE);
+}
+
 /* Structure layout is the same for TTTOOLINFOW and TTTOOLINFOA,
    this helper is used in both cases. */
 static INT
@@ -1750,6 +1765,8 @@ TOOLTIPS_SetToolInfoT (TOOLTIPS_INFO *infoPtr, const TTTOOLINFOW *ti, BOOL isW)
         else
             TOOLTIPS_Show (infoPtr, FALSE);
     }
+    else if (infoPtr->bTrackActive && infoPtr->nTrackTool == nTool)
+        TOOLTIPS_UpdateTracking (infoPtr);
 
     return 0;
 }
@@ -1773,6 +1790,14 @@ TOOLTIPS_TrackActivate (TOOLTIPS_INFO *infoPtr, BOOL track_activate, const TTTOO
 	    TRACE("activated\n");
 	    infoPtr->bTrackActive = TRUE;
 	    TOOLTIPS_TrackShow (infoPtr);
+
+	    /* a tool without a text is not tracked */
+	    if (infoPtr->szTipText[0] == 0) {
+		if (IsWindowVisible (infoPtr->hwndSelf))
+		    TOOLTIPS_TrackHide (infoPtr);
+		infoPtr->bTrackActive = FALSE;
+		infoPtr->nTrackTool = -1;
+	    }
 	}
     }
     else {
@@ -1838,12 +1863,11 @@ TOOLTIPS_UpdateTipTextT (TOOLTIPS_INFO *infoPtr, const TTTOOLINFOW *ti, BOOL isW
 
     TOOLTIPS_SetToolText(toolPtr, ti->lpszText, isW);
 
-    if(infoPtr->nCurrentTool == -1) return 0;
     /* force repaint */
-    if (infoPtr->bActive)
+    if (infoPtr->bTrackActive)
+	TOOLTIPS_UpdateTracking (infoPtr);
+    else if (infoPtr->nCurrentTool != -1 && infoPtr->bActive)
 	TOOLTIPS_Show (infoPtr, FALSE);
-    else if (infoPtr->bTrackActive)
-	TOOLTIPS_Show (infoPtr, TRUE);
 
     return 0;
 }
