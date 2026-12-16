@@ -919,9 +919,12 @@ static void test_track(void)
 static void test_track_hide(void)
 {
     static WCHAR text1[] = L"text 1", text2[] = L"text 2";
+    static WCHAR long_text[] = L"a text that is longer than the others", empty_text[] = L"";
     TTTOOLINFOW info = { 0 }, info1 = { 0 }, info2;
     HWND parent, tt;
     LRESULT res;
+    RECT rect;
+    int width;
 
     parent = CreateWindowExW(0, WC_STATICW, NULL, WS_CAPTION | WS_VISIBLE,
             50, 50, 300, 300, NULL, NULL, NULL, 0);
@@ -958,6 +961,34 @@ static void test_track_hide(void)
     res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, (LPARAM)&info);
     ok(res, "Expected a current tool.\n");
     ok(info.uId == 2, "Got unexpected id %Iu.\n", info.uId);
+
+    /* A new text of the tracked tool is shown at once. */
+    GetWindowRect(tt, &rect);
+    width = rect.right - rect.left;
+    info = info2;
+    info.lpszText = long_text;
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    GetWindowRect(tt, &rect);
+    ok(rect.right - rect.left > width, "Got unexpected width %ld, was %d.\n", rect.right - rect.left, width);
+    SendMessageW(tt, TTM_SETTOOLINFOW, 0, (LPARAM)&info2);
+    GetWindowRect(tt, &rect);
+    ok(rect.right - rect.left == width, "Got unexpected width %ld, expected %d.\n", rect.right - rect.left, width);
+
+    /* Without a text it is hidden and the tracking ends. */
+    info.lpszText = empty_text;
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+    flush_events(500); /* version 6 fades out */
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info2);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+
     SendMessageW(tt, TTM_ACTIVATE, FALSE, 0);
     flush_events(500); /* version 6 fades out */
     ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
