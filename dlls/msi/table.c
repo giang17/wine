@@ -2900,15 +2900,44 @@ static UINT TransformView_Create( MSIDATABASE *db, string_table *st, LPCWSTR nam
     return ERROR_SUCCESS;
 }
 
+/* Read every table of the database that is not cached yet. */
+static void cache_all_tables( MSIDATABASE *db )
+{
+    MSITABLE *tables, *table;
+    UINT i;
+
+    if (get_table( db, L"_Columns", &table ) || get_table( db, L"_Tables", &tables ))
+    {
+        ERR( "failed to load the table catalog\n" );
+        return;
+    }
+    for (i = 0; i < tables->row_count; i++)
+    {
+        UINT id = read_table_int( tables->data, i, 0, LONG_STR_BYTES );
+        const WCHAR *name = msi_string_lookup( db->strings, id, NULL );
+
+        if (name && get_table( db, name, &table )) ERR( "failed to load table %s\n", debugstr_w(name) );
+    }
+}
+
 UINT MSI_CommitTables( MSIDATABASE *db )
 {
-    UINT r, bytes_per_strref;
+    UINT r, bytes_per_strref = msi_get_string_ref_size( db->strings );
     HRESULT hr;
     MSITABLE *table = NULL;
 
     TRACE("%p\n",db);
 
-    r = msi_save_string_table( db->strings, db->storage, &bytes_per_strref );
+    /* The string pool tells the size of the string references for all table streams at once.
+     * When it changes, the tables that are only in the storage have to be written again too,
+     * so read them while the old size still applies. */
+    if (bytes_per_strref != db->bytes_per_strref)
+    {
+        TRACE( "string references change from %u to %u bytes\n", db->bytes_per_strref, bytes_per_strref );
+        cache_all_tables( db );
+    }
+
+    r = msi_save_string_table( db->strings, db->storage );
     if( r != ERROR_SUCCESS )
     {
         WARN("failed to save string table r=%08x\n",r);
@@ -2925,6 +2954,7 @@ UINT MSI_CommitTables( MSIDATABASE *db )
             return r;
         }
     }
+    db->bytes_per_strref = bytes_per_strref;
 
     hr = IStorage_Commit( db->storage, 0 );
     if (FAILED( hr ))
