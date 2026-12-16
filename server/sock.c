@@ -3192,9 +3192,9 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
         if (params->addr.sa_family == WS_AF_UNIX
                 && in_size >= sizeof(params->unknown) + sizeof(struct WS_sockaddr_un))
         {
-            /* a shorter request carries only sun_family, i.e. it asks for an
-             * autobind; sun_path and the appended Unix path are both absent then,
-             * and computing a length from it would go negative */
+            /* a shorter request carries only sun_family, and Windows binds it
+             * without assigning a path; sun_path and the appended Unix path are
+             * both absent then, and a length computed from it would go negative */
             sun_path = params->addr.sa_data;
             unix_path_len = in_size - sizeof(params->unknown) - sizeof(struct WS_sockaddr_un);
         }
