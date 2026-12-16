@@ -843,6 +843,20 @@ This is the recommended branch. What it changes, by subsystem:
   mshtml `script` test passes with the three objects (`HTMLCanvasElement`,
   `CanvasRenderingContext2D`, `TextMetrics`) taken off its todo lists and a test of the
   measuring calls added (issue 562)
+- **msi**: a commit that changes the size of the string references saves every table again. The
+  string pool sets two or three bytes per reference for the whole database, three once it holds
+  more than 65535 strings. Only the tables loaded in the session were written; the others kept
+  the old size, their rows read back empty, and every call returned success. In a test database
+  a table of 9000 rows came back as 6000 bad ones after another table had grown. The missing
+  tables are now read before anything is written. dguedry/vstenv describes the defect for the
+  setups of Native Instruments (Kontakt 8 8.15.2, Absynth 5); they were not run here (issue 750)
+- **msi**: a `DELETE` query deletes the rows it selected. Every deleted row moves the ones after
+  it up, and the rows were deleted from the first to the last: without a `WHERE` clause half of
+  the table stayed, with one that selects several rows others were deleted in their place (of 1
+  to 8, deleting the odd ones left 2 3 5 6 8). They are now deleted from the last to the first.
+  Wine 12.0-rc2 empties a table but leaves 5 6 7 8 in the second case. Both `msi` changes come
+  with tests that pass on Windows 10, 64- and 32-bit, and the other `msi` tests have no failures
+  (issue 750)
 - **uiribbon**: `IUIFramework::Initialize()`, `LoadUI()`, `GetView()` and `Destroy()` succeed
   instead of returning `E_NOTIMPL`; the application gets `IUIApplication::OnViewChanged()` for
   a ribbon view of height 0, the framework object and the view each have the `IPropertyStore`

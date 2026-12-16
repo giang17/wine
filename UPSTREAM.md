@@ -45,6 +45,8 @@ there, or, where it does not or upstream changed the functions involved since
 | dwmapi | `DwmGetCompositionTimingInfo()` reports the last vblank instead of the upcoming one; Ableton Live 12 rejects every timing sample | `32f39163e25` | - |
 | evr | The presenter loses its allocator notification when the output type is renegotiated; video stops while audio continues | `94ff059321a` | - |
 | mf | The video renderer (EVR) never reports a completed scrub; Studio Pro 8 does not start playback after a position jump | `529d0045dab` | - |
+| msi | A commit that changes the size of the string references writes only the tables loaded in the session; the rows of the others read back empty, without an error | `8ab1d7211b5` | - |
+| msi | `DELETE` with a `WHERE` clause that selects several rows deletes other rows in their place; `b393e597b01` (Wine 11.17) corrected only the query without a `WHERE` clause | `9b18da3dc9c` | - |
 | msvcp | Move construction and assignment of the standard stream classes are missing; Ableton Live's indexer aborts without a native VC runtime | `85ea78fad61` | - |
 | msvcp | `msvcp100` to `msvcp140` do not export the `locale::id` objects of the money facets; the PACE wrapper of oeksound soothe3 stops with "Could not find imported function in specified DLL" | `a2204f1c70a` | [61000](https://bugs.winehq.org/show_bug.cgi?id=61000) |
 | ntdll | `RtlWakeAddressSingle()` loses its wake-up when the waiter it goes to has been terminated; a released critical section stays unowned for 5 s (Studio Pro 8 at exit) | `4940adccac5` | - |
