@@ -888,6 +888,18 @@ TOOLTIPS_TrackHide (const TOOLTIPS_INFO *infoPtr)
 		    SWP_NOZORDER | SWP_HIDEWINDOW | SWP_NOACTIVATE);
 }
 
+/* Hide a tracking tooltip and leave the tracking mode. */
+static void
+TOOLTIPS_StopTracking (TOOLTIPS_INFO *infoPtr)
+{
+    if (!infoPtr->bTrackActive)
+        return;
+
+    TOOLTIPS_TrackHide (infoPtr);
+    infoPtr->bTrackActive = FALSE;
+    infoPtr->nTrackTool = -1;
+}
+
 /* Structure layout is the same for TTTOOLINFOW and TTTOOLINFOA,
    this helper is used in both cases. */
 static INT
@@ -1229,6 +1241,16 @@ TOOLTIPS_DelToolT (TOOLTIPS_INFO *infoPtr, const TTTOOLINFOW *ti, BOOL isW)
     /* make sure the tooltip has disappeared before deleting it */
     TOOLTIPS_Hide(infoPtr);
 
+    if (infoPtr->nTrackTool == nTool)
+    {
+        TOOLTIPS_StopTracking (infoPtr);
+
+        /* the parent may have changed the tools while it handled TTN_POP */
+        nTool = TOOLTIPS_GetToolFromInfoT (infoPtr, ti);
+        if (nTool == -1)
+            return 0;
+    }
+
     toolPtr = &infoPtr->tools[nTool];
     TOOLTIPS_FreeToolText (toolPtr);
     TOOLTIPS_ResetSubclass (toolPtr);
@@ -1507,12 +1529,7 @@ TOOLTIPS_Pop (TOOLTIPS_INFO *infoPtr)
     TOOLTIPS_Hide (infoPtr);
 
     /* If the tooltip is in tracking mode, TTM_POP should also hide it. */
-    if (infoPtr->bTrackActive)
-    {
-        TOOLTIPS_TrackHide (infoPtr);
-        infoPtr->bTrackActive = FALSE;
-        infoPtr->nTrackTool = -1;
-    }
+    TOOLTIPS_StopTracking (infoPtr);
 
     return 0;
 }
