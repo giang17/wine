@@ -2799,6 +2799,19 @@ This is the recommended branch. What it changes, by subsystem:
   deviation from the Windows capture 4.2 per channel, from a block-centre sample 0.0). user32
   `cursoricon`, with a new test that passes on Windows 10 as well, and comctl32 `imagelist` pass
   (issue 714).
+- **comctl32 (tracking tooltips)**: a tracking tooltip disappears when its tool is deleted and when
+  the control is deactivated. `TTM_DELTOOL` hid only a tooltip that the mouse had brought up; a
+  tracked one stayed on the screen, and as its tool was gone, `TTM_TRACKACTIVATE(FALSE)` did not
+  hide it any more either. `TTM_ACTIVATE(FALSE)` left it on the screen as well, and
+  `TTM_TRACKACTIVATE(TRUE)` showed one on a deactivated control. In WinForms these are
+  `ToolTip.Show()` followed by `RemoveAll()`, `SetToolTip(control, null)` or `Active = false`. The
+  strip tooltips of the vatSys plug-in OzStrips stayed until the next one was shown; its trace has
+  the tool deleted before the tracking ends (giang17/wine issue 47). Windows 10 sends `TTN_POP` while the tool still exists and hides the window, with
+  version 5.82 and version 6. A test program of twelve message sequences differed from Windows 10
+  in 25 of 49 steps and differs in 3 now, in both versions; the rest is one sequence, tracking a
+  second tool while the first one is shown, which Windows ignores. `TTM_POP` hides a tracking
+  tooltip since April (`d9e0e588582`, VSTGUI plug-ins such as Serum 2), confirmed by the same
+  measurement. The comctl32 `tooltips` test covers both and passes on x86_64 and i386 (issue 743)
 - **win32u / winex11**: an offscreen Vulkan surface (a child window presenting through DXVK or
   vkd3d) shows the frame it has just presented, not the one before. Such a surface reaches the
   top-level through a copy of its composite-redirected client window right after the host
