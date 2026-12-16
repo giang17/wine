@@ -665,7 +665,7 @@ static BOOL x11drv_egl_surface_create( HWND hwnd, int format, struct opengl_draw
     gl->base.buffer_map[GL_FRONT_AND_BACK - GL_FRONT_LEFT] = GL_BACK;
 
     if (!(gl->base.surface = funcs->p_eglCreateWindowSurface( egl->display, egl_config_for_format( visual_format ),
-                                                              (void *)window, NULL )))
+                                                              (void *)window, attribs )))
     {
         opengl_drawable_release( &gl->base );
         return FALSE;
