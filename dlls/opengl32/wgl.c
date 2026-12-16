@@ -1172,8 +1172,8 @@ BOOL WINAPI wglMakeContextCurrentARB( HDC draw_hdc, HDC read_hdc, HGLRC handle )
     if ((status = UNIX_CALL( wglMakeContextCurrentARB, &args ))) WARN( "wglMakeContextCurrentARB returned %#lx\n", status );
     if (status || !args.ret) return FALSE;
 
+    if (previous) previous->current_tid = 0; /* may be the same context */
     if (context) context->current_tid = GetCurrentThreadId();
-    if (previous) previous->current_tid = 0;
     teb->glCurrentRC = handle;
     teb->glReserved1[0] = draw_hdc;
     teb->glReserved1[1] = read_hdc;
