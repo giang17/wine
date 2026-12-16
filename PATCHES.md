@@ -2817,8 +2817,11 @@ This is the recommended branch. What it changes, by subsystem:
   versions: tracking a second tool while the first one is shown, which Windows ignores. `TTM_POP`
   hides a tracking tooltip since April (`d9e0e588582`, VSTGUI plug-ins such as Serum 2), confirmed
   by the same measurement. The comctl32 `tooltips` test covers the changes and passes on
-  Windows 10, x86_64 and i386. Open: with .NET Framework 4.8 such a tooltip without an owner
-  window is given the focus by KWin and hidden by WinForms after about 12 ms (issue 743)
+  Windows 10, x86_64 and i386. With .NET Framework 4.8 this also needed the focus hint of
+  winex11 for a tooltip without an owner window: the exception that lets FL Studio come to the
+  front when it starts took the border of the tooltip for a caption, KWin gave it the focus, and
+  WinForms hid it after about 12 ms (issue 744). A WinForms test program with fourteen cases now
+  gives the results of Windows 10 with Wine Mono and with .NET 4.8 (issue 743)
 - **win32u / winex11**: an offscreen Vulkan surface (a child window presenting through DXVK or
   vkd3d) shows the frame it has just presented, not the one before. Such a surface reaches the
   top-level through a copy of its composite-redirected client window right after the host
