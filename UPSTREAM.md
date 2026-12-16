@@ -65,6 +65,7 @@ there, or, where it does not or upstream changed the functions involved since
 | win32u | `WM_UAHMEASUREMENUITEM` and `WM_UAHDRAWMENU*` are never sent; the Ableton Live 12 main window grows | `c06e05bad30`, `9b800ea262f` | [57955](https://bugs.winehq.org/show_bug.cgi?id=57955) |
 | win32u | `ShowWindowAsync()` returns the previous visibility for a window of the calling thread, FALSE for a hidden one that it shows; Waves Flow Motion takes it for a failure and crashes its host when its editor opens | `ad805c66719` | [61001](https://bugs.winehq.org/show_bug.cgi?id=61001) |
 | wined3d | A present rotates the back buffers without copying the frame back; an application that draws incrementally gets an older frame (Studio Pro 8 alternates between two frames) | `7070fef6397` | - |
+| wined3d | Every `D3D11_MAP_WRITE_NO_OVERWRITE` map of a dynamic buffer replaces its buffer object with itself and sets up the buffer textures of its views again; a draw that reads the buffer takes 13 us instead of 0.8 us (NVIDIA) | `97591a981b5` | [61029](https://bugs.winehq.org/show_bug.cgi?id=61029) |
 | winex11 | A `_NET_WM_STATE` request the window manager ignores blocks every later state and configuration update (KWin, Ableton Live 12 leaving fullscreen) | `b377aff406b` | - |
 | winex11 | A fullscreen position the window manager has already applied is not taken over; drawing and hit testing are offset (Ableton Live 12 menu bar) | `f8c735f42dd` | - |
 | winex11 | A process starting while the virtual desktop is created ends up outside of it | `0cafb0c7120` | - |
