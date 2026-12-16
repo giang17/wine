@@ -667,7 +667,7 @@ static BOOL x11drv_egl_surface_create( struct client_surface *client, int format
         TRACE( "using ARGB visual of format %d for %d.\n", surface->visual_format, format );
 
     if (!(gl->base.surface = funcs->p_eglCreateWindowSurface( egl->display, egl_config_for_format( surface->visual_format ? surface->visual_format : format ),
-                                                              (void *)surface->window, NULL )))
+                                                              (void *)surface->window, attribs )))
     {
         opengl_drawable_release( &gl->base );
         return FALSE;
