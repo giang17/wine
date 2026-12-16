@@ -1605,6 +1605,18 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_device_context 
             return TRUE;
         }
 
+        case D2D_BRUSH_TYPE_GLYPH_MASK:
+            cb->u.glyph_mask.offset = brush->u.glyph_mask.offset;
+            cb->u.glyph_mask.width = brush->u.glyph_mask.width;
+            cb->u.glyph_mask.height = brush->u.glyph_mask.height;
+            cb->u.glyph_mask.pitch = brush->u.glyph_mask.pitch;
+            cb->u.glyph_mask.left = brush->u.glyph_mask.left;
+            cb->u.glyph_mask.top = brush->u.glyph_mask.top;
+            cb->u.glyph_mask.scale_x = brush->u.glyph_mask.scale_x;
+            cb->u.glyph_mask.scale_y = brush->u.glyph_mask.scale_y;
+
+            return TRUE;
+
         default:
             FIXME("Unhandled brush type %#x.\n", brush->type);
             return FALSE;
@@ -1699,6 +1711,17 @@ void d2d_brush_bind_resources(struct d2d_brush *brush, struct d2d_device_context
         case D2D_BRUSH_TYPE_IMAGE:
             d2d_brush_bind_image(brush, context, brush_idx);
             break;
+
+        case D2D_BRUSH_TYPE_GLYPH_MASK:
+        {
+            ID3D11DeviceContext *d3d_context;
+
+            /* The slot of the gradients. */
+            ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+            ID3D11DeviceContext_PSSetShaderResources(d3d_context, 2 + brush_idx, 1, &brush->u.glyph_mask.view);
+            ID3D11DeviceContext_Release(d3d_context);
+            break;
+        }
 
         default:
             FIXME("Unhandled brush type %#x.\n", brush->type);

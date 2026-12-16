@@ -562,6 +562,11 @@ static void d2d_glyph_mask_destroy(struct d2d_glyph_mask *mask)
 {
     if (mask->brush)
         ID2D1Brush_Release(&mask->brush->ID2D1Brush_iface);
+    if (mask->buffer_view)
+        ID3D11ShaderResourceView_Release(mask->buffer_view);
+    if (mask->buffer)
+        ID3D11Buffer_Release(mask->buffer);
+    free(mask->buffer_brush);
     free(mask->coverage);
     free(mask->data);
     free(mask);
@@ -8622,6 +8627,151 @@ static BYTE *d2d_glyph_mask_get_plane(struct d2d_glyph_mask *mask, unsigned int 
     return d2d_glyph_mask_reserve(&mask->data, &mask->data_size, (size_t)*pitch * (height + 1));
 }
 
+#define D2D_GLYPH_BUFFER_MIN_SIZE (64 * 1024)
+#define D2D_GLYPH_BUFFER_MAX_SIZE (4 * 1024 * 1024)
+/* No two runs in one cache line of the card: the next run is written while
+ * the card may still read the one before. */
+#define D2D_GLYPH_BUFFER_ALIGNMENT 256
+
+static BOOL d2d_glyph_buffer_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_D2D_GLYPH_BUFFER", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
+static HRESULT d2d_glyph_mask_create_buffer(struct d2d_device_context *context,
+        struct d2d_glyph_mask *mask, unsigned int size)
+{
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc;
+    D3D11_BUFFER_DESC buffer_desc;
+    HRESULT hr;
+
+    if (mask->buffer_view)
+        ID3D11ShaderResourceView_Release(mask->buffer_view);
+    mask->buffer_view = NULL;
+    if (mask->buffer)
+        ID3D11Buffer_Release(mask->buffer);
+    mask->buffer = NULL;
+    mask->buffer_size = 0;
+
+    buffer_desc.ByteWidth = size;
+    buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
+    buffer_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    buffer_desc.MiscFlags = 0;
+    buffer_desc.StructureByteStride = 0;
+    if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, NULL, &mask->buffer)))
+        return hr;
+
+    srv_desc.Format = DXGI_FORMAT_R8_UNORM;
+    srv_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    srv_desc.Buffer.FirstElement = 0;
+    srv_desc.Buffer.NumElements = size;
+    if (FAILED(hr = ID3D11Device1_CreateShaderResourceView(context->d3d_device,
+            (ID3D11Resource *)mask->buffer, &srv_desc, &mask->buffer_view)))
+        return hr;
+
+    mask->buffer_size = size;
+    return S_OK;
+}
+
+/* Write the plane into the next free part of a ring buffer and set up the
+ * brush that reads it from there. An upload into a texture makes the card
+ * finish the draws before it, so with an upload in front of every run each of
+ * them waited for the one before, about 5 us on the NVIDIA driver, wherever in
+ * the texture the run went (issue 748). A NO_OVERWRITE map is served on this
+ * thread from persistently mapped memory, and the card sees no command at all.
+ * Returns FALSE if the run has to go through the texture. */
+static BOOL d2d_glyph_mask_write_buffer(struct d2d_device_context *context, struct d2d_glyph_mask *mask,
+        unsigned int width, unsigned int height, const D2D1_RECT_F *run_rect)
+{
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options;
+    D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
+    unsigned int pitch = width + 1, size, offset;
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    ID3D11DeviceContext *d3d_context;
+    struct d2d_brush *brush;
+    HRESULT hr;
+
+    if (mask->no_buffer || !d2d_glyph_buffer_enabled())
+        return FALSE;
+    if (height > D2D_GLYPH_BUFFER_MAX_SIZE / 4 / pitch)
+        return FALSE;
+    size = pitch * height;
+
+    if (!mask->buffer_brush)
+    {
+        memset(&options, 0, sizeof(options));
+        if (FAILED(ID3D11Device1_CheckFeatureSupport(context->d3d_device, D3D11_FEATURE_D3D11_OPTIONS,
+                &options, sizeof(options))) || !options.MapNoOverwriteOnDynamicBufferSRV
+                || !(mask->buffer_brush = calloc(1, sizeof(*mask->buffer_brush))))
+        {
+            TRACE("Not using a buffer for the glyph masks.\n");
+            mask->no_buffer = TRUE;
+            return FALSE;
+        }
+        mask->buffer_brush->type = D2D_BRUSH_TYPE_GLYPH_MASK;
+        mask->buffer_brush->opacity = 1.0f;
+    }
+    brush = mask->buffer_brush;
+
+    offset = (mask->buffer_used + D2D_GLYPH_BUFFER_ALIGNMENT - 1) & ~(D2D_GLYPH_BUFFER_ALIGNMENT - 1);
+    if (offset > mask->buffer_size || size > mask->buffer_size - offset)
+    {
+        /* Full: a larger buffer until the largest size is reached, from then
+         * on new memory for the same one. */
+        if (mask->buffer_size < D2D_GLYPH_BUFFER_MAX_SIZE)
+        {
+            unsigned int new_size = max(2 * mask->buffer_size, D2D_GLYPH_BUFFER_MIN_SIZE);
+
+            while (new_size / 4 < size)
+                new_size *= 2;
+            if (FAILED(hr = d2d_glyph_mask_create_buffer(context, mask, new_size)))
+            {
+                WARN("Failed to create glyph mask buffer, hr %#lx.\n", hr);
+                mask->no_buffer = TRUE;
+                return FALSE;
+            }
+        }
+        map_type = D3D11_MAP_WRITE_DISCARD;
+        offset = 0;
+    }
+
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    if (SUCCEEDED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)mask->buffer,
+            0, map_type, 0, &map_desc)))
+    {
+        memcpy((BYTE *)map_desc.pData + offset, mask->data, size);
+        ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)mask->buffer, 0);
+    }
+    ID3D11DeviceContext_Release(d3d_context);
+    if (FAILED(hr))
+    {
+        WARN("Failed to map glyph mask buffer, hr %#lx.\n", hr);
+        return FALSE;
+    }
+    mask->buffer_used = offset + size;
+
+    TRACE("Glyph mask of %ux%u pixels at %#x of %#x%s.\n", width, height, offset, mask->buffer_size,
+            map_type == D3D11_MAP_WRITE_DISCARD ? ", new memory" : "");
+
+    brush->u.glyph_mask.view = mask->buffer_view;
+    brush->u.glyph_mask.offset = offset;
+    brush->u.glyph_mask.width = width;
+    brush->u.glyph_mask.height = height;
+    brush->u.glyph_mask.pitch = pitch;
+    brush->u.glyph_mask.left = run_rect->left;
+    brush->u.glyph_mask.top = run_rect->top;
+    brush->u.glyph_mask.scale_x = context->desc.dpiX / 96.0f;
+    brush->u.glyph_mask.scale_y = context->desc.dpiY / 96.0f;
+
+    return TRUE;
+}
+
 /* Hand the plane to the shader as an opacity brush placed at run_rect. The
  * brush is the shared one unless the run does not fit the shared texture, in
  * which case it is a one-off object the caller has to release. */
@@ -8652,6 +8802,12 @@ static HRESULT d2d_glyph_mask_upload(struct d2d_device_context *context, struct 
     brush_desc.transform._32 = run_rect->top;
 
     *temporary = FALSE;
+
+    if (d2d_glyph_mask_write_buffer(context, mask, width, height, run_rect))
+    {
+        *brush = mask->buffer_brush;
+        return S_OK;
+    }
 
     /* A run the shared texture cannot hold gets a texture of its own, the
      * way every run used to. */
@@ -14405,6 +14561,7 @@ static const char shape_ps_code[] =
     "#define BRUSH_TYPE_RADIAL   2\n"
     "#define BRUSH_TYPE_BITMAP   3\n"
     "#define BRUSH_TYPE_COUNT    4\n"
+    "#define BRUSH_TYPE_GLYPH_MASK 5\n"
     "\n"
     "bool outline;\n"
     "bool is_arc;\n"
@@ -14647,6 +14804,19 @@ static const char shape_ps_code[] =
     "    return float4(0.0, 0.0, 0.0, brush.opacity);\n"
     "}\n"
     "\n"
+    "/* The coverage of a glyph run from the buffer it was written to. The run\n"
+    " * lies on the pixel grid, so each pixel takes the one texel under it; the\n"
+    " * antialiased edge of the run rectangle reaches a pixel further and takes\n"
+    " * the last column or row there. */\n"
+    "float sample_glyph_mask(struct brush brush, Buffer<float4> b, float2 position)\n"
+    "{\n"
+    "    uint4 mask = asuint(brush.data[0]);\n"
+    "    float2 p = floor((position - brush.data[1].xy) * brush.data[1].zw);\n"
+    "\n"
+    "    p = min(max(p, 0.0f), float2(mask.yz) - 1.0f);\n"
+    "    return b.Load(mask.x + (uint)p.y * mask.w + (uint)p.x).x;\n"
+    "}\n"
+    "\n"
     "/* The part of a pixel on the inner side of a straight edge, from the\n"
     " * signed distance d of the pixel centre to the edge (pixels, positive\n"
     " * inside) and the edge normal n in pixel space, of any length and either\n"
@@ -14870,9 +15040,14 @@ static const char shape_ps_code[] =
     "    colour = sample_brush(colour_brush, t0, s0, b0, i.p);\n"
     "    if (srgb_encode)\n"
     "        colour = srgb_encode_colour(colour);\n"
-    "    if (opacity_brush.type < BRUSH_TYPE_COUNT)\n"
+    "    if (opacity_brush.type < BRUSH_TYPE_COUNT || opacity_brush.type == BRUSH_TYPE_GLYPH_MASK)\n"
     "    {\n"
-    "        float coverage = sample_brush(opacity_brush, t1, s1, b1, i.p).a;\n"
+    "        float coverage;\n"
+    "\n"
+    "        if (opacity_brush.type == BRUSH_TYPE_GLYPH_MASK)\n"
+    "            coverage = sample_glyph_mask(opacity_brush, b1, i.p);\n"
+    "        else\n"
+    "            coverage = sample_brush(opacity_brush, t1, s1, b1, i.p).a;\n"
     "\n"
     "        if (linear_text)\n"
     "            colour = blend_text_linear(colour, coverage, i.p);\n"
