@@ -1233,6 +1233,20 @@ This is the recommended branch. What it changes, by subsystem:
   Studio Assistant popup of Studio Pro 8 (issue 308); that popup no longer comes up black
   even without any wait (0 of 12 under X11 and under Xwayland), and with `glFinish()` it
   stays at 0 of 12 in both
+- **winex11**: an offscreen OpenGL drawable presented through EGL is shown with the frame that
+  was swapped, not with the one before (issue 746). An OpenGL or Direct3D child window is
+  presented by copying its redirected client window, and with a swap interval the swap lands
+  there with the next refresh of the monitor only; `glFinish()` (the entry above) does not wait
+  for that. In a row of swaps the copy took the frame before in 297 of 300 cases (NVIDIA 580,
+  Xwayland, KWin 5.27): everything was shown one frame late, and the last frame of a row not at
+  all until the application drew again (0 of 24 runs, unmodified Wine 12.0-rc2 as well). Such a
+  drawable is now swapped without an interval, copied, and the swap returns when the next frame
+  of the monitor begins: 300 of 300 and 24 of 24, with 60.1 frames per second for an interval
+  of 1 and 30.1 for 2 on a 60 Hz monitor. `eglWaitClient()`, used before `glFinish()`, showed
+  the right frame but held every such window at 53 frames per second or less. vatSys, which
+  draws each of its map windows without a pause, uses 33 to 35 % of a core instead of 44 %
+  with four of them and 60 aircraft (giang17/wine issue 46). Drawables that are on screen keep
+  their interval
 - **winex11**: a DC on a window whose top-level belongs to another process takes the
   visual that top-level was created with instead of the default one. The xrender picture
   format follows the DC's visual, and a format whose depth differs from the drawable's makes
