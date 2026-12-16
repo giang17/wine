@@ -2147,7 +2147,7 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
          * affects embedded VST3/DComp plugin frames, tool/popup windows, or splash
          * screens (no WS_CAPTION). */
         if (!allow_focus && foreground && data->managed && !data->embedded
-                 && (NtUserGetWindowLongW( data->hwnd, GWL_STYLE ) & WS_CAPTION)
+                 && (NtUserGetWindowLongW( data->hwnd, GWL_STYLE ) & WS_CAPTION) == WS_CAPTION
                  && !NtUserGetWindowRelative( data->hwnd, GW_OWNER ))
         {
             DWORD pid = 0, fg_pid = 0;
