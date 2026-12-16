@@ -1047,6 +1047,9 @@ TOOLTIPS_Activate (TOOLTIPS_INFO *infoPtr, BOOL activate)
     if (!(infoPtr->bActive) && (infoPtr->nCurrentTool != -1))
 	TOOLTIPS_Hide (infoPtr);
 
+    if (!infoPtr->bActive)
+        TOOLTIPS_StopTracking (infoPtr);
+
     return 0;
 }
 
@@ -1782,6 +1785,9 @@ TOOLTIPS_TrackActivate (TOOLTIPS_INFO *infoPtr, BOOL track_activate, const TTTOO
 	if (!ti) return 0;
 	if (ti->cbSize < TTTOOLINFOA_V1_SIZE)
 	    return FALSE;
+
+	/* a deactivated tooltip is not shown, also not once it is activated again */
+	if (!infoPtr->bActive) return 0;
 
 	/* activate */
 	infoPtr->nTrackTool = TOOLTIPS_GetToolFromInfoT (infoPtr, (const TTTOOLINFOW*)ti);
