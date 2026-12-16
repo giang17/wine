@@ -852,9 +852,11 @@ void wined3d_buffer_update_sub_resource(struct wined3d_buffer *buffer, struct wi
     uint32_t flags = upload_bo->flags;
 
     /* Try to take this buffer for COW. Don't take it if we've saturated the
-     * refcount. */
-    if (!offset && size == buffer->resource.size
-            && bo && bo->refcount < UINT8_MAX && !(upload_bo->flags & UPLOAD_BO_RENAME_ON_UNMAP))
+     * refcount, or if it is ours already: that is a NOOVERWRITE map of the
+     * whole buffer, and setting the same BO again would invalidate every view
+     * of it. */
+    if (!offset && size == buffer->resource.size && bo && bo != buffer->buffer_object
+            && bo->refcount < UINT8_MAX && !(upload_bo->flags & UPLOAD_BO_RENAME_ON_UNMAP))
     {
         flags |= UPLOAD_BO_RENAME_ON_UNMAP;
         ++bo->refcount;
