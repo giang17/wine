@@ -2348,7 +2348,8 @@ static void create_websocket_accept(const char *key, char *buf, unsigned int buf
 
     buf[0] = 0;
     len = buflen;
-    CryptBinaryToStringA( (BYTE *)sha1, sizeof(sha1), CRYPT_STRING_BASE64, buf, &len);
+    /* without a line break: the caller ends the header, and frames may follow it */
+    CryptBinaryToStringA( (BYTE *)sha1, sizeof(sha1), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, buf, &len);
 }
 
 static int server_receive_request(int c, char *buffer, size_t buffer_size)
@@ -2367,6 +2368,41 @@ static int server_receive_request(int c, char *buffer, size_t buffer_size)
             break;
     }
     return r;
+}
+
+/* Sends a ping with the given data and a text message after it, and checks the pong the
+ * client answers with: RFC 6455, 5.5.3, a pong has the application data of the ping. */
+static void server_websocket_ping(int c, const char *data, unsigned int len, const char *text)
+{
+    unsigned char frame[2 + 125], hdr[6], pong[125];
+    unsigned int i, got, pong_len, text_len = strlen(text);
+    int r = 0;
+
+    frame[0] = 0x89;
+    frame[1] = len;
+    memcpy(frame + 2, data, len);
+    send(c, (char *)frame, 2 + len, 0);
+    frame[0] = 0x81;
+    frame[1] = text_len;
+    memcpy(frame + 2, text, text_len);
+    send(c, (char *)frame, 2 + text_len, 0);
+
+    for (got = 0; got < sizeof(hdr); got += r)
+        if ((r = recv(c, (char *)hdr + got, sizeof(hdr) - got, 0)) <= 0) break;
+    ok(got == sizeof(hdr), "ping with %u bytes: got %u bytes of a frame header\n", len, got);
+    if (got != sizeof(hdr)) return;
+
+    pong_len = hdr[1] & 0x7f;
+    ok(hdr[0] == 0x8a, "ping with %u bytes: got frame %#x\n", len, hdr[0]);
+    ok(hdr[1] & 0x80, "ping with %u bytes: pong is not masked\n", len);
+    ok(pong_len == len, "ping with %u bytes: pong has %u bytes\n", len, pong_len);
+    if (pong_len > sizeof(pong)) return;
+
+    for (got = 0; got < pong_len; got += r)
+        if ((r = recv(c, (char *)pong + got, pong_len - got, 0)) <= 0) break;
+    ok(got == pong_len, "ping with %u bytes: got %u of %u bytes of the pong\n", len, got, pong_len);
+    for (i = 0; i < got; ++i) pong[i] ^= hdr[2 + i % 4];
+    if (got == len) ok(!memcmp(pong, data, len), "ping with %u bytes: the pong has other data\n", len);
 }
 
 static DWORD CALLBACK server_thread(LPVOID param)
@@ -2548,7 +2584,20 @@ static DWORD CALLBACK server_thread(LPVOID param)
                 strcat(headers, "\r\n\r\n");
 
                 send(c, headers, strlen(headers), 0);
-                continue;
+                if (!strstr(buffer, "GET /websocket_ping")) continue;
+                else
+                {
+                    DWORD timeout = 3000;
+                    char data[125];
+
+                    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof(timeout));
+                    memset(data, 'x', sizeof(data));
+                    server_websocket_ping(c, "abc", 3, "one");
+                    server_websocket_ping(c, "", 0, "two");
+                    server_websocket_ping(c, data, sizeof(data), "three");
+                    /* the client stays until it has this one, so the last pong was read before */
+                    send(c, "\x81\x04""done", 6, 0);
+                }
             }
             else send(c, notokmsg, sizeof(notokmsg) - 1, 0);
         }
@@ -3413,6 +3462,131 @@ cleanup:
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(con);
     WinHttpCloseHandle(ses);
+}
+
+static struct
+{
+    HANDLE event;
+    DWORD status;
+    DWORD error;
+    WINHTTP_WEB_SOCKET_STATUS ws;
+} websocket_ping_ctx;
+
+static void CALLBACK websocket_ping_callback(HINTERNET handle, DWORD_PTR context, DWORD status, void *info, DWORD size)
+{
+    switch (status)
+    {
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+        websocket_ping_ctx.error = size >= sizeof(WINHTTP_ASYNC_RESULT) ? ((WINHTTP_ASYNC_RESULT *)info)->dwError : ~0u;
+        break;
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        if (size == sizeof(WINHTTP_WEB_SOCKET_STATUS)) websocket_ping_ctx.ws = *(WINHTTP_WEB_SOCKET_STATUS *)info;
+        break;
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+        break;
+    default:
+        return;
+    }
+    websocket_ping_ctx.status = status;
+    SetEvent(websocket_ping_ctx.event);
+}
+
+#define wait_websocket_ping(a) wait_websocket_ping_(__LINE__,a)
+static void wait_websocket_ping_(unsigned int line, DWORD expect)
+{
+    DWORD ret = WaitForSingleObject(websocket_ping_ctx.event, 10000);
+
+    ok_(__FILE__, line)(ret == WAIT_OBJECT_0, "wait failed %lu\n", ret);
+    ok_(__FILE__, line)(websocket_ping_ctx.status == expect, "got status %#lx, error %lu\n",
+                        websocket_ping_ctx.status, websocket_ping_ctx.error);
+}
+
+/* The server sends a ping before each of three messages: with 3 bytes of data, without data
+ * and with 125 bytes, and a last message once it has read the third pong. It checks the pongs,
+ * here the messages have to arrive. */
+static void test_websocket_ping(int port, BOOL async)
+{
+    static const char *expect[] = { "one", "two", "three", "done" };
+    HINTERNET session, connection, request, socket;
+    WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
+    DWORD count, error, i;
+    char buf[128];
+    BOOL ret;
+
+    if (!pWinHttpWebSocketCompleteUpgrade)
+    {
+        win_skip("WinHttpWebSocketCompleteUpgrade not supported\n");
+        return;
+    }
+
+    winetest_push_context(async ? "async" : "sync");
+
+    session = WinHttpOpen(L"winetest", 0, NULL, NULL, async ? WINHTTP_FLAG_ASYNC : 0);
+    ok(session != NULL, "got %lu\n", GetLastError());
+    if (async)
+    {
+        memset(&websocket_ping_ctx, 0, sizeof(websocket_ping_ctx));
+        websocket_ping_ctx.event = CreateEventW(NULL, FALSE, FALSE, NULL);
+        WinHttpSetStatusCallback(session, websocket_ping_callback, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS, 0);
+    }
+
+    connection = WinHttpConnect(session, L"localhost", port, 0);
+    ok(connection != NULL, "got %lu\n", GetLastError());
+
+    request = WinHttpOpenRequest(connection, L"GET", L"/websocket_ping", NULL, NULL, NULL, 0);
+    ok(request != NULL, "got %lu\n", GetLastError());
+
+    ret = WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0);
+    ok(ret, "got %lu\n", GetLastError());
+
+    ret = WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0);
+    ok(ret, "got %lu\n", GetLastError());
+    if (async) wait_websocket_ping(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE);
+
+    ret = WinHttpReceiveResponse(request, NULL);
+    ok(ret, "got %lu\n", GetLastError());
+    if (async) wait_websocket_ping(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE);
+
+    socket = pWinHttpWebSocketCompleteUpgrade(request, 0);
+    ok(socket != NULL, "got %lu\n", GetLastError());
+
+    for (i = 0; i < ARRAY_SIZE(expect); ++i)
+    {
+        winetest_push_context("message %lu", i);
+        memset(buf, 0, sizeof(buf));
+        count = 0;
+        type = 0xdeadbeef;
+        error = pWinHttpWebSocketReceive(socket, buf, sizeof(buf) - 1, &count, &type);
+        ok(!error, "got %lu\n", error);
+        if (async && !error)
+        {
+            wait_websocket_ping(WINHTTP_CALLBACK_STATUS_READ_COMPLETE);
+            if (websocket_ping_ctx.status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE)
+            {
+                count = websocket_ping_ctx.ws.dwBytesTransferred;
+                type = websocket_ping_ctx.ws.eBufferType;
+            }
+            else error = websocket_ping_ctx.error;
+        }
+        if (!error)
+        {
+            ok(type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, "got type %u\n", type);
+            ok(count == strlen(expect[i]), "got %lu bytes\n", count);
+            ok(!strcmp(buf, expect[i]), "got %s\n", debugstr_a(buf));
+        }
+        winetest_pop_context();
+        if (error) break;
+    }
+
+    WinHttpCloseHandle(socket);
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connection);
+    if (async) WinHttpSetStatusCallback(session, NULL, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS, 0);
+    WinHttpCloseHandle(session);
+    if (async) CloseHandle(websocket_ping_ctx.event);
+
+    winetest_pop_context();
 }
 
 static void test_websocket(int port)
@@ -6343,6 +6517,8 @@ START_TEST (winhttp)
     test_request_path_escapes(si.port);
     test_passport_auth(si.port);
     test_websocket(si.port);
+    test_websocket_ping(si.port, FALSE);
+    test_websocket_ping(si.port, TRUE);
     test_redirect(si.port, L"/redirect-temp", L"temporary");
     test_redirect(si.port, L"/redirect-perm", L"permanent");
     test_WinHttpGetProxyForUrl(si.port);
