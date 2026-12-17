@@ -3269,6 +3269,24 @@ This is the recommended branch. What it changes, by subsystem:
   the NVIDIA card single pixels of crowded pictures differ by one step of 255, less than the
   build before differs from itself with other pictures drawn first.
   `WINE_D2D_GLYPH_BUFFER=0` brings the texture back (issue 748)
+- **d2d1**: consecutive pieces of text drawn with a solid brush go to the card together.
+  Every glyph run, and with `DrawText()` of single characters every character, was a draw
+  of its own: an upload of its coverage, one of the pixel shader constants (they held the
+  place of the coverage), one of the quad, and about 15 state changes. vatSys draws the
+  labels of its radar tracks one character per `DrawText()`, 390 a frame with 30 tracks,
+  and its main map ran into the limit of the wined3d command stream thread. Runs are now
+  collected until something else is drawn or a clip, layer, target or blend mode changes;
+  their coverage goes up in one piece, each quad carries the place of its coverage and its
+  colour, and one draw shows them all, three for ClearType, one per colour channel. A
+  frame of vatSys with 30 tracks takes 194 draws and 550 buffer maps instead of 556 and
+  1752. With 100 moving tracks on a map of 2892x1945 under Xwayland (RTX 2000 Ada) the map
+  runs at 60 frames per second instead of 34, the command stream thread at 73 % of a core
+  instead of 96 %. 1420 single characters in a 32-bit program take 1.2 ms instead of
+  11.6 ms. Text with a gradient or bitmap brush is drawn run by run as before. A quad lies
+  on the pixel grid and is drawn without edge antialiasing, which had scaled the outermost
+  pixels of a run by a hair less than 1: in 11 of 192 test pictures up to 6 pixels differ,
+  by one step of 255. `WINE_D2D_GLYPH_BATCH=0` switches it off. New test
+  `test_draw_text_order()` (issue 758)
 - **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
   contexts from it on the command stream thread, before it is destroyed. A context keeps a
   pointer to the swap chain it last drew to and takes it from the texture whenever it is
