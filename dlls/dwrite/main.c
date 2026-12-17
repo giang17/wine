@@ -1811,6 +1811,43 @@ static HKEY open_fonts_key(void)
     return hkey;
 }
 
+/* GDI loads every file in the Fonts directory, whether the Fonts key names it or not
+ * (load_file_system_fonts() in win32u), and prefers such a file to a copy of the same font
+ * among the host fonts. The system collection takes the same files, so that a font GDI
+ * offers is a font of the collection, and the face GDI selected is found in it. Files that
+ * are not fonts are dropped when the set is built. */
+static void system_path_list_add_fonts_directory(WCHAR ***paths, size_t *capacity, size_t *count)
+{
+    WCHAR dir[MAX_PATH + 16], *path;
+    WIN32_FIND_DATAW data;
+    HANDLE find;
+    size_t len;
+
+    GetWindowsDirectoryW(dir, MAX_PATH);
+    wcscat(dir, L"\\fonts\\");
+    len = wcslen(dir);
+    wcscat(dir, L"*");
+
+    if ((find = FindFirstFileW(dir, &data)) == INVALID_HANDLE_VALUE)
+        return;
+    dir[len] = 0;
+
+    do
+    {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        if (!dwrite_array_reserve((void **)paths, capacity, *count + 1, sizeof(**paths)))
+            break;
+        if (!(path = malloc((len + wcslen(data.cFileName) + 1) * sizeof(*path))))
+            break;
+        wcscpy(path, dir);
+        wcscat(path, data.cFileName);
+        (*paths)[(*count)++] = path;
+    } while (FindNextFileW(find, &data));
+
+    FindClose(find);
+}
+
 static HRESULT create_system_path_list(WCHAR ***ret, unsigned int *ret_count)
 {
     unsigned int index = 0, value_size, max_name_count;
@@ -1891,6 +1928,8 @@ static HRESULT create_system_path_list(WCHAR ***ret, unsigned int *ret_count)
 
     free(value);
     free(name);
+
+    system_path_list_add_fonts_directory(&paths, &capacity, &count);
 
     *ret = paths;
     *ret_count = count;
