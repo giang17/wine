@@ -3300,6 +3300,20 @@ This is the recommended branch. What it changes, by subsystem:
   change all the time, are byte-identical in both architectures.
   `WINE_D2D_TEXT_LAYOUT_CACHE=0` switches it off. New test `test_draw_text_format_changes()`
   (issue 758)
+- **d2d1**: a filled geometry realization keeps the antialiased meshes it was drawn with.
+  Every `DrawGeometryRealization()` built the mesh of the fill again, with some twenty
+  working arrays allocated, cleared and freed. vatSys makes one realization per track symbol
+  and draws it for every track and history dot with a transform of its own. A realization
+  keeps up to 512 meshes and finds them by the geometry, both transforms of the draw, the DPI
+  and the size of the target; a process keeps at most 64 MiB of them, a 32-bit process
+  16 MiB. With 100 moving tracks the thread that draws the main map of vatSys takes 35 to
+  39 % of a core instead of 44 to 49 %, with 60 tracks 20 to 23 % instead of 24 to 30 %, and
+  the whole process 149 to 158 % instead of 163 to 179 %. 300 small symbols at places that
+  stay take 2.0 instead of 3.05 ms of the drawing thread per picture in a 32-bit and 1.55
+  instead of 2.05 ms in a 64-bit process. Pictures with 300 and 3000 places, some of them
+  moving, are byte-identical with and without the cache in both architectures.
+  `WINE_D2D_REALIZATION_CACHE=0` switches it off. New test
+  `test_geometry_realization_transforms()` (issue 758)
 - **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
   contexts from it on the command stream thread, before it is destroyed. A context keeps a
   pointer to the swap chain it last drew to and takes it from the texture whenever it is
