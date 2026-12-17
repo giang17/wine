@@ -6662,8 +6662,65 @@ static void load_file_system_fonts(void)
 struct external_key
 {
     struct list entry;
-    WCHAR       value[LF_FULLFACESIZE + 12];
+    WCHAR       value[LF_FULLFACESIZE + 24];
 };
+
+/* The Fonts keys hold one value per full name, "Full Name (TrueType)". Faces of different
+ * families can share a full name; only the first of them is in the full name tree, and it
+ * owns that value. The others are registered as "Full Name [2] (TrueType)" and so on:
+ * written under the plain name they would replace each other, and DirectWrite, which builds
+ * its system collection from the key, would not know the files of all but the last. */
+static void get_external_font_value_name( HKEY hkey, const struct gdi_font_face *face, WCHAR *value )
+{
+    char buffer[sizeof(KEY_VALUE_BASIC_INFORMATION) + (LF_FULLFACESIZE + 24) * sizeof(WCHAR)];
+    unsigned int n = 2, status;
+    UNICODE_STRING name;
+    char number[16];
+    ULONG size;
+    WCHAR *end;
+
+    lstrcpynW( value, face->full_name, LF_FULLFACESIZE );
+    if (!face->scalable) return;
+    end = value + lstrlenW( value );
+    lstrcpyW( end, true_type_suffixW );
+    if (face_is_in_full_name_tree( face )) return;
+
+    do
+    {
+        snprintf( number, sizeof(number), " [%u]", n++ );
+        asciiz_to_unicode( end, number );
+        lstrcatW( end, true_type_suffixW );
+        RtlInitUnicodeString( &name, value );
+        status = NtQueryValueKey( hkey, &name, KeyValueBasicInformation, buffer, sizeof(buffer), &size );
+    } while (!status || status == STATUS_BUFFER_OVERFLOW || status == STATUS_BUFFER_TOO_SMALL);
+}
+
+/* Whether a value name without its "(TrueType)" suffix ends with the number that
+ * get_external_font_value_name() adds. */
+static BOOL is_numbered_external_font_name( const WCHAR *value )
+{
+    const WCHAR *end = value + lstrlenW( value ), *p = end - 1;
+
+    if (p <= value || *p != ']') return FALSE;
+    while (p > value && p[-1] >= '0' && p[-1] <= '9') p--;
+    return p < end - 1 && p - value >= 3 && p[-1] == '[' && p[-2] == ' ';
+}
+
+static BOOL is_external_font_file_loaded( const WCHAR *path )
+{
+    struct gdi_font_family *family;
+    struct gdi_font_face *face;
+
+    WINE_RB_FOR_EACH_ENTRY( family, &family_name_tree, struct gdi_font_family, name_entry )
+    {
+        LIST_FOR_EACH_ENTRY( face, &family->faces, struct gdi_font_face, entry )
+        {
+            if ((face->flags & ADDFONT_EXTERNAL_FONT) && face->file && !wcsicmp( face->file, path ))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
 
 static void update_external_font_keys(void)
 {
@@ -6673,7 +6730,7 @@ static void update_external_font_keys(void)
     struct external_key *key, *next;
     struct gdi_font_face *face;
     DWORD len, i = 0;
-    WCHAR value[LF_FULLFACESIZE + 12], *tmp, *path;
+    WCHAR value[LF_FULLFACESIZE + 24], *tmp, *path;
     char buffer[2048];
     KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)buffer;
     WCHAR *file;
@@ -6689,7 +6746,7 @@ static void update_external_font_keys(void)
     if (!(hkey = reg_create_key( wine_fonts_key, external_fontsW, sizeof(external_fontsW), 0, NULL )))
         return;
 
-    while (reg_enum_value( hkey, i++, info, sizeof(buffer), value, LF_FULLFACESIZE * sizeof(WCHAR) ))
+    while (reg_enum_value( hkey, i++, info, sizeof(buffer), value, sizeof(value) ))
     {
         if (info->Type != REG_SZ) continue;
 
@@ -6731,8 +6788,7 @@ static void update_external_font_keys(void)
             if (!(face->flags & ADDFONT_EXTERNAL_FONT)) continue;
             if ((face->flags & ADDFONT_EXTERNAL_FOUND)) continue;
 
-            lstrcpyW( value, face->full_name );
-            if (face->scalable) lstrcatW( value, true_type_suffixW );
+            get_external_font_value_name( hkey, face, value );
 
             if (face->file[0] == '\\')
             {
@@ -6760,8 +6816,9 @@ static void load_registry_fonts(void)
     char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[MAX_PATH * sizeof(WCHAR)])];
     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
     KEY_VALUE_FULL_INFORMATION *enum_info = (KEY_VALUE_FULL_INFORMATION *)value_buffer;
-    WCHAR value[LF_FULLFACESIZE + 12], *tmp, *path;
+    WCHAR value[LF_FULLFACESIZE + 24], *tmp, *path;
     DWORD i = 0, dlen;
+    BOOL numbered;
     HKEY hkey;
 
     static const WCHAR dot_fonW[] = {'.','f','o','n',0};
@@ -6781,6 +6838,7 @@ static void load_registry_fonts(void)
         if (enum_info->Type != REG_SZ) continue;
         if ((tmp = wcsrchr( value, ' ' )) && !facename_compare( tmp, true_type_suffixW, -1 )) *tmp = 0;
         if (find_face_from_full_name( value )) continue;
+        numbered = tmp && !*tmp && is_numbered_external_font_name( value );
         if (tmp && !*tmp) *tmp = ' ';
 
         if (!(dlen = query_reg_value( hkey, value, info, sizeof(value_buffer) )) ||
@@ -6792,6 +6850,12 @@ static void load_registry_fonts(void)
 
         path = get_nt_path( (WCHAR *)info->Data );
         dlen = wcslen( path );
+        if (numbered && is_external_font_file_loaded( path ))
+        {
+            /* registered by update_external_font_keys() for a face that is loaded */
+            free( path );
+            continue;
+        }
         if (*path == '\\')
             add_font_resource( path, ADDFONT_ALLOW_BITMAP );
         else if (dlen >= 5 && !wcsicmp( path + dlen - 4, dot_fonW ))
