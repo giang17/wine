@@ -673,6 +673,16 @@ static void detach_window_thread( struct window *win )
     win->thread = NULL;
 }
 
+/* get the top-level window that a window belongs to */
+user_handle_t get_top_level_window( user_handle_t handle )
+{
+    struct window *win = get_user_object( handle, NTUSER_OBJ_WINDOW );
+
+    if (!win || is_desktop_window( win )) return 0;
+    while (win->parent && !is_desktop_window( win->parent )) win = win->parent;
+    return win->handle;
+}
+
 /* get the process owning the top window of a given desktop */
 struct process *get_top_window_owner( struct desktop *desktop )
 {

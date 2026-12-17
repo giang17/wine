@@ -429,6 +429,28 @@ void x11drv_xinput2_init( struct x11drv_thread_data *data )
 
 #endif /* HAVE_X11_EXTENSIONS_XINPUT2_H */
 
+#ifdef HAVE_X11_EXTENSIONS_XINPUT2_H
+/***********************************************************************
+ *		is_mouse_button_held
+ *
+ * Whether a mouse button that was pressed in a window of this thread is still down. The X server
+ * reports the pointer to this client then, whoever has the input focus.
+ */
+static BOOL is_mouse_button_held( struct x11drv_thread_data *data )
+{
+    Window root, child;
+    int root_x, root_y, x, y;
+    unsigned int state;
+
+    if (!data->pressed_buttons) return FALSE;
+    /* the release is not reported if another client has grabbed the pointer in the meantime */
+    if (XQueryPointer( data->display, root_window, &root, &child, &root_x, &root_y, &x, &y, &state ) &&
+        (state & (Button1Mask | Button2Mask | Button3Mask))) return TRUE;
+    data->pressed_buttons = 0;
+    return FALSE;
+}
+#endif
+
 /***********************************************************************
  *		grab_clipping_window
  *
@@ -445,14 +467,20 @@ static BOOL grab_clipping_window( const RECT *clip )
     struct x11drv_thread_data *data = x11drv_thread_data();
     Window clip_window;
     HCURSOR cursor;
+    BOOL button_clipping = FALSE;
     POINT pos;
 
     /* don't clip in the desktop process */
     if (NtUserGetWindowThread( NtUserGetDesktopWindow(), NULL ) == GetCurrentThreadId()) return TRUE;
-    /* don't clip the cursor if the X input focus is on another process window */
-    if (!is_current_process_focused()) return TRUE;
-
     if (!data) return FALSE;
+    /* don't clip the cursor if the X input focus is on another process window, unless the pointer is
+     * ours because of a pressed button: a window embedded into another client has no focus */
+    if (!is_current_process_focused())
+    {
+        if (!is_mouse_button_held( data )) return TRUE;
+        button_clipping = TRUE;
+    }
+
     if (!(clip_window = init_clip_window())) return TRUE;
 
     if (keyboard_grabbed)
@@ -515,6 +543,7 @@ static BOOL grab_clipping_window( const RECT *clip )
     }
     clip_rect = *clip;
     data->clipping_cursor = TRUE;
+    data->button_clipping = button_clipping;
     return TRUE;
 #else
     WARN( "XInput2 was not available at compile time\n" );
@@ -545,7 +574,23 @@ void ungrab_clipping_window(void)
     if (clipping_cursor) XUngrabPointer( data->display, CurrentTime );
     clipping_cursor = FALSE;
     data->clipping_cursor = FALSE;
+    data->button_clipping = FALSE;
     x11drv_xinput2_disable( data->display, DefaultRootWindow( data->display ) );
+}
+
+/***********************************************************************
+ *		mouse_button_released
+ *
+ * Give the pointer back to the client with the input focus if it was only clipped for the button.
+ */
+static void mouse_button_released( UINT button )
+{
+    struct x11drv_thread_data *data = x11drv_thread_data();
+
+    data->pressed_buttons &= ~(1u << button);
+    if (data->pressed_buttons || !data->button_clipping) return;
+    if (is_current_process_focused()) data->button_clipping = FALSE;
+    else ungrab_clipping_window();
 }
 
 /***********************************************************************
@@ -1686,6 +1731,8 @@ BOOL X11DRV_ButtonPress( HWND hwnd, XEvent *xev )
 
     if (buttonNum >= NB_BUTTONS) return FALSE;
 
+    if (button_up_flags[buttonNum]) x11drv_thread_data()->pressed_buttons |= 1u << buttonNum;
+
     TRACE( "hwnd %p/%lx button %u pos %d,%d\n", hwnd, event->window, buttonNum, event->x, event->y );
 
     input.mi.dx          = event->x;
@@ -1747,11 +1794,13 @@ BOOL X11DRV_ButtonRelease( HWND hwnd, XEvent *xev )
         input.mi.dx = pt.x;
         input.mi.dy = pt.y;
         NtUserSendHardwareInput( 0, 0, &input, 0 );
+        mouse_button_released( buttonNum );
         return TRUE;
     }
 
     map_event_coords( hwnd, event->window, event->root, event->x_root, event->y_root, &input );
     send_mouse_input( hwnd, event->window, event->state, &input );
+    mouse_button_released( buttonNum );
     return TRUE;
 }
 
