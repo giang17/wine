@@ -79,7 +79,7 @@ static inline WCHAR *d2d1_private_wcsdup(const WCHAR *src)
 #ifdef D2D1_INIT_GUID
 #include "initguid.h"
 #endif
-#include "dwrite_2.h"
+#include "dwrite_3.h"
 
 enum d2d_brush_type
 {
@@ -1187,6 +1187,8 @@ struct d2d_effect_registration
     struct d2d_effect_properties *properties;
 };
 
+struct d2d_text_layout_cache;
+
 struct d2d_factory
 {
     ID2D1Factory7 ID2D1Factory7_iface;
@@ -1208,9 +1210,14 @@ struct d2d_factory
     ID3D10Blob *precompiled_glyph_ps;
     ID3D10Blob *precompiled_effect_vs;
 
+    /* Layouts of DrawText(), see d2d_factory_get_text_layout(). */
+    struct d2d_text_layout_cache *text_layout_cache;
+
     CRITICAL_SECTION cs;
     D2D1_FACTORY_TYPE factory_type;
 };
+
+void d2d_text_layout_cache_destroy(struct d2d_text_layout_cache *cache);
 
 static inline struct d2d_factory *unsafe_impl_from_ID2D1Factory(ID2D1Factory *iface)
 {
