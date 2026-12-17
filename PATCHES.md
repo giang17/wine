@@ -891,6 +891,19 @@ This is the recommended branch. What it changes, by subsystem:
   (711,338) and mapped in 3 of 3 runs, before (one run) at (32767,32767) and unmapped. Wine
   12.0-rc2 has the same code; what Windows does with a minimized setup dialog was not measured
   (issue 762)
+- **winhttp**: a WebSocket ping with data no longer breaks the connection. winhttp answered a
+  ping with an empty pong and left the data of the ping in the stream, where the next receive
+  took it for a frame header: `WinHttpWebSocketReceive()` failed with
+  `ERROR_WINHTTP_INVALID_SERVER_RESPONSE`, an asynchronous session got
+  `WINHTTP_CALLBACK_STATUS_REQUEST_ERROR`, and the connection was lost. A server that puts data
+  into its keep-alive pings lost every winhttp client at the first one; a ping without data
+  went through. The data is now read and sent back with the pong (RFC 6455, 5.5.3), also when
+  the pong of an asynchronous session is queued. With a server that sends pings with 3, 0 and
+  125 bytes, each followed by a text message, the first receive failed before; now the three
+  messages arrive and the pongs carry the same data. The new test passes on Windows 10,
+  64- and 32-bit, synchronous and asynchronous. A ping with more than 125 bytes, which RFC 6455
+  does not allow, fails the receive; what Windows does with one was not measured. Wine 12.0-rc2
+  has the same defect (issue 751)
 - **uiribbon**: `IUIFramework::Initialize()`, `LoadUI()`, `GetView()` and `Destroy()` succeed
   instead of returning `E_NOTIMPL`; the application gets `IUIApplication::OnViewChanged()` for
   a ribbon view of height 0, the framework object and the view each have the `IPropertyStore`
