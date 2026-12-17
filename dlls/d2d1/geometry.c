@@ -11911,6 +11911,16 @@ BOOL d2d_geometry_fill_is_simple(const struct d2d_geometry *geometry)
     return !d2d_geometry_fill_is_deferred(d2d_geometry_data_owner(geometry)) && geometry->fill.face_count <= 2;
 }
 
+/* Whether the fill held since d2d_geometry_acquire_fill() stays as it is for
+ * the life of the geometry. It does unless it is the part of a large path
+ * within a clip, which the next fill with another clip replaces. */
+BOOL d2d_geometry_fill_is_final(const struct d2d_geometry *geometry)
+{
+    const struct d2d_geometry *owner = d2d_geometry_data_owner(geometry);
+
+    return !d2d_geometry_fill_is_deferred(owner) || (owner->u.path.lazy_fill.valid && owner->u.path.lazy_fill.whole);
+}
+
 /* Build the outline EndFigure() left to the first stroke: every figure, as
  * EndFigure() would have. */
 static void d2d_path_geometry_outline_ensure(struct d2d_geometry *geometry)
@@ -12557,6 +12567,8 @@ static ULONG STDMETHODCALLTYPE d2d_geometry_realization_Release(ID2D1GeometryRea
     {
         if (realization->stroke_style)
             ID2D1StrokeStyle_Release(realization->stroke_style);
+        if (realization->mesh_cache)
+            d2d_fill_aa_mesh_cache_destroy(realization->mesh_cache);
         ID2D1Geometry_Release(realization->geometry);
         ID2D1Factory_Release(realization->factory);
         free(realization);

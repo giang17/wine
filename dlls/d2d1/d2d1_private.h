@@ -507,6 +507,9 @@ struct d2d_device_context
     size_t fill_aa_cells_size, fill_aa_owners_size;
     BYTE *fill_aa_seen;
     size_t fill_aa_seen_size;
+    /* The meshes of the geometry realization being drawn, set for the duration
+     * of DrawGeometryRealization(); see d2d_device_context_fill_aa_expand(). */
+    struct d2d_fill_aa_mesh_cache *fill_aa_mesh_cache;
     struct d2d_line_batch line_batch;
     struct d2d_fill_batch fill_batch;
     struct d2d_glyph_batch glyph_batch;
@@ -1063,11 +1066,14 @@ struct d2d_geometry *unsafe_impl_from_ID2D1Geometry(ID2D1Geometry *iface);
 const struct d2d_fill *d2d_geometry_acquire_fill(const struct d2d_geometry *geometry, const D2D1_RECT_F *clip);
 void d2d_geometry_release_fill(const struct d2d_geometry *geometry);
 BOOL d2d_geometry_fill_is_simple(const struct d2d_geometry *geometry);
+BOOL d2d_geometry_fill_is_final(const struct d2d_geometry *geometry);
 const struct d2d_outline *d2d_geometry_acquire_outline(const struct d2d_geometry *geometry);
 void d2d_geometry_release_outline(const struct d2d_geometry *geometry);
 struct d2d_geometry *d2d_geometry_create_dashed_outline(ID2D1Geometry *iface,
         ID2D1StrokeStyle *stroke_style, float unit, const D2D1_MATRIX_3X2_F *metric);
 void d2d_geometry_destroy_dashed_outline(struct d2d_geometry *outline);
+
+struct d2d_fill_aa_mesh_cache;
 
 struct d2d_geometry_realization
 {
@@ -1077,10 +1083,15 @@ struct d2d_geometry_realization
     ID2D1Factory *factory;
     ID2D1Geometry *geometry;
     bool filled;
+    /* The antialiased fill meshes it was drawn with; NULL when not kept. */
+    struct d2d_fill_aa_mesh_cache *mesh_cache;
 
     ID2D1StrokeStyle *stroke_style;
     float stroke_width;
 };
+
+struct d2d_fill_aa_mesh_cache *d2d_fill_aa_mesh_cache_create(void);
+void d2d_fill_aa_mesh_cache_destroy(struct d2d_fill_aa_mesh_cache *cache);
 
 HRESULT d2d_geometry_realization_init(struct d2d_geometry_realization *realization,
         ID2D1Factory *factory, ID2D1Geometry *geometry);
