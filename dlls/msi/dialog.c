@@ -3769,8 +3769,13 @@ static LRESULT WINAPI MSIDialog_WndProc( HWND hwnd, UINT msg,
     switch (msg)
     {
     case WM_MOVE:
-        dialog->package->center_x = LOWORD(lParam) + dialog->size.cx / 2.0;
-        dialog->package->center_y = HIWORD(lParam) + dialog->size.cy / 2.0;
+        /* A minimized dialog reports the place of its icon, (-32000,-32000), which is
+         * no centre for the next dialog; read unsigned, it put that one at (32767,32767). */
+        if (!IsIconic( hwnd ))
+        {
+            dialog->package->center_x = (short)LOWORD(lParam) + dialog->size.cx / 2.0;
+            dialog->package->center_y = (short)HIWORD(lParam) + dialog->size.cy / 2.0;
+        }
         break;
 
     case WM_CREATE:
