@@ -74,5 +74,6 @@ there, or, where it does not or upstream changed the functions involved since
 | winex11 | An offscreen EGL swap is presented before it has completed; Studio Pro 8's Studio Assistant popup comes up black | `e8ed3cc4c61` | [60555](https://bugs.winehq.org/show_bug.cgi?id=60555) |
 | winex11 | The attribute list with `EGL_GL_COLORSPACE_SRGB` for an sRGB pixel format is built but NULL is passed to `eglCreateWindowSurface()`; the default framebuffer reports `GL_LINEAR` as its color encoding (NVIDIA) | `2e216948ec1` | - |
 | winex11 | GL rendering into a hidden top-level has no backing store; reading it back returns stale content (HALion Sonic, Anima 3D view) | `6989d99b9fa` | - |
+| winex11, server | `ClipCursor()` has no effect on the X pointer in a window embedded into another X client, which does not have the X focus; `WM_INPUT` reports no motion (Wine 11.0: each delta contains all the motion before it). Plug-in knobs through yabridge (Sweet Audio Scintillate) | `2d60c729af3` | - |
 | winealsa | System exclusive input that arrives while the application has no buffer queued is dropped; FM-Alive DX Manager receives Yamaha DX11 voice banks short and its Patch Viewer never finishes | `c3b7c790f2b` | - |
 | winmm, winealsa | MIDI devices connected after start-up are not enumerated | `280603c82e0`, `e1e936d1843`, `d07446559cb` | - |

@@ -3014,6 +3014,14 @@ This is the recommended branch. What it changes, by subsystem:
   with it, at 100 % of a core with every client waiting. Closing Power BI Desktop 2.158 hung
   this way in two of four tries: its WebView2 host thread unlinks a `Chrome_WidgetWin_0`
   while the main thread enumerates that window's siblings
+- **winex11, wineserver**: `ClipCursor()` holds the pointer in a plug-in editor that is embedded
+  into the window of a Linux host and does not have the X focus, as long as a mouse button is
+  pressed. Before, only the server kept the cursor inside the rectangle while the X pointer
+  moved on, and each `WM_INPUT` delta contained all the motion before it: 30 steps of 2 px
+  added up to 990 instead of 60. Knobs that clip the cursor and turn by the deltas ran away: a
+  drag of 60 px took "Length" of Sweet Audio Scintillate from 1.00 s to "Infinite" in REAPER
+  through yabridge. 20 px now change a knob by 10 %, the same as in the Windows build of
+  REAPER. The pointer is free again when the button is released (issue 753)
 - **wineserver**: `NtUnlockFile()` on a range that is not locked returns
   `STATUS_RANGE_NOT_LOCKED` instead of `STATUS_FILE_LOCK_CONFLICT` (backport of 93939c06591
   from Wine 11.12, Alexandre Julliard). Sweet Audio Scintillate 1.1.1 unlocks a settings file
