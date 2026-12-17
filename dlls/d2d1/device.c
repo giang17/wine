@@ -6725,16 +6725,264 @@ static BOOL d2d_device_context_fill_aa_expand_mesh(struct d2d_device_context *re
     return TRUE;
 }
 
+/* The antialiased fill meshes of a geometry realization.
+ *
+ * d2d_device_context_fill_aa_expand_mesh() builds the mesh of a fill for the
+ * transform of the draw, and every draw built it again. Applications make a
+ * realization to draw the same geometry many times; vatSys makes one per track
+ * symbol and draws it for every track and history dot with a transform of its
+ * own, a few hundred times per frame (issue 758). With 60 tracks, building the
+ * meshes and the heap work for them took about a quarter of the samples of its
+ * drawing thread.
+ *
+ * A filled realization keeps the meshes it was drawn with. The key is all a mesh
+ * depends on: the geometry and its fill, both transforms of the draw, the DPI
+ * and the size of the target in pixels. The mesh is in geometry space but places
+ * the antialiasing of thin parts and corners on the pixel grid, so a translation
+ * by a fraction of a pixel is a new key; a realization drawn at a fixed set of
+ * places finds them all again. A fill of part of a large path, which the next
+ * fill with another clip replaces, is not kept. */
+#define D2D_FILL_AA_MESH_CACHE_SETS 64
+#define D2D_FILL_AA_MESH_CACHE_WAYS 8
+/* Larger meshes are not kept, and all realizations of the process together
+ * keep at most this much; a 32-bit process gets a quarter. */
+#define D2D_FILL_AA_MESH_MAX_BYTES (256 * 1024)
+#define D2D_FILL_AA_MESH_CACHE_BUDGET (sizeof(void *) > 4 ? 64 * 1024 * 1024 : 16 * 1024 * 1024)
+
+struct d2d_fill_aa_mesh_key
+{
+    const struct d2d_geometry *geometry;
+    const struct d2d_fill *fill;
+    D2D1_MATRIX_3X2_F transform;
+    D2D1_MATRIX_3X2_F geometry_transform;
+    float dpi_x, dpi_y;
+    UINT32 width, height;
+};
+
+struct d2d_fill_aa_mesh
+{
+    struct d2d_fill_aa_mesh_key key;
+    struct d2d_fill_aa_vertex *vertices;
+    size_t vertex_count;
+    BYTE *curve_skip;
+    size_t curve_count;
+    size_t bytes;
+    UINT32 last_used;
+};
+
+struct d2d_fill_aa_mesh_cache
+{
+    CRITICAL_SECTION cs;
+    struct d2d_fill_aa_mesh *entries[D2D_FILL_AA_MESH_CACHE_SETS][D2D_FILL_AA_MESH_CACHE_WAYS];
+    UINT32 clock;
+};
+
+/* What the meshes of all realizations of the process take. */
+static LONG d2d_fill_aa_mesh_bytes;
+
+static BOOL d2d_fill_aa_mesh_cache_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_D2D_REALIZATION_CACHE", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
+/* NULL when the meshes are not kept. */
+struct d2d_fill_aa_mesh_cache *d2d_fill_aa_mesh_cache_create(void)
+{
+    struct d2d_fill_aa_mesh_cache *cache;
+
+    if (!d2d_fill_aa_mesh_cache_enabled() || !(cache = calloc(1, sizeof(*cache))))
+        return NULL;
+    InitializeCriticalSection(&cache->cs);
+    return cache;
+}
+
+static void d2d_fill_aa_mesh_free(struct d2d_fill_aa_mesh *mesh)
+{
+    InterlockedExchangeAdd(&d2d_fill_aa_mesh_bytes, -(LONG)mesh->bytes);
+    free(mesh->vertices);
+    free(mesh->curve_skip);
+    free(mesh);
+}
+
+void d2d_fill_aa_mesh_cache_destroy(struct d2d_fill_aa_mesh_cache *cache)
+{
+    unsigned int i, j;
+
+    for (i = 0; i < D2D_FILL_AA_MESH_CACHE_SETS; ++i)
+    {
+        for (j = 0; j < D2D_FILL_AA_MESH_CACHE_WAYS; ++j)
+        {
+            if (cache->entries[i][j])
+                d2d_fill_aa_mesh_free(cache->entries[i][j]);
+        }
+    }
+    DeleteCriticalSection(&cache->cs);
+    free(cache);
+}
+
+/* Returns FALSE for a fill whose meshes are not kept. */
+static BOOL d2d_fill_aa_mesh_key_init(struct d2d_fill_aa_mesh_key *key, const struct d2d_device_context *context,
+        const struct d2d_geometry *geometry, const struct d2d_fill *fill)
+{
+    if (!d2d_geometry_fill_is_final(geometry))
+        return FALSE;
+
+    /* The key is compared as a whole, padding included. */
+    memset(key, 0, sizeof(*key));
+    key->geometry = geometry;
+    key->fill = fill;
+    key->transform = context->drawing_state.transform;
+    key->geometry_transform = geometry->transform;
+    key->dpi_x = context->desc.dpiX;
+    key->dpi_y = context->desc.dpiY;
+    key->width = context->pixel_size.width;
+    key->height = context->pixel_size.height;
+    return TRUE;
+}
+
+static unsigned int d2d_fill_aa_mesh_key_set(const struct d2d_fill_aa_mesh_key *key)
+{
+    const UINT32 *data = (const UINT32 *)key;
+    UINT32 hash = 2166136261u;
+    unsigned int i;
+
+    C_ASSERT(!(sizeof(*key) % sizeof(*data)));
+
+    for (i = 0; i < sizeof(*key) / sizeof(*data); ++i)
+        hash = (hash ^ data[i]) * 16777619u;
+    return (hash ^ (hash >> 16)) % D2D_FILL_AA_MESH_CACHE_SETS;
+}
+
+/* A copy of the mesh for a key, for the caller to free, as the mesh builder
+ * returns it. */
+static BOOL d2d_fill_aa_mesh_cache_get(struct d2d_fill_aa_mesh_cache *cache, const struct d2d_fill_aa_mesh_key *key,
+        struct d2d_fill_aa_vertex **out, size_t *out_count, BYTE **curve_skip)
+{
+    unsigned int set = d2d_fill_aa_mesh_key_set(key), i;
+    struct d2d_fill_aa_mesh *mesh;
+    BOOL ret = FALSE;
+
+    EnterCriticalSection(&cache->cs);
+    for (i = 0; i < D2D_FILL_AA_MESH_CACHE_WAYS; ++i)
+    {
+        if (!(mesh = cache->entries[set][i]) || memcmp(&mesh->key, key, sizeof(*key)))
+            continue;
+        if (!(*out = malloc(mesh->vertex_count * sizeof(**out))))
+            break;
+        *curve_skip = NULL;
+        if (mesh->curve_skip && !(*curve_skip = malloc(mesh->curve_count)))
+        {
+            free(*out);
+            break;
+        }
+        memcpy(*out, mesh->vertices, mesh->vertex_count * sizeof(**out));
+        if (mesh->curve_skip)
+            memcpy(*curve_skip, mesh->curve_skip, mesh->curve_count);
+        *out_count = mesh->vertex_count;
+        mesh->last_used = ++cache->clock;
+        ret = TRUE;
+        break;
+    }
+    LeaveCriticalSection(&cache->cs);
+
+    return ret;
+}
+
+/* Keep a copy of a mesh, in place of the one of its set that was not used for
+ * the longest time. */
+static void d2d_fill_aa_mesh_cache_put(struct d2d_fill_aa_mesh_cache *cache, const struct d2d_fill_aa_mesh_key *key,
+        const struct d2d_fill_aa_vertex *vertices, size_t vertex_count, const BYTE *curve_skip, size_t curve_count)
+{
+    unsigned int set = d2d_fill_aa_mesh_key_set(key), i;
+    struct d2d_fill_aa_mesh **slot, *mesh, *displaced = NULL;
+    size_t bytes;
+
+    bytes = sizeof(*mesh) + vertex_count * sizeof(*vertices) + (curve_skip ? curve_count : 0);
+    if (!vertex_count || bytes > D2D_FILL_AA_MESH_MAX_BYTES)
+        return;
+
+    if (!(mesh = calloc(1, sizeof(*mesh))) || !(mesh->vertices = malloc(vertex_count * sizeof(*vertices)))
+            || (curve_skip && !(mesh->curve_skip = malloc(curve_count))))
+    {
+        if (mesh)
+            free(mesh->vertices);
+        free(mesh);
+        return;
+    }
+    mesh->key = *key;
+    memcpy(mesh->vertices, vertices, vertex_count * sizeof(*vertices));
+    mesh->vertex_count = vertex_count;
+    if (curve_skip)
+        memcpy(mesh->curve_skip, curve_skip, curve_count);
+    mesh->curve_count = curve_count;
+
+    EnterCriticalSection(&cache->cs);
+
+    slot = &cache->entries[set][0];
+    for (i = 0; i < D2D_FILL_AA_MESH_CACHE_WAYS; ++i)
+    {
+        if (!cache->entries[set][i])
+        {
+            slot = &cache->entries[set][i];
+            break;
+        }
+        /* Another thread got here first. */
+        if (!memcmp(&cache->entries[set][i]->key, key, sizeof(*key)))
+        {
+            displaced = mesh;
+            goto done;
+        }
+        if (cache->clock - cache->entries[set][i]->last_used > cache->clock - (*slot)->last_used)
+            slot = &cache->entries[set][i];
+    }
+
+    if (*slot)
+    {
+        d2d_fill_aa_mesh_free(*slot);
+        *slot = NULL;
+    }
+    /* mesh->bytes is what d2d_fill_aa_mesh_free() gives back: nothing until the mesh is kept. */
+    if (InterlockedExchangeAdd(&d2d_fill_aa_mesh_bytes, (LONG)bytes) + bytes > D2D_FILL_AA_MESH_CACHE_BUDGET)
+    {
+        InterlockedExchangeAdd(&d2d_fill_aa_mesh_bytes, -(LONG)bytes);
+        displaced = mesh;
+        goto done;
+    }
+    mesh->bytes = bytes;
+    mesh->last_used = ++cache->clock;
+    *slot = mesh;
+
+done:
+    LeaveCriticalSection(&cache->cs);
+    if (displaced)
+        d2d_fill_aa_mesh_free(displaced);
+}
+
 static BOOL d2d_device_context_fill_aa_expand(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, const struct d2d_fill *fill,
         struct d2d_fill_aa_vertex **out, size_t *out_count, BYTE **curve_skip)
 {
+    struct d2d_fill_aa_mesh_cache *cache = render_target->fill_aa_mesh_cache;
+    struct d2d_fill_aa_mesh_key key;
     struct d2d_fill closed = {0};
     BOOL ret;
+
+    if (cache && !d2d_fill_aa_mesh_key_init(&key, render_target, geometry, fill))
+        cache = NULL;
+    if (cache && d2d_fill_aa_mesh_cache_get(cache, &key, out, out_count, curve_skip))
+        return TRUE;
 
     ret = d2d_device_context_fill_aa_expand_mesh(render_target, geometry, fill, &closed, out, out_count, curve_skip);
     free(closed.vertices);
     free(closed.faces);
+    if (ret && cache)
+        d2d_fill_aa_mesh_cache_put(cache, &key, *out, *out_count, *curve_skip,
+                (fill->bezier_vertex_count + fill->arc_vertex_count) / 3);
     return ret;
 }
 
@@ -12968,6 +13216,7 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateFilledGeometryRealizat
         return hr;
     }
     object->filled = true;
+    object->mesh_cache = d2d_fill_aa_mesh_cache_create();
 
     TRACE("Created geometry realization %p.\n", object);
     *realization = &object->ID2D1GeometryRealization_iface;
@@ -13017,7 +13266,13 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometryRealization(ID2D1De
      * flattened copy, so it is drawn like that geometry on every target; the
      * flattening tolerance given at creation is not applied. */
     if (r->filled)
+    {
+        struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+
+        context->fill_aa_mesh_cache = r->mesh_cache;
         d2d_device_context_FillGeometry(iface, r->geometry, brush, NULL);
+        context->fill_aa_mesh_cache = NULL;
+    }
     else
         d2d_device_context_DrawGeometry(iface, r->geometry, brush, r->stroke_width, r->stroke_style);
 }

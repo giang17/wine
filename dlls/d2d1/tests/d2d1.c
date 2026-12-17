@@ -20320,6 +20320,151 @@ static void test_geometry_realization(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static void draw_realization_readback(struct d2d1_test_context *ctx, ID2D1DeviceContext1 *device_context,
+        ID2D1GeometryRealization *realization, ID2D1Brush *brush, const D2D1_MATRIX_3X2_F *transform,
+        float dpi, DWORD *data)
+{
+    static const D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
+    struct resource_readback rb;
+    unsigned int y;
+    HRESULT hr;
+
+    ID2D1DeviceContext1_SetDpi(device_context, dpi, dpi);
+    ID2D1DeviceContext1_BeginDraw(device_context);
+    ID2D1DeviceContext1_Clear(device_context, &white);
+    ID2D1DeviceContext1_SetTransform(device_context, transform);
+    ID2D1DeviceContext1_DrawGeometryRealization(device_context, realization, brush);
+    hr = ID2D1DeviceContext1_EndDraw(device_context, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    get_surface_readback(ctx, &rb);
+    for (y = 0; y < 480; ++y)
+        memcpy(&data[y * 640], (BYTE *)rb.data + y * rb.pitch, 640 * sizeof(*data));
+    release_resource_readback(&rb);
+}
+
+/* A realization drawn under one transform and DPI after another draws as a
+ * new realization would. */
+static void test_geometry_realization_transforms(BOOL d3d11)
+{
+    static const struct
+    {
+        float scale, angle, x, y, dpi;
+    }
+    states[] =
+    {
+        {1.0f,  0.0f, 100.3f, 80.6f,  96.0f},
+        {1.0f,  0.0f, 100.3f, 80.6f,  96.0f},
+        {1.0f,  0.0f, 100.8f, 80.6f,  96.0f},
+        {1.0f,  0.0f, 100.3f, 80.6f,  96.0f},
+        {1.0f,  0.0f, 100.3f, 80.6f, 144.0f},
+        {1.0f, 30.0f, 100.3f, 80.6f,  96.0f},
+        {1.5f,  0.0f, 100.3f, 80.6f,  96.0f},
+    };
+    static const D2D1_COLOR_F black = {0.0f, 0.0f, 0.0f, 1.0f};
+    static const size_t data_size = 640 * 480 * sizeof(DWORD);
+    ID2D1GeometryRealization *realization, *fresh;
+    DWORD *first, *before, *after, *reference;
+    ID2D1DeviceContext1 *device_context;
+    struct d2d1_test_context ctx;
+    ID2D1GeometrySink *sink;
+    ID2D1PathGeometry *path;
+    ID2D1SolidColorBrush *brush;
+    D2D1_MATRIX_3X2_F matrix;
+    D2D1_POINT_2F point;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    if (!ctx.factory2)
+    {
+        skip("Geometry realizations are not supported.\n");
+        release_test_context(&ctx);
+        return;
+    }
+
+    hr = ID2D1DeviceContext_QueryInterface(ctx.context, &IID_ID2D1DeviceContext1, (void **)&device_context);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    first = malloc(data_size);
+    before = malloc(data_size);
+    after = malloc(data_size);
+    reference = malloc(data_size);
+
+    /* A small symbol with straight edges and a curve, as track symbols are,
+     * and a sliver thinner than a pixel: the antialiasing of a part that thin
+     * is placed on the pixel grid, so that it changes with a translation by a
+     * fraction of a pixel and with the DPI. */
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(path, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 0.0f, -12.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    line_to(sink, 9.0f, 7.0f);
+    quadratic_to(sink, 0.0f, 2.0f, -9.0f, 7.0f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    set_point(&point, 20.0f, -12.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    line_to(sink, 20.6f, 8.0f);
+    line_to(sink, 19.8f, 8.0f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    hr = ID2D1DeviceContext1_CreateFilledGeometryRealization(device_context,
+            (ID2D1Geometry *)path, 0.25f, &realization);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1DeviceContext1_CreateSolidColorBrush(device_context, &black, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    for (i = 0; i < ARRAY_SIZE(states); ++i)
+    {
+        winetest_push_context("State %u", i);
+
+        set_matrix_identity(&matrix);
+        scale_matrix(&matrix, states[i].scale, states[i].scale);
+        rotate_matrix(&matrix, states[i].angle * M_PI / 180.0f);
+        matrix._31 = states[i].x;
+        matrix._32 = states[i].y;
+
+        draw_realization_readback(&ctx, device_context, realization, (ID2D1Brush *)brush,
+                &matrix, states[i].dpi, after);
+        hr = ID2D1DeviceContext1_CreateFilledGeometryRealization(device_context,
+                (ID2D1Geometry *)path, 0.25f, &fresh);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        draw_realization_readback(&ctx, device_context, fresh, (ID2D1Brush *)brush,
+                &matrix, states[i].dpi, reference);
+        ID2D1GeometryRealization_Release(fresh);
+
+        ok(!memcmp(after, reference, data_size), "The realization does not match a new one.\n");
+        if (!i)
+            memcpy(first, after, data_size);
+        else if (i == 1)
+            ok(!memcmp(before, after, data_size), "The same draw does not match.\n");
+        else if (i == 3)
+            ok(!memcmp(first, after, data_size), "The first draw does not match.\n");
+        else
+            ok(memcmp(before, after, data_size), "The change has no effect.\n");
+        memcpy(before, after, data_size);
+
+        winetest_pop_context();
+    }
+
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1GeometryRealization_Release(realization);
+    ID2D1PathGeometry_Release(path);
+    ID2D1DeviceContext1_Release(device_context);
+    free(first);
+    free(before);
+    free(after);
+    free(reference);
+    release_test_context(&ctx);
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -21393,6 +21538,7 @@ START_TEST(d2d1)
     queue_test(test_no_target);
     queue_test(test_mesh);
     queue_test(test_geometry_realization);
+    queue_test(test_geometry_realization_transforms);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
