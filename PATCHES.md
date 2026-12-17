@@ -1105,6 +1105,16 @@ This is the recommended branch. What it changes, by subsystem:
   all sixteen registers zeroed, `Sleep(0)`) reads zero registers before and after the
   backport on an Intel Core Ultra 7 265, 3 of 3 runs each, so that processor does not show
   the defect; `ntdll:exception` passes there with 0 failures in 5425 tests after it
+- **ntdll (`RtlVirtualUnwind2()` with NULL outputs)**: backport of a55cddce983 from Wine 11.8
+  (Paul Gofman). On x64 `RtlVirtualUnwind2()` wrote the handler through its output
+  pointer without checking it for NULL, and cleared the handler data also for an unwind without
+  a handler type. The patch notes of the downstream Cabinet (`Mark12870/cabinet`, section
+  `yabridge-teardown-guard.patch`) trace a stack overflow of yabridge's plug-in host to this:
+  a plug-in that faults in its own destructor sends the dispatcher down the collided-unwind
+  path, which passes a NULL `HandlerData`, and the dispatch recurses until the main thread's
+  stack is gone; they name this commit as the upstream fix. That scenario was not run here.
+  The new cases in `ntdll:unwind` end the x86_64 test process before its summary with the
+  ntdll deployed before the backport (exit 5); after the backport the run passes 455166 tests with 0 failures
 - **Per-pixel alpha for GPU-painted layered windows**: `DwmExtendFrameIntoClientArea`
   with `margins = -1` asks for full glass, which on Windows makes the client area
   per-pixel alpha capable. Wine stubbed it, so a plugin dragging a bitmap around — Serum
@@ -3434,6 +3444,17 @@ This is the recommended branch. What it changes, by subsystem:
   `FLEngine_x64.dll` of FL Studio 26.1.7 returns 0 where Wine 11.0 returns
   TRUST_E_CERT_SIGNATURE, FL Studio starts, and `crypt32_test msg` passes its 1032 tests on
   both architectures (Wine 11.0 fails the new one)
+- **crypt32 (certificate-only PKCS12)**: `PFXImportCertStore()` refused a PKCS12 blob that holds
+  certificates but no private key, which Windows imports: the Unix side required
+  `gnutls_pkcs12_simple_parse()` to return a key. Backport of 0b66fb0932f, its test 30bc071df74
+  and 986f9b66de3 from Wine 11.4 (Tatsuyuki Ishi, WineHQ bug 52330): a blob without a key is read
+  bag by bag into a store of certificates, and the MAC is checked before the store is parsed.
+  The downstream builds of this branch for Cabinet (`Mark12870/wine-d2d1-dcomp`) carried the two
+  commits as a patch of their own; its notes give iZotope licences as such blobs, with Product
+  Portal failing an activation with "Response Validation Failed" and an authorised plug-in loading
+  in trial mode. iZotope was not run here. `crypt32_test store` passes its 587 tests with
+  0 failures on both architectures; the crypt32 deployed before the backport fails the import of the cert-only
+  blob with ERROR_INVALID_PARAMETER
 - **ncrypt**: `NCryptImportKey()` knew only RSA key blobs and failed every import with a
   parameter list with `NTE_NOT_SUPPORTED`. .NET imports an ECDSA public key (`ECDsa.ImportFromPem()`,
   `ImportSubjectPublicKeyInfo()`) as `BCRYPT_ECCPUBLIC_BLOB` with the P-256 magic and one
