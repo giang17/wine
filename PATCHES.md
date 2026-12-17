@@ -3287,6 +3287,19 @@ This is the recommended branch. What it changes, by subsystem:
   pixels of a run by a hair less than 1: in 11 of 192 test pictures up to 6 pixels differ,
   by one step of 255. `WINE_D2D_GLYPH_BATCH=0` switches it off. New test
   `test_draw_text_order()` (issue 758)
+- **d2d1**: `DrawText()` keeps the text layouts of short texts. Every call made a new
+  DirectWrite layout, about 22 of the 23 us it takes for a single character in a 32-bit
+  process. The factory now keeps up to 512 of them, for texts of up to 32 characters, and
+  finds them by the text, the size of the rectangle and every property of the text format:
+  applications change the alignment of a format between two calls. Formats with a trimming
+  sign, a font fallback or a font collection of the application are left out, and so are the
+  GDI compatible measuring modes. 1420 single characters take 1.5 ms instead of 32.8 ms in a
+  32-bit and 1.2 ms instead of 29.5 ms in a 64-bit process. The thread that draws the main
+  map of vatSys takes 47 to 48 % of a core with 100 moving tracks instead of 77 to 80 %, and
+  25 to 27 % instead of 43 to 45 % with 60. 192 pictures with 2000 texts each, whose formats
+  change all the time, are byte-identical in both architectures.
+  `WINE_D2D_TEXT_LAYOUT_CACHE=0` switches it off. New test `test_draw_text_format_changes()`
+  (issue 758)
 - **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
   contexts from it on the command stream thread, before it is destroyed. A context keeps a
   pointer to the swap chain it last drew to and takes it from the texture whenever it is
