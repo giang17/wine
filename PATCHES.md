@@ -3014,6 +3014,12 @@ This is the recommended branch. What it changes, by subsystem:
   with it, at 100 % of a core with every client waiting. Closing Power BI Desktop 2.158 hung
   this way in two of four tries: its WebView2 host thread unlinks a `Chrome_WidgetWin_0`
   while the main thread enumerates that window's siblings
+- **wineserver**: `NtUnlockFile()` on a range that is not locked returns
+  `STATUS_RANGE_NOT_LOCKED` instead of `STATUS_FILE_LOCK_CONFLICT` (backport of 93939c06591
+  from Wine 11.12, Alexandre Julliard). Sweet Audio Scintillate 1.1.1 unlocks a settings file
+  twice and takes any other error of the second call for a failure: `IPluginBase::initialize()`
+  returned `kResultFalse`, and REAPER reported that the plug-in could not be loaded, through
+  yabridge as well as the Windows build. It now loads and opens its editor (issue 757)
 - **win32u**: a `HWND_MESSAGE` window created while `explorer` is still setting up the
   desktop is a message-only window. `explorer` creates the desktop window first and the
   message window once the graphics driver has set up the desktop; a thread that asked for
