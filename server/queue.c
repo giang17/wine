@@ -641,12 +641,33 @@ static void get_message_defaults( struct msg_queue *queue, int *x, int *y, unsig
     *time = get_tick_count();
 }
 
+/* find the window that holds the mouse with a button pressed, if it isn't of the foreground input */
+static user_handle_t get_background_clip_window( struct desktop *desktop )
+{
+    static const unsigned char buttons[] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
+    const desktop_shm_t *desktop_shm = desktop->shared;
+    struct thread *thread;
+    user_handle_t win;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(buttons); i++) if (desktop_shm->keystate[buttons[i]] & 0x80) break;
+    if (i == ARRAY_SIZE(buttons)) return 0;
+
+    /* the driver gets the mouse events in the thread of the top-level window */
+    if (!(win = get_top_level_window( desktop->cursor_win ))) return 0;
+    if (!(thread = get_window_thread( win ))) return 0;
+    if (!thread->queue || thread->queue->input == desktop->foreground_input) win = 0;
+    release_object( thread );
+    return win;
+}
+
 /* set the cursor clip rectangle */
 void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, unsigned int flags, int reset )
 {
     desktop_shm_t *desktop_shm = desktop->shared;
     struct rectangle top_rect, new_rect;
     unsigned int old_flags;
+    user_handle_t win;
     int x, y;
 
     get_virtual_screen_rect( desktop, &top_rect, 1 );
@@ -681,6 +702,19 @@ void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, 
     /* notify foreground thread of reset, clipped, or released cursor rect */
     if (reset || flags != SET_CURSOR_NOCLIP || old_flags != SET_CURSOR_NOCLIP)
         queue_cursor_message( desktop, 0, WM_WINE_CLIPCURSOR, flags, reset );
+
+    /* A window embedded into a window of another X11 client can be clicked without getting the
+     * foreground. Its thread has the pointer while the button is pressed, and has to clip it. */
+    if (desktop->clip_win && (reset || flags == SET_CURSOR_NOCLIP))
+    {
+        queue_cursor_message( desktop, desktop->clip_win, WM_WINE_CLIPCURSOR, flags, reset );
+        desktop->clip_win = 0;
+    }
+    else if (!reset && flags != SET_CURSOR_NOCLIP && (win = get_background_clip_window( desktop )))
+    {
+        queue_cursor_message( desktop, win, WM_WINE_CLIPCURSOR, flags, reset );
+        desktop->clip_win = win;
+    }
 }
 
 /* change the foreground input and reset the cursor clip rect */
@@ -1996,6 +2030,8 @@ static struct thread *get_foreground_thread( struct desktop *desktop, user_handl
         input_shm_t *input_shm = desktop->foreground_input->shared;
         if (!(window = input_shm->focus)) window = input_shm->active;
     }
+    /* mouse events have no window while the cursor is clipped */
+    if (!window) window = desktop->clip_win;
     if (window) return get_window_thread( window );
     return NULL;
 }

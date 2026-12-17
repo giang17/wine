@@ -448,6 +448,8 @@ struct x11drv_thread_data
     unsigned long warp_serial;     /* serial number of last pointer warp request */
     Window   clip_window;          /* window used for cursor clipping */
     BOOL     clipping_cursor;      /* whether thread is currently clipping the cursor */
+    UINT     pressed_buttons;      /* mask of the mouse buttons that were pressed in windows of this thread */
+    BOOL     button_clipping;      /* clipping without the X input focus, until the mouse buttons are released */
     BOOL     raw_keyboard_sink;    /* root raw key events selected, see X11DRV_SetRawKeyboardSink */
     Atom    *net_supported;        /* list of _NET_SUPPORTED atoms */
     int      net_supported_count;  /* number of _NET_SUPPORTED atoms */

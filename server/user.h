@@ -84,6 +84,7 @@ struct desktop
     unsigned char        alt_pressed;      /* last key press was Alt (used to determine msg on release) */
     struct key_repeat    key_repeat;       /* key auto-repeat */
     unsigned int         clip_flags;       /* last cursor clip flags */
+    user_handle_t        clip_win;         /* window outside of the foreground input that was told to clip the cursor */
     user_handle_t        cursor_win;       /* window that contains the cursor */
     desktop_shm_t       *shared;           /* desktop session shared memory */
 };
@@ -168,6 +169,7 @@ extern int rect_in_region( struct region *region, const struct rectangle *rect )
 /* window functions */
 
 extern struct process *get_top_window_owner( struct desktop *desktop );
+extern user_handle_t get_top_level_window( user_handle_t handle );
 extern void get_virtual_screen_rect( struct desktop *desktop, struct rectangle *rect, int is_raw );
 extern void post_desktop_message( struct desktop *desktop, unsigned int message,
                                   lparam_t wparam, lparam_t lparam );

@@ -502,6 +502,42 @@ void x11drv_xinput2_init( struct x11drv_thread_data *data )
 
 #endif /* HAVE_X11_EXTENSIONS_XINPUT2_H */
 
+#ifdef HAVE_X11_EXTENSIONS_XINPUT2_H
+/***********************************************************************
+ *		is_mouse_button_held
+ *
+ * Whether a mouse button that was pressed in a window of this thread is still down. The X server
+ * reports the pointer to this client then, whoever has the input focus.
+ */
+static BOOL is_mouse_button_held( struct x11drv_thread_data *data )
+{
+    Window root, child;
+    int root_x, root_y, x, y;
+    unsigned int state;
+
+    if (!data->pressed_buttons) return FALSE;
+    /* the release is not reported if another client has grabbed the pointer in the meantime */
+    if (XQueryPointer( data->display, root_window, &root, &child, &root_x, &root_y, &x, &y, &state ) &&
+        (state & (Button1Mask | Button2Mask | Button3Mask))) return TRUE;
+    data->pressed_buttons = 0;
+    return FALSE;
+}
+
+/***********************************************************************
+ *		set_button_clipping
+ *
+ * The raw motion events are selected while a window of this thread has the input focus. Select them
+ * as well while the cursor is clipped without it.
+ */
+static void set_button_clipping( struct x11drv_thread_data *data, BOOL enable )
+{
+    if (data->button_clipping == enable) return;
+    data->button_clipping = enable;
+    if (enable) x11drv_xinput2_enable( data->display, DefaultRootWindow( data->display ) );
+    else x11drv_xinput2_disable( data->display, DefaultRootWindow( data->display ) );
+}
+#endif
+
 /***********************************************************************
  *		grab_clipping_window
  *
@@ -518,14 +554,20 @@ static BOOL grab_clipping_window( const RECT *clip )
     struct x11drv_thread_data *data = x11drv_thread_data();
     Window clip_window;
     HCURSOR cursor;
+    BOOL button_clipping = FALSE;
     POINT pos;
 
     /* don't clip in the desktop process */
     if (NtUserGetWindowThread( NtUserGetDesktopWindow(), NULL ) == GetCurrentThreadId()) return TRUE;
-    /* don't clip the cursor if the X input focus is on another process window */
-    if (!is_current_process_focused()) return TRUE;
-
     if (!data) return FALSE;
+    /* don't clip the cursor if the X input focus is on another process window, unless the pointer is
+     * ours because of a pressed button: a window embedded into another client has no focus */
+    if (!is_current_process_focused())
+    {
+        if (!is_mouse_button_held( data )) return TRUE;
+        button_clipping = TRUE;
+    }
+
     if (!(clip_window = init_clip_window())) return TRUE;
 
     if (keyboard_grabbed)
@@ -587,6 +629,7 @@ static BOOL grab_clipping_window( const RECT *clip )
     if (!clipping_cursor) return FALSE;
     clip_rect = *clip;
     data->clipping_cursor = TRUE;
+    set_button_clipping( data, button_clipping );
     return TRUE;
 #else
     WARN( "XInput2 was not available at compile time\n" );
@@ -619,8 +662,26 @@ void ungrab_clipping_window(void)
     data->clipping_cursor = FALSE;
 
 #ifdef HAVE_X11_EXTENSIONS_XINPUT2_H
+    set_button_clipping( data, FALSE );
     XIClearMask( data->root_mask, XI_ButtonPress );
     pXISelectEvents( data->display, DefaultRootWindow( data->display ), &data->root_events, 1 );
+#endif
+}
+
+/***********************************************************************
+ *		mouse_button_released
+ *
+ * Give the pointer back to the client with the input focus if it was only clipped for the button.
+ */
+static void mouse_button_released( UINT button )
+{
+    struct x11drv_thread_data *data = x11drv_thread_data();
+
+    data->pressed_buttons &= ~(1u << button);
+    if (data->pressed_buttons || !data->button_clipping) return;
+    if (!is_current_process_focused()) ungrab_clipping_window();
+#ifdef HAVE_X11_EXTENSIONS_XINPUT2_H
+    else set_button_clipping( data, FALSE );
 #endif
 }
 
@@ -1719,6 +1780,7 @@ BOOL X11DRV_ButtonPress( HWND hwnd, XEvent *xev )
 
     if (button >= NB_BUTTONS) return FALSE;
     flags = button_down_flags[button];
+    if (button_up_flags[button]) x11drv_thread_data()->pressed_buttons |= 1u << button;
 
     TRACE( "hwnd %p/%lx button %u pos %s\n", hwnd, event->window, button, wine_dbgstr_point( &pt ) );
 
@@ -1750,6 +1812,7 @@ BOOL X11DRV_ButtonRelease( HWND hwnd, XEvent *xev )
 
     pt = map_event_coords( hwnd, event->window, event->root, root, pt );
     send_mouse_input( hwnd, pt, MOUSEEVENTF_ABSOLUTE | flags, button_up_data[button], time, NULL );
+    mouse_button_released( button );
     return TRUE;
 }
 
