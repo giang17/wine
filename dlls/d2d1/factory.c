@@ -167,6 +167,8 @@ static ULONG STDMETHODCALLTYPE d2d_factory_Release(ID2D1Factory7 *iface)
         {
             d2d_effect_registration_cleanup(reg);
         }
+        if (factory->text_layout_cache)
+            d2d_text_layout_cache_destroy(factory->text_layout_cache);
         DeleteCriticalSection(&factory->cs);
         free(factory);
     }

@@ -6854,6 +6854,148 @@ static void test_draw_text_order(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static void draw_text_readback(struct d2d1_test_context *ctx, IDWriteFactory *dwrite, IDWriteTextFormat *format,
+        ID2D1Brush *brush, const D2D1_RECT_F *rect, BOOL new_layout, DWORD *data)
+{
+    static const D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
+    static const WCHAR text[] = L"AV fi\nW j";
+    struct resource_readback rb;
+    IDWriteTextLayout *layout;
+    unsigned int y;
+    D2D1_POINT_2F origin;
+    HRESULT hr;
+
+    ID2D1RenderTarget_BeginDraw(ctx->rt);
+    ID2D1RenderTarget_Clear(ctx->rt, &white);
+    if (new_layout)
+    {
+        hr = IDWriteFactory_CreateTextLayout(dwrite, text, ARRAY_SIZE(text) - 1, format,
+                rect->right - rect->left, rect->bottom - rect->top, &layout);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        set_point(&origin, rect->left, rect->top);
+        ID2D1RenderTarget_DrawTextLayout(ctx->rt, origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        IDWriteTextLayout_Release(layout);
+    }
+    else
+    {
+        ID2D1RenderTarget_DrawText(ctx->rt, text, ARRAY_SIZE(text) - 1, format, rect, brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    }
+    hr = ID2D1RenderTarget_EndDraw(ctx->rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    get_surface_readback(ctx, &rb);
+    for (y = 0; y < 480; ++y)
+        memcpy(&data[y * 640], (BYTE *)rb.data + y * rb.pitch, 640 * sizeof(*data));
+    release_resource_readback(&rb);
+}
+
+/* DrawText() draws with the properties the format has at the time of the call. */
+static void test_draw_text_format_changes(BOOL d3d11)
+{
+    static const D2D1_COLOR_F black = {0.0f, 0.0f, 0.0f, 1.0f};
+    static const size_t data_size = 640 * 480 * sizeof(DWORD);
+    D2D1_RECT_F rect = {20.0f, 20.0f, 320.0f, 320.0f};
+    DWORD *before, *after, *reference;
+    struct d2d1_test_context ctx;
+    IDWriteInlineObject *ellipsis;
+    DWRITE_TRIMMING trimming;
+    ID2D1SolidColorBrush *brush;
+    IDWriteTextFormat *format;
+    IDWriteFactory *dwrite;
+    unsigned int i;
+    ULONG refcount;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    before = malloc(data_size);
+    after = malloc(data_size);
+    reference = malloc(data_size);
+
+    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown **)&dwrite);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = IDWriteFactory_CreateTextFormat(dwrite, L"Tahoma", NULL, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 40.0f, L"", &format);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = IDWriteFactory_CreateEllipsisTrimmingSign(dwrite, format, &ellipsis);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(ctx.rt, &black, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1RenderTarget_SetTextAntialiasMode(ctx.rt, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    draw_text_readback(&ctx, dwrite, format, (ID2D1Brush *)brush, &rect, FALSE, before);
+
+    for (i = 0; i < 11; ++i)
+    {
+        winetest_push_context("Change %u", i);
+
+        switch (i)
+        {
+            case 0:
+                /* Nothing but the same text again. */
+                break;
+            case 1:
+                hr = IDWriteTextFormat_SetTextAlignment(format, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                break;
+            case 2:
+                hr = IDWriteTextFormat_SetParagraphAlignment(format, DWRITE_PARAGRAPH_ALIGNMENT_FAR);
+                break;
+            case 3:
+                hr = IDWriteTextFormat_SetTextAlignment(format, DWRITE_TEXT_ALIGNMENT_CENTER);
+                break;
+            case 4:
+                hr = IDWriteTextFormat_SetLineSpacing(format, DWRITE_LINE_SPACING_METHOD_UNIFORM, 80.0f, 60.0f);
+                break;
+            case 5:
+                hr = IDWriteTextFormat_SetReadingDirection(format, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                break;
+            case 6:
+                hr = IDWriteTextFormat_SetTextAlignment(format, DWRITE_TEXT_ALIGNMENT_LEADING);
+                break;
+            case 7:
+                rect.right = 90.0f;
+                break;
+            case 8:
+                hr = IDWriteTextFormat_SetWordWrapping(format, DWRITE_WORD_WRAPPING_NO_WRAP);
+                break;
+            case 9:
+                trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+                trimming.delimiter = 0;
+                trimming.delimiterCount = 0;
+                hr = IDWriteTextFormat_SetTrimming(format, &trimming, ellipsis);
+                break;
+            case 10:
+                trimming.granularity = DWRITE_TRIMMING_GRANULARITY_NONE;
+                hr = IDWriteTextFormat_SetTrimming(format, &trimming, NULL);
+                break;
+        }
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+        draw_text_readback(&ctx, dwrite, format, (ID2D1Brush *)brush, &rect, FALSE, after);
+        draw_text_readback(&ctx, dwrite, format, (ID2D1Brush *)brush, &rect, TRUE, reference);
+        ok(!memcmp(after, reference, data_size), "DrawText() does not match a new layout.\n");
+        if (!i)
+            ok(!memcmp(before, after, data_size), "The same text does not match.\n");
+        else if (i < 8 && i != 5) /* The reading direction does not matter to centred text. */
+            ok(memcmp(before, after, data_size), "The change has no effect.\n");
+        memcpy(before, after, data_size);
+
+        winetest_pop_context();
+    }
+
+    IDWriteTextFormat_Release(format);
+    refcount = IDWriteInlineObject_Release(ellipsis);
+    ok(!refcount, "Trimming sign has %lu references left.\n", refcount);
+    ID2D1SolidColorBrush_Release(brush);
+    IDWriteFactory_Release(dwrite);
+    free(before);
+    free(after);
+    free(reference);
+    release_test_context(&ctx);
+}
+
 static void create_target_dibsection(HDC hdc, UINT32 width, UINT32 height)
 {
     char bmibuf[FIELD_OFFSET(BITMAPINFO, bmiColors[256])];
@@ -21159,6 +21301,7 @@ START_TEST(d2d1)
     queue_test(test_dxgi_surface_target_gdi_interop);
     queue_test(test_draw_text_layout);
     queue_test(test_draw_text_order);
+    queue_test(test_draw_text_format_changes);
     queue_test(test_dc_target);
     queue_test(test_dc_target_gdi_interop);
     queue_test(test_dc_target_is_supported);

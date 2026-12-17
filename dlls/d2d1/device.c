@@ -8012,13 +8012,252 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawBitmap(ID2D1DeviceContext6 
     }
 }
 
+/* The text layouts of DrawText().
+ *
+ * DrawText() makes a layout for every call, and most of its time goes into
+ * that, about 22 us of 23 in a 32-bit process for a single character.
+ * Applications that draw this way draw the same short strings over and over;
+ * vatSys draws the labels of its radar tracks one character per call (issue
+ * 758). A layout does not depend on where it is drawn, so the factory keeps the
+ * ones of short texts and hands them out again.
+ *
+ * The key is everything CreateTextLayout() takes from the text format, not the
+ * format: applications change the properties of a format between two calls.
+ * Formats with an object the application may have supplied, a trimming sign, a
+ * font fallback or a font collection other than the one of the system, are left
+ * out, so that the cache never holds on to one. A layout goes in after it has
+ * been drawn: from then on drawing it only reads it. */
+#define D2D_TEXT_LAYOUT_CACHE_SETS 128
+#define D2D_TEXT_LAYOUT_CACHE_WAYS 4
+
+struct d2d_text_layout_key
+{
+    IDWriteFontCollection *collection; /* Not a reference; the layout holds one. */
+    float width, height;
+    UINT32 text_length;
+    WCHAR text[32];
+    WCHAR family_name[64];
+    WCHAR locale[LOCALE_NAME_MAX_LENGTH];
+    DWRITE_FONT_WEIGHT weight;
+    DWRITE_FONT_STYLE style;
+    DWRITE_FONT_STRETCH stretch;
+    float font_size;
+    float tab_stop;
+    DWRITE_TEXT_ALIGNMENT text_alignment;
+    DWRITE_PARAGRAPH_ALIGNMENT paragraph_alignment;
+    DWRITE_WORD_WRAPPING word_wrapping;
+    DWRITE_READING_DIRECTION reading_direction;
+    DWRITE_FLOW_DIRECTION flow_direction;
+    DWRITE_TRIMMING trimming;
+    DWRITE_LINE_SPACING line_spacing;
+    DWRITE_VERTICAL_GLYPH_ORIENTATION vertical_orientation;
+    DWRITE_OPTICAL_ALIGNMENT optical_alignment;
+    BOOL last_line_wrapping;
+    DWRITE_AUTOMATIC_FONT_AXES automatic_axes;
+};
+
+struct d2d_text_layout_entry
+{
+    struct d2d_text_layout_key key;
+    IDWriteTextLayout *layout;
+    UINT32 last_used;
+};
+
+struct d2d_text_layout_cache
+{
+    struct d2d_text_layout_entry *entries[D2D_TEXT_LAYOUT_CACHE_SETS][D2D_TEXT_LAYOUT_CACHE_WAYS];
+    UINT32 clock;
+};
+
+static BOOL d2d_text_layout_cache_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_D2D_TEXT_LAYOUT_CACHE", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
+void d2d_text_layout_cache_destroy(struct d2d_text_layout_cache *cache)
+{
+    struct d2d_text_layout_entry *entry;
+    unsigned int i, j;
+
+    for (i = 0; i < D2D_TEXT_LAYOUT_CACHE_SETS; ++i)
+    {
+        for (j = 0; j < D2D_TEXT_LAYOUT_CACHE_WAYS; ++j)
+        {
+            if (!(entry = cache->entries[i][j]))
+                continue;
+            IDWriteTextLayout_Release(entry->layout);
+            free(entry);
+        }
+    }
+    free(cache);
+}
+
+/* Returns FALSE for a text or a format whose layouts are not kept. */
+static BOOL d2d_text_layout_key_init(struct d2d_text_layout_key *key, IDWriteFactory *dwrite_factory,
+        const WCHAR *text, UINT32 text_length, IDWriteTextFormat *format, float width, float height)
+{
+    IDWriteFontCollection *system_collection;
+    IDWriteFontFallback *fallback = NULL;
+    IDWriteInlineObject *sign = NULL;
+    IDWriteTextFormat3 *format3;
+    BOOL ret = FALSE;
+
+    if (!d2d_text_layout_cache_enabled() || text_length > ARRAY_SIZE(key->text)
+            || IDWriteTextFormat_GetFontFamilyNameLength(format) >= ARRAY_SIZE(key->family_name)
+            || IDWriteTextFormat_GetLocaleNameLength(format) >= ARRAY_SIZE(key->locale)
+            || FAILED(IDWriteTextFormat_QueryInterface(format, &IID_IDWriteTextFormat3, (void **)&format3)))
+        return FALSE;
+
+    /* The key is compared as a whole, padding and the unused ends of the strings included. */
+    memset(key, 0, sizeof(*key));
+
+    if (FAILED(IDWriteTextFormat3_GetFontCollection(format3, &key->collection)) || !key->collection)
+        goto done;
+    IDWriteFontCollection_Release(key->collection);
+    if (FAILED(IDWriteFactory_GetSystemFontCollection(dwrite_factory, &system_collection, FALSE)))
+        goto done;
+    IDWriteFontCollection_Release(system_collection);
+    if (key->collection != system_collection)
+        goto done;
+
+    if (FAILED(IDWriteTextFormat3_GetFontFallback(format3, &fallback)) || fallback
+            || FAILED(IDWriteTextFormat3_GetTrimming(format3, &key->trimming, &sign)) || sign
+            || IDWriteTextFormat3_GetFontAxisValueCount(format3)
+            || FAILED(IDWriteTextFormat2_GetLineSpacing((IDWriteTextFormat2 *)format3, &key->line_spacing))
+            || FAILED(IDWriteTextFormat3_GetFontFamilyName(format3, key->family_name, ARRAY_SIZE(key->family_name)))
+            || FAILED(IDWriteTextFormat3_GetLocaleName(format3, key->locale, ARRAY_SIZE(key->locale))))
+        goto done;
+
+    memcpy(key->text, text, text_length * sizeof(*text));
+    key->text_length = text_length;
+    key->width = width;
+    key->height = height;
+    key->weight = IDWriteTextFormat3_GetFontWeight(format3);
+    key->style = IDWriteTextFormat3_GetFontStyle(format3);
+    key->stretch = IDWriteTextFormat3_GetFontStretch(format3);
+    key->font_size = IDWriteTextFormat3_GetFontSize(format3);
+    key->tab_stop = IDWriteTextFormat3_GetIncrementalTabStop(format3);
+    key->text_alignment = IDWriteTextFormat3_GetTextAlignment(format3);
+    key->paragraph_alignment = IDWriteTextFormat3_GetParagraphAlignment(format3);
+    key->word_wrapping = IDWriteTextFormat3_GetWordWrapping(format3);
+    key->reading_direction = IDWriteTextFormat3_GetReadingDirection(format3);
+    key->flow_direction = IDWriteTextFormat3_GetFlowDirection(format3);
+    key->vertical_orientation = IDWriteTextFormat3_GetVerticalGlyphOrientation(format3);
+    key->optical_alignment = IDWriteTextFormat3_GetOpticalAlignment(format3);
+    key->last_line_wrapping = IDWriteTextFormat3_GetLastLineWrapping(format3);
+    key->automatic_axes = IDWriteTextFormat3_GetAutomaticFontAxes(format3);
+    ret = TRUE;
+
+done:
+    if (fallback)
+        IDWriteFontFallback_Release(fallback);
+    if (sign)
+        IDWriteInlineObject_Release(sign);
+    IDWriteTextFormat3_Release(format3);
+    return ret;
+}
+
+static unsigned int d2d_text_layout_key_set(const struct d2d_text_layout_key *key)
+{
+    const UINT32 *data = (const UINT32 *)key;
+    UINT32 hash = 2166136261u;
+    unsigned int i;
+
+    C_ASSERT(!(sizeof(*key) % sizeof(*data)));
+
+    for (i = 0; i < sizeof(*key) / sizeof(*data); ++i)
+        hash = (hash ^ data[i]) * 16777619u;
+    return (hash ^ (hash >> 16)) % D2D_TEXT_LAYOUT_CACHE_SETS;
+}
+
+/* The layout for a key with a reference for the caller, or NULL. */
+static IDWriteTextLayout *d2d_factory_get_text_layout(struct d2d_factory *factory,
+        const struct d2d_text_layout_key *key)
+{
+    struct d2d_text_layout_entry *entry;
+    IDWriteTextLayout *layout = NULL;
+    unsigned int set, i;
+
+    set = d2d_text_layout_key_set(key);
+
+    EnterCriticalSection(&factory->cs);
+    for (i = 0; factory->text_layout_cache && i < D2D_TEXT_LAYOUT_CACHE_WAYS; ++i)
+    {
+        if (!(entry = factory->text_layout_cache->entries[set][i]) || memcmp(&entry->key, key, sizeof(*key)))
+            continue;
+        entry->last_used = ++factory->text_layout_cache->clock;
+        layout = entry->layout;
+        IDWriteTextLayout_AddRef(layout);
+        break;
+    }
+    LeaveCriticalSection(&factory->cs);
+
+    return layout;
+}
+
+/* Keep a layout that has been drawn, in place of the one of its set that was
+ * not used for the longest time. */
+static void d2d_factory_put_text_layout(struct d2d_factory *factory,
+        const struct d2d_text_layout_key *key, IDWriteTextLayout *layout)
+{
+    struct d2d_text_layout_cache *cache;
+    struct d2d_text_layout_entry **slot, *entry;
+    IDWriteTextLayout *displaced = NULL;
+    unsigned int set, i;
+
+    set = d2d_text_layout_key_set(key);
+
+    EnterCriticalSection(&factory->cs);
+
+    if (!factory->text_layout_cache && !(factory->text_layout_cache = calloc(1, sizeof(*cache))))
+        goto done;
+    cache = factory->text_layout_cache;
+
+    slot = &cache->entries[set][0];
+    for (i = 0; i < D2D_TEXT_LAYOUT_CACHE_WAYS; ++i)
+    {
+        if (!(entry = cache->entries[set][i]))
+        {
+            slot = &cache->entries[set][i];
+            break;
+        }
+        /* Another thread got here first. */
+        if (!memcmp(&entry->key, key, sizeof(*key)))
+            goto done;
+        if (cache->clock - entry->last_used > cache->clock - (*slot)->last_used)
+            slot = &cache->entries[set][i];
+    }
+
+    if ((entry = *slot))
+        displaced = entry->layout;
+    else if (!(entry = *slot = malloc(sizeof(*entry))))
+        goto done;
+    entry->key = *key;
+    entry->layout = layout;
+    IDWriteTextLayout_AddRef(layout);
+    entry->last_used = ++cache->clock;
+
+done:
+    LeaveCriticalSection(&factory->cs);
+    if (displaced)
+        IDWriteTextLayout_Release(displaced);
+}
+
 static void STDMETHODCALLTYPE d2d_device_context_DrawText(ID2D1DeviceContext6 *iface,
         const WCHAR *string, UINT32 string_len, IDWriteTextFormat *text_format, const D2D1_RECT_F *layout_rect,
         ID2D1Brush *brush, D2D1_DRAW_TEXT_OPTIONS options, DWRITE_MEASURING_MODE measuring_mode)
 {
     struct d2d_device_context *render_target = impl_from_ID2D1DeviceContext(iface);
-    IDWriteTextLayout *text_layout;
+    struct d2d_factory *factory = unsafe_impl_from_ID2D1Factory(render_target->factory);
+    IDWriteTextLayout *text_layout = NULL;
+    struct d2d_text_layout_key key;
     IDWriteFactory *dwrite_factory;
+    BOOL keep = FALSE;
     D2D1_POINT_2F origin;
     float width, height;
     HRESULT hr;
@@ -8050,8 +8289,16 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawText(ID2D1DeviceContext6 *i
     width = max(0.0f, layout_rect->right - layout_rect->left);
     height = max(0.0f, layout_rect->bottom - layout_rect->top);
     if (measuring_mode == DWRITE_MEASURING_MODE_NATURAL)
-        hr = IDWriteFactory_CreateTextLayout(dwrite_factory, string, string_len, text_format,
-                width, height, &text_layout);
+    {
+        if (d2d_text_layout_key_init(&key, dwrite_factory, string, string_len, text_format, width, height))
+        {
+            text_layout = d2d_factory_get_text_layout(factory, &key);
+            keep = !text_layout;
+        }
+        if (!text_layout)
+            hr = IDWriteFactory_CreateTextLayout(dwrite_factory, string, string_len, text_format,
+                    width, height, &text_layout);
+    }
     else
         hr = IDWriteFactory_CreateGdiCompatibleTextLayout(dwrite_factory, string, string_len, text_format,
                 width, height, render_target->desc.dpiX / 96.0f, (DWRITE_MATRIX *)&render_target->drawing_state.transform,
@@ -8065,6 +8312,8 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawText(ID2D1DeviceContext6 *i
 
     d2d_point_set(&origin, min(layout_rect->left, layout_rect->right), min(layout_rect->top, layout_rect->bottom));
     ID2D1DeviceContext1_DrawTextLayout((ID2D1DeviceContext1 *)iface, origin, text_layout, brush, options);
+    if (keep)
+        d2d_factory_put_text_layout(factory, &key, text_layout);
     IDWriteTextLayout_Release(text_layout);
 }
 
