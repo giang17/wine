@@ -857,6 +857,17 @@ This is the recommended branch. What it changes, by subsystem:
   Wine 12.0-rc2 empties a table but leaves 5 6 7 8 in the second case. Both `msi` changes come
   with tests that pass on Windows 10, 64- and 32-bit, and the other `msi` tests have no failures
   (issue 750)
+- **msi**: the next dialog of an installer stays on the screen when the window manager minimizes
+  the one before. msi keeps the centre of the last dialog for the next one and took it from every
+  `WM_MOVE`, also from the one a minimized dialog sends with the place of its icon,
+  (-32000,-32000), read unsigned. On GNOME the first dialog of the Plugin Alliance Installation
+  Manager 1.4.0 setup was set to IconicState right after Wine activated it; the welcome dialog
+  then went to (32767,32767), was never mapped, and msiexec waited for a dialog that was not on
+  the screen. A minimized dialog no longer moves the centre, and the coordinates are read
+  signed. With the first dialog minimized as soon as it is shown, the welcome dialog is at
+  (711,338) and mapped in 3 of 3 runs, before (one run) at (32767,32767) and unmapped. Wine
+  12.0-rc2 has the same code; what Windows does with a minimized setup dialog was not measured
+  (issue 762)
 - **uiribbon**: `IUIFramework::Initialize()`, `LoadUI()`, `GetView()` and `Destroy()` succeed
   instead of returning `E_NOTIMPL`; the application gets `IUIApplication::OnViewChanged()` for
   a ribbon view of height 0, the framework object and the view each have the `IPropertyStore`
