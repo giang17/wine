@@ -197,9 +197,11 @@ chain needs the fallback fonts in the prefix and two registry entries.
 cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ~/.wine/drive_c/windows/Fonts/
 cp /usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf ~/.wine/drive_c/windows/Fonts/
 
-# ... and under the Fonts key (DirectWrite lists its system fonts from there).
-# Without the two values Wine drops the host copies of both faces over the files
-# above, and the family Noto Sans Symbols2 is gone for DirectWrite:
+# ... and under the Fonts key. A build of this branch from 2026-12-17 on lists
+# the files of the Fonts directory in DirectWrite by itself; before that
+# DirectWrite listed its system fonts from the key alone, Wine dropped the host
+# copies of both faces over the files above, and without the two values the
+# family Noto Sans Symbols2 was gone for DirectWrite:
 wine reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts" \
   /v "DejaVuSans (TrueType)" /t REG_SZ /d "DejaVuSans.ttf" /f
 wine reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts" \

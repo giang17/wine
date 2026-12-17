@@ -260,12 +260,13 @@ have_fonts=1
 for f in "${REQUIRED[@]}"; do
     [ -f "$FONTDIR/$f" ] || have_fonts=0
 done
-# The copies also need a value under the Fonts key.  win32u loads a file in the
-# Fonts directory without one, but it then drops the host copy of the same face
-# and takes its value out of the Fonts key (update_external_font_keys()), and
-# DirectWrite builds its system collection from that key alone: Noto Sans
-# Symbols2 has one face, so the family was gone and U+2600 mapped to no font,
-# U+25CF to DejaVu Sans (measured 2026-11-17).
+# The copies also get a value under the Fonts key.  Since the change for issue 754
+# DirectWrite takes the files of the Fonts directory by itself.  A build before
+# that builds its system collection from the key alone; there win32u loaded a
+# file in the Fonts directory without a value, dropped the host copy of the same
+# face and took its value out of the Fonts key (update_external_font_keys()):
+# Noto Sans Symbols2 has one face, so the family was gone and U+2600 mapped to no
+# font, U+25CF to DejaVu Sans (measured 2026-11-17).
 fonts_key_has_file() {  # <file name>: is it the data of a value under the Fonts key?
     FK_FILE="$1" awk '
         index($0, "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Fonts]") == 1 {f=1; next}
@@ -426,7 +427,7 @@ have_uifont=0
 echo "Current state of the prefix:"
 printf '  %-34s %s\n' "fonts in windows/Fonts" \
     "$( if [ "$have_fonts" -eq 0 ]; then echo missing; \
-        elif [ "$fonts_registered" -eq 0 ]; then echo "present, not under the Fonts key — DirectWrite does not list them"; \
+        elif [ "$fonts_registered" -eq 0 ]; then echo "present, not under the Fonts key — a build before issue 754 does not list them in DirectWrite"; \
         else echo present; fi )"
 printf '  %-34s %s\n' "MS Core Fonts" "$mscore_state"
 printf '  %-34s %s\n' "FontLink symbol fallback" \
