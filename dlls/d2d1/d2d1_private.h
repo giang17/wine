@@ -100,6 +100,7 @@ enum d2d_shape_type
     D2D_SHAPE_TYPE_TRIANGLE,
     D2D_SHAPE_TYPE_CURVE,
     D2D_SHAPE_TYPE_FILL_AA,
+    D2D_SHAPE_TYPE_GLYPH,
     D2D_SHAPE_TYPE_COUNT,
 };
 
@@ -377,6 +378,26 @@ struct d2d_fill_batch
     BOOL flushing;
 };
 
+/* Consecutive glyph runs drawn with a solid brush: the coverage of all of them
+ * goes up in one piece, and a quad per run carries the place of its coverage and
+ * its colour, so that they are drawn at once and in order. The quads are in target
+ * space; neither the transform nor the antialias mode matters to them. Anything
+ * else that draws or changes the state the quads are drawn with has to flush the
+ * batch first, see d2d_device_context_flush_glyphs(). */
+struct d2d_glyph_vertex;
+
+struct d2d_glyph_batch
+{
+    struct d2d_glyph_vertex *vertices;
+    size_t vertices_size;
+    size_t vertex_count;
+    BYTE *masks;
+    size_t masks_size;
+    size_t mask_bytes;
+    unsigned int plane_count; /* 1, or 3 for ClearType: one plane per colour channel. */
+    BOOL flushing;
+};
+
 /* One coverage mask for all the glyph runs a device context draws, see
  * d2d_device_context_draw_glyph_run_bitmap(). */
 struct d2d_glyph_mask
@@ -488,6 +509,7 @@ struct d2d_device_context
     size_t fill_aa_seen_size;
     struct d2d_line_batch line_batch;
     struct d2d_fill_batch fill_batch;
+    struct d2d_glyph_batch glyph_batch;
     /* Session 6 (C1): persistent scratch rectangle geometry for FillRectangle.
      * Eliminates per-call calloc(struct d2d_geometry) + Release churn (~1.5M
      * allocs/min in Serum2 GUI workload). Reused across FillRectangle calls;
@@ -1077,6 +1099,7 @@ struct d2d_device
 
     ID3D10Blob *precompiled_shape_vs[D2D_SHAPE_TYPE_COUNT];
     ID3D10Blob *precompiled_shape_ps;
+    ID3D10Blob *precompiled_glyph_ps;
     /* Vertex shader feeding custom effect pixel shaders with the Direct2D
      * effect semantics (SV_POSITION, SCENE_POSITION, TEXCOORDn). */
     ID3D10Blob *precompiled_effect_vs;
@@ -1090,6 +1113,7 @@ struct d2d_device
     BOOL shape_resources_ready;
     struct d2d_shape_resources shape_resources[D2D_SHAPE_TYPE_COUNT];
     ID3D11PixelShader *shape_ps;
+    ID3D11PixelShader *glyph_ps;
     /* The full-target quad drawn by Clear(), shared like the shaders: its
      * buffers are DEFAULT with initial data, and wined3d drains the command
      * stream to fill each of them. */
@@ -1181,6 +1205,7 @@ struct d2d_factory
      * d2d_factory_get_precompiled_shaders(). */
     ID3D10Blob *precompiled_shape_vs[D2D_SHAPE_TYPE_COUNT];
     ID3D10Blob *precompiled_shape_ps;
+    ID3D10Blob *precompiled_glyph_ps;
     ID3D10Blob *precompiled_effect_vs;
 
     CRITICAL_SECTION cs;

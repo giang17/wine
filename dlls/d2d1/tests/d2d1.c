@@ -6668,6 +6668,182 @@ static void test_draw_text_layout(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static unsigned int count_colour(struct d2d1_test_context *ctx, const RECT *rect, DWORD colour)
+{
+    struct resource_readback rb;
+    unsigned int count = 0;
+    int x, y;
+
+    get_surface_readback(ctx, &rb);
+    for (y = rect->top; y < rect->bottom; ++y)
+    {
+        for (x = rect->left; x < rect->right; ++x)
+        {
+            if (get_readback_colour(&rb, x, y) == colour)
+                ++count;
+        }
+    }
+    release_resource_readback(&rb);
+
+    return count;
+}
+
+/* Text has to land between what is drawn before and after it, and with the state it was drawn with. */
+static void test_draw_text_order(BOOL d3d11)
+{
+    static const D2D1_COLOR_F colours[] =
+    {
+        {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f},
+    };
+    static const RECT left = {0, 0, 200, 100}, right = {200, 0, 400, 100}, all = {0, 0, 640, 480};
+    static const DWORD white = 0xffffffff, red = 0xffff0000, blue = 0xff0000ff;
+    D2D1_RECT_F text_rect = {10.0f, 10.0f, 190.0f, 90.0f}, rect;
+    ID2D1SolidColorBrush *brushes[ARRAY_SIZE(colours)];
+    D2D1_MATRIX_3X2_F matrix, identity_matrix;
+    unsigned int i, count, reference;
+    struct d2d1_test_context ctx;
+    IDWriteTextFormat *format;
+    IDWriteFactory *dwrite;
+    ID2D1RenderTarget *rt;
+    D2D1_POINT_2F p0, p1;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+    rt = ctx.rt;
+
+    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown **)&dwrite);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = IDWriteFactory_CreateTextFormat(dwrite, L"Tahoma", NULL, DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 60.0f, L"", &format);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    for (i = 0; i < ARRAY_SIZE(colours); ++i)
+    {
+        hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &colours[i], NULL, &brushes[i]);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    }
+    ID2D1RenderTarget_SetDpi(rt, 96.0f, 96.0f);
+    ID2D1RenderTarget_SetTextAntialiasMode(rt, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    set_matrix_identity(&identity_matrix);
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &colours[0]);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[1],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    reference = count_colour(&ctx, &all, red);
+    ok(reference > 500, "Got %u pixels.\n", reference);
+
+    /* The same text in two colours. */
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &colours[0]);
+    for (i = 1; i < 3; ++i)
+        ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[i],
+                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    count = count_colour(&ctx, &all, red);
+    ok(!count, "Got %u pixels.\n", count);
+    count = count_colour(&ctx, &all, blue);
+    ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+
+    /* A transform and an antialias mode set between two texts. */
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &colours[0]);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[1],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    matrix = identity_matrix;
+    matrix._31 = 200.0f;
+    ID2D1RenderTarget_SetTransform(rt, &matrix);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[2],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    ID2D1RenderTarget_SetTransform(rt, &identity_matrix);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    count = count_colour(&ctx, &left, red);
+    ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+    count = count_colour(&ctx, &right, blue);
+    ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+
+    /* Text, a shape over it, and text beside the shape: a second text at the place of the first
+     * would hide one that was drawn too late. */
+    for (i = 0; i < 3; ++i)
+    {
+        winetest_push_context("Shape %u", i);
+
+        ID2D1RenderTarget_BeginDraw(rt);
+        ID2D1RenderTarget_Clear(rt, &colours[0]);
+        ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[1],
+                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        set_rect(&rect, 0.0f, 0.0f, 200.0f, 100.0f);
+        set_point(&p0, 0.0f, 50.0f);
+        set_point(&p1, 200.0f, 50.0f);
+        if (!i)
+            ID2D1RenderTarget_FillRectangle(rt, &rect, (ID2D1Brush *)brushes[0]);
+        else if (i == 1)
+            ID2D1RenderTarget_DrawLine(rt, p0, p1, (ID2D1Brush *)brushes[0], 100.0f, NULL);
+        else
+            ID2D1RenderTarget_Clear(rt, &colours[0]);
+        set_rect(&rect, 210.0f, 10.0f, 390.0f, 90.0f);
+        ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &rect, (ID2D1Brush *)brushes[2],
+                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        count = count_colour(&ctx, &all, red);
+        ok(!count, "Got %u pixels.\n", count);
+        count = count_colour(&ctx, &left, white);
+        ok(count == 200 * 100, "Got %u pixels.\n", count);
+        count = count_colour(&ctx, &right, blue);
+        ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+
+        winetest_pop_context();
+    }
+
+    /* A clip holds for the text drawn while it was set, not for the text before and after it. */
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &colours[0]);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[1],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    set_rect(&rect, 0.0f, 0.0f, 1.0f, 1.0f);
+    ID2D1RenderTarget_PushAxisAlignedClip(rt, &rect, D2D1_ANTIALIAS_MODE_ALIASED);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[2],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    ID2D1RenderTarget_PopAxisAlignedClip(rt);
+    set_rect(&rect, 210.0f, 10.0f, 390.0f, 90.0f);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &rect, (ID2D1Brush *)brushes[2],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    count = count_colour(&ctx, &left, red);
+    ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+    count = count_colour(&ctx, &left, blue);
+    ok(!count, "Got %u pixels.\n", count);
+    count = count_colour(&ctx, &right, blue);
+    ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+
+    /* The colour of a brush is the one it had when the text was drawn. */
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &colours[0]);
+    ID2D1RenderTarget_DrawText(rt, L"HHH", 3, format, &text_rect, (ID2D1Brush *)brushes[1],
+            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    ID2D1SolidColorBrush_SetColor(brushes[1], &colours[2]);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    count = count_colour(&ctx, &all, red);
+    ok(count == reference, "Got %u pixels, expected %u.\n", count, reference);
+    count = count_colour(&ctx, &all, white);
+    ok(count && count < 640 * 480, "Got %u pixels.\n", count);
+
+    for (i = 0; i < ARRAY_SIZE(colours); ++i)
+        ID2D1SolidColorBrush_Release(brushes[i]);
+    IDWriteTextFormat_Release(format);
+    IDWriteFactory_Release(dwrite);
+    release_test_context(&ctx);
+}
+
 static void create_target_dibsection(HDC hdc, UINT32 width, UINT32 height)
 {
     char bmibuf[FIELD_OFFSET(BITMAPINFO, bmiColors[256])];
@@ -19930,6 +20106,7 @@ START_TEST(d2d1)
     queue_test(test_create_target);
     queue_test(test_dxgi_surface_target_gdi_interop);
     queue_test(test_draw_text_layout);
+    queue_test(test_draw_text_order);
     queue_test(test_dc_target);
     queue_test(test_dc_target_gdi_interop);
     queue_test(test_dc_target_is_supported);

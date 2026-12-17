@@ -33,6 +33,7 @@ static const D2D1_MATRIX_3X2_F identity =
 
 static void d2d_device_context_flush_lines(struct d2d_device_context *context);
 static void d2d_device_context_flush_fills(struct d2d_device_context *context);
+static void d2d_device_context_flush_glyphs(struct d2d_device_context *context);
 static void d2d_device_context_flush_batches(struct d2d_device_context *context);
 static BOOL d2d_device_context_batch_line(struct d2d_device_context *context, const D2D1_POINT_2F *p0,
         const D2D1_POINT_2F *p1, struct d2d_brush *brush, float stroke_width, ID2D1StrokeStyle *stroke_style);
@@ -395,7 +396,8 @@ static ID3D11DeviceContext1 *d2d_device_context_draw_setup(struct d2d_device_con
     ID3D11DeviceContext1_VSSetConstantBuffers(context, 0, 1, &vs_cb);
     ID3D11DeviceContext1_VSSetShader(context, shape_resources->vs, NULL, 0);
     ID3D11DeviceContext1_PSSetConstantBuffers(context, 0, 1, &ps_cb);
-    ID3D11DeviceContext1_PSSetShader(context, render_target->ps, NULL, 0);
+    ID3D11DeviceContext1_PSSetShader(context, shape_type == D2D_SHAPE_TYPE_GLYPH
+            ? render_target->device->glyph_ps : render_target->ps, NULL, 0);
     ID3D11DeviceContext1_RSSetViewports(context, 1, &vp);
     if (render_target->clip_stack.count)
     {
@@ -526,7 +528,7 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
         return;
     }
 
-    /* Lines and fills recorded before this primitive have to land underneath it. */
+    /* Lines, fills and text recorded before this primitive have to land underneath it. */
     d2d_device_context_flush_batches(render_target);
 
     context = d2d_device_context_draw_setup(render_target, shape_type, ib, vb, vb_stride,
@@ -684,6 +686,8 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         free(context->fill_batch.fill_vertices);
         free(context->fill_batch.curve_vertices);
         free(context->fill_batch.runs);
+        free(context->glyph_batch.vertices);
+        free(context->glyph_batch.masks);
         /* Session 6 (C1): free cached rectangle geometry. The geometry object
          * was never registered with the COM factory (we bypassed the refcount
          * path), so direct cleanup + free is correct. */
@@ -1659,13 +1663,14 @@ done:
     batch->flushing = FALSE;
 }
 
-/* The line and fill batches are never open at the same time: opening one flushes
- * the other, so the order between lines and fills is kept and flushing both here
- * draws at most one of them. */
+/* The line, fill and glyph batches are never open at the same time: opening one
+ * flushes the others, so the order between lines, fills and text is kept and
+ * flushing them all here draws at most one of them. */
 static void d2d_device_context_flush_batches(struct d2d_device_context *context)
 {
     d2d_device_context_flush_lines(context);
     d2d_device_context_flush_fills(context);
+    d2d_device_context_flush_glyphs(context);
 }
 
 static BOOL d2d_stroke_style_is_dashed(const struct d2d_stroke_style *stroke_style)
@@ -1713,8 +1718,9 @@ static BOOL d2d_device_context_batch_line(struct d2d_device_context *context, co
             || d2d_stroke_style_is_dashed(stroke_style_impl))
         return FALSE;
 
-    /* Fills recorded before this line have to land underneath it. */
+    /* Fills and text recorded before this line have to land underneath it. */
     d2d_device_context_flush_fills(context);
+    d2d_device_context_flush_glyphs(context);
 
     /* What DrawGeometry() takes from a stroke style for a two-point figure. */
     miter_limit = 10.0f;
@@ -7524,8 +7530,9 @@ static BOOL d2d_device_context_batch_fill(struct d2d_device_context *context,
             || !fill->face_count)
         return FALSE;
 
-    /* Lines recorded before this fill have to land underneath it. */
+    /* Lines and text recorded before this fill have to land underneath it. */
     d2d_device_context_flush_lines(context);
+    d2d_device_context_flush_glyphs(context);
 
     if (batch->run_count && ((batch->fill_vertex_count + 3 * fill->face_count)
             * sizeof(*batch->fill_vertices) > D2D_FILL_BATCH_MAX_BYTES
@@ -7627,6 +7634,7 @@ static void d2d_device_context_fill_geometry_data(struct d2d_device_context *ren
      * here; the pending batch has to be drawn before that, not by the first
      * draw() below, which would overwrite them with the batch's own. */
     d2d_device_context_flush_fills(render_target);
+    d2d_device_context_flush_glyphs(render_target);
 
     if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f, 0.0f, D2D1_LINE_JOIN_MITER, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT)))
     {
@@ -8000,7 +8008,8 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawText(ID2D1DeviceContext6 *i
             iface, debugstr_wn(string, string_len), string_len, text_format, debug_d2d_rect_f(layout_rect),
             brush, options, measuring_mode);
 
-    d2d_device_context_flush_batches(render_target);
+    d2d_device_context_flush_lines(render_target);
+    d2d_device_context_flush_fills(render_target);
 
     if (FAILED(render_target->error.code))
         return;
@@ -8050,7 +8059,8 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawTextLayout(ID2D1DeviceConte
     TRACE("iface %p, origin %s, layout %p, brush %p, options %#x.\n",
             iface, debug_d2d_point_2f(&origin), layout, brush, options);
 
-    d2d_device_context_flush_batches(render_target);
+    d2d_device_context_flush_lines(render_target);
+    d2d_device_context_flush_fills(render_target);
 
     if (FAILED(render_target->error.code))
         return;
@@ -8659,45 +8669,44 @@ static HRESULT d2d_glyph_mask_create_buffer(struct d2d_device_context *context,
     return S_OK;
 }
 
-/* Write the plane into the next free part of a ring buffer and set up the
- * brush that reads it from there. An upload into a texture makes the card
- * finish the draws before it, so with an upload in front of every run each of
- * them waited for the one before, about 5 us on the NVIDIA driver, wherever in
- * the texture the run went (issue 748). A NO_OVERWRITE map is served on this
- * thread from persistently mapped memory, and the card sees no command at all.
- * Returns FALSE if the run has to go through the texture. */
-static BOOL d2d_glyph_mask_write_buffer(struct d2d_device_context *context, struct d2d_glyph_mask *mask,
-        unsigned int width, unsigned int height, const D2D1_RECT_F *run_rect)
+/* Whether the coverage can go into a ring buffer; sets up the brush for it. */
+static BOOL d2d_glyph_mask_has_buffer(struct d2d_device_context *context, struct d2d_glyph_mask *mask)
 {
     D3D11_FEATURE_DATA_D3D11_OPTIONS options;
-    D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
-    unsigned int pitch = width + 1, size, offset;
-    D3D11_MAPPED_SUBRESOURCE map_desc;
-    ID3D11DeviceContext *d3d_context;
-    struct d2d_brush *brush;
-    HRESULT hr;
 
     if (mask->no_buffer || !d2d_glyph_buffer_enabled())
         return FALSE;
-    if (height > D2D_GLYPH_BUFFER_MAX_SIZE / 4 / pitch)
-        return FALSE;
-    size = pitch * height;
+    if (mask->buffer_brush)
+        return TRUE;
 
-    if (!mask->buffer_brush)
+    memset(&options, 0, sizeof(options));
+    if (FAILED(ID3D11Device1_CheckFeatureSupport(context->d3d_device, D3D11_FEATURE_D3D11_OPTIONS,
+            &options, sizeof(options))) || !options.MapNoOverwriteOnDynamicBufferSRV
+            || !(mask->buffer_brush = calloc(1, sizeof(*mask->buffer_brush))))
     {
-        memset(&options, 0, sizeof(options));
-        if (FAILED(ID3D11Device1_CheckFeatureSupport(context->d3d_device, D3D11_FEATURE_D3D11_OPTIONS,
-                &options, sizeof(options))) || !options.MapNoOverwriteOnDynamicBufferSRV
-                || !(mask->buffer_brush = calloc(1, sizeof(*mask->buffer_brush))))
-        {
-            TRACE("Not using a buffer for the glyph masks.\n");
-            mask->no_buffer = TRUE;
-            return FALSE;
-        }
-        mask->buffer_brush->type = D2D_BRUSH_TYPE_GLYPH_MASK;
-        mask->buffer_brush->opacity = 1.0f;
+        TRACE("Not using a buffer for the glyph masks.\n");
+        mask->no_buffer = TRUE;
+        return FALSE;
     }
-    brush = mask->buffer_brush;
+    mask->buffer_brush->type = D2D_BRUSH_TYPE_GLYPH_MASK;
+    mask->buffer_brush->opacity = 1.0f;
+    return TRUE;
+}
+
+/* Write coverage into the next free part of a ring buffer. An upload into a
+ * texture makes the card finish the draws before it, so with an upload in front
+ * of every run each of them waited for the one before, about 5 us on the NVIDIA
+ * driver, wherever in the texture the run went (issue 748). A NO_OVERWRITE map
+ * is served on this thread from persistently mapped memory, and the card sees no
+ * command at all. At most D2D_GLYPH_BUFFER_MAX_SIZE / 4 bytes at a time. */
+static HRESULT d2d_glyph_mask_write_data(struct d2d_device_context *context, struct d2d_glyph_mask *mask,
+        const BYTE *data, unsigned int size, unsigned int *data_offset)
+{
+    D3D11_MAP map_type = D3D11_MAP_WRITE_NO_OVERWRITE;
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    ID3D11DeviceContext *d3d_context;
+    unsigned int offset;
+    HRESULT hr;
 
     offset = (mask->buffer_used + D2D_GLYPH_BUFFER_ALIGNMENT - 1) & ~(D2D_GLYPH_BUFFER_ALIGNMENT - 1);
     if (offset > mask->buffer_size || size > mask->buffer_size - offset)
@@ -8714,7 +8723,7 @@ static BOOL d2d_glyph_mask_write_buffer(struct d2d_device_context *context, stru
             {
                 WARN("Failed to create glyph mask buffer, hr %#lx.\n", hr);
                 mask->no_buffer = TRUE;
-                return FALSE;
+                return hr;
             }
         }
         map_type = D3D11_MAP_WRITE_DISCARD;
@@ -8725,21 +8734,39 @@ static BOOL d2d_glyph_mask_write_buffer(struct d2d_device_context *context, stru
     if (SUCCEEDED(hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)mask->buffer,
             0, map_type, 0, &map_desc)))
     {
-        memcpy((BYTE *)map_desc.pData + offset, mask->data, size);
+        memcpy((BYTE *)map_desc.pData + offset, data, size);
         ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)mask->buffer, 0);
     }
     ID3D11DeviceContext_Release(d3d_context);
     if (FAILED(hr))
     {
         WARN("Failed to map glyph mask buffer, hr %#lx.\n", hr);
-        return FALSE;
+        return hr;
     }
     mask->buffer_used = offset + size;
+    mask->buffer_brush->u.glyph_mask.view = mask->buffer_view;
 
-    TRACE("Glyph mask of %ux%u pixels at %#x of %#x%s.\n", width, height, offset, mask->buffer_size,
+    TRACE("%u bytes of glyph masks at %#x of %#x%s.\n", size, offset, mask->buffer_size,
             map_type == D3D11_MAP_WRITE_DISCARD ? ", new memory" : "");
 
-    brush->u.glyph_mask.view = mask->buffer_view;
+    *data_offset = offset;
+    return S_OK;
+}
+
+/* Write the plane into the ring buffer and set up the brush that reads it from
+ * there. Returns FALSE if the run has to go through the texture. */
+static BOOL d2d_glyph_mask_write_buffer(struct d2d_device_context *context, struct d2d_glyph_mask *mask,
+        unsigned int width, unsigned int height, const D2D1_RECT_F *run_rect)
+{
+    unsigned int pitch = width + 1, offset;
+    struct d2d_brush *brush;
+
+    if (!d2d_glyph_mask_has_buffer(context, mask) || height > D2D_GLYPH_BUFFER_MAX_SIZE / 4 / pitch)
+        return FALSE;
+    if (FAILED(d2d_glyph_mask_write_data(context, mask, mask->data, pitch * height, &offset)))
+        return FALSE;
+
+    brush = mask->buffer_brush;
     brush->u.glyph_mask.offset = offset;
     brush->u.glyph_mask.width = width;
     brush->u.glyph_mask.height = height;
@@ -8750,6 +8777,214 @@ static BOOL d2d_glyph_mask_write_buffer(struct d2d_device_context *context, stru
     brush->u.glyph_mask.scale_y = context->desc.dpiY / 96.0f;
 
     return TRUE;
+}
+
+/* A corner of the quad of a glyph run: its position in clip space, its place in
+ * the run in pixels, where the coverage of the run starts in the buffer and how
+ * far apart its rows are, and the premultiplied colour with the opacity of the
+ * brush in it. */
+struct d2d_glyph_vertex
+{
+    float x, y;
+    float u, v;
+    UINT32 offset, pitch;
+    D2D1_COLOR_F colour;
+    UINT32 plane_size; /* Not for the shader: the distance of the planes of the three channels. */
+};
+
+/* Past this much coverage the batch is drawn and a new one opened. */
+#define D2D_GLYPH_BATCH_MAX_BYTES (D2D_GLYPH_BUFFER_MAX_SIZE / 4)
+#define D2D_GLYPH_BATCH_MAX_VERTICES (6 * 4096)
+
+static BOOL d2d_glyph_batch_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_D2D_GLYPH_BATCH", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
+/* Draws the pending glyph batch: one upload of the coverage, one of the quads, one
+ * state setup and one draw, or one per colour channel for ClearType. Within a draw
+ * the quads land in the order the runs were issued in; the channels do not touch
+ * each other, so it makes no difference that all runs draw their red before the
+ * first one draws its green. The caller holds the mask. */
+static void d2d_device_context_flush_glyph_batch(struct d2d_device_context *context, struct d2d_glyph_mask *mask)
+{
+    struct d2d_glyph_batch *batch = &context->glyph_batch;
+    ID3D11BlendState *prev_bs = context->bs, *bs;
+    ID3DDeviceContextState *prev_state;
+    ID3D11DeviceContext1 *d3d_context;
+    unsigned int offset, c;
+    struct d2d_brush brush;
+    ID3D11Buffer *vb;
+    HRESULT hr;
+    size_t i;
+
+    batch->flushing = TRUE;
+
+    if (FAILED(hr = d2d_glyph_mask_write_data(context, mask, batch->masks, batch->mask_bytes, &offset)))
+        goto done;
+
+    /* A copy of the quads per channel, each pointing at the plane of its own. */
+    for (c = batch->plane_count; c--;)
+    {
+        struct d2d_glyph_vertex *v = &batch->vertices[c * batch->vertex_count];
+
+        for (i = 0; i < batch->vertex_count; ++i)
+        {
+            v[i] = batch->vertices[i];
+            v[i].offset += offset + c * v[i].plane_size;
+        }
+    }
+
+    if (FAILED(hr = d2d_device_context_get_scratch_buffer(context, D3D11_BIND_VERTEX_BUFFER,
+            batch->plane_count * batch->vertex_count * sizeof(*batch->vertices),
+            &context->scratch_vb[D2D_SHAPE_TYPE_GLYPH], batch->vertices, &vb)))
+        goto done;
+
+    /* The colour is in the quads; the brush only says that there is one. */
+    memset(&brush, 0, sizeof(brush));
+    brush.type = D2D_BRUSH_TYPE_SOLID;
+
+    if (batch->plane_count > 1)
+        context->bs = d2d_device_context_get_subpixel_blend_state(context, 0);
+    d3d_context = d2d_device_context_draw_setup(context, D2D_SHAPE_TYPE_GLYPH, NULL, vb,
+            sizeof(*batch->vertices), &brush, mask->buffer_brush, &prev_state);
+    ID3D11DeviceContext1_Draw(d3d_context, batch->vertex_count, 0);
+    for (c = 1; c < batch->plane_count; ++c)
+    {
+        bs = d2d_device_context_get_subpixel_blend_state(context, c);
+        ID3D11DeviceContext1_OMSetBlendState(d3d_context, bs, NULL, D3D11_DEFAULT_SAMPLE_MASK);
+        ID3D11DeviceContext1_Draw(d3d_context, batch->vertex_count, c * batch->vertex_count);
+    }
+    d2d_device_context_draw_finish(context, d3d_context, prev_state);
+    context->bs = prev_bs;
+
+done:
+    if (FAILED(hr))
+    {
+        WARN("Failed to draw %Iu glyph runs, hr %#lx.\n", batch->vertex_count / 6, hr);
+        d2d_device_context_set_error(context, hr);
+    }
+    batch->vertex_count = 0;
+    batch->mask_bytes = 0;
+    batch->flushing = FALSE;
+}
+
+static void d2d_device_context_flush_glyphs(struct d2d_device_context *context)
+{
+    struct d2d_glyph_mask *mask;
+
+    if (!context->glyph_batch.vertex_count || context->glyph_batch.flushing)
+        return;
+
+    if ((mask = d2d_device_context_get_glyph_mask(context)) && d2d_glyph_mask_has_buffer(context, mask))
+    {
+        d2d_device_context_flush_glyph_batch(context, mask);
+    }
+    else
+    {
+        context->glyph_batch.vertex_count = 0;
+        context->glyph_batch.mask_bytes = 0;
+        d2d_device_context_set_error(context, E_OUTOFMEMORY);
+    }
+    if (mask)
+        d2d_device_context_put_glyph_mask(context, mask);
+}
+
+/* What is pending has to be in the target before a run that reads it. The caller
+ * holds the mask. */
+static void d2d_device_context_flush_batches_for_text(struct d2d_device_context *context, struct d2d_glyph_mask *mask)
+{
+    d2d_device_context_flush_lines(context);
+    d2d_device_context_flush_fills(context);
+    if (context->glyph_batch.vertex_count && !context->glyph_batch.flushing)
+        d2d_device_context_flush_glyph_batch(context, mask);
+}
+
+/* Room in the batch for the coverage of a run, plane_count planes of width x height
+ * bytes one after the other, or NULL if the run cannot be batched; what is pending
+ * has been drawn then. d2d_device_context_add_glyph_quad() has to follow. */
+static BYTE *d2d_device_context_get_batch_planes(struct d2d_device_context *context, struct d2d_glyph_mask *mask,
+        const struct d2d_brush *brush, unsigned int width, unsigned int height, unsigned int plane_count)
+{
+    struct d2d_glyph_batch *batch = &context->glyph_batch;
+    unsigned int c, size;
+
+    /* Lines and fills recorded before this text have to land underneath it. */
+    d2d_device_context_flush_lines(context);
+    d2d_device_context_flush_fills(context);
+
+    if (batch->flushing)
+        return NULL;
+
+    if (!d2d_glyph_batch_enabled() || brush->type != D2D_BRUSH_TYPE_SOLID || context->srgb_encode
+            || context->target.type != D2D_TARGET_BITMAP || !d2d_glyph_mask_has_buffer(context, mask)
+            || height > D2D_GLYPH_BATCH_MAX_BYTES / plane_count / width)
+        goto flush;
+    size = plane_count * width * height;
+
+    for (c = 0; plane_count > 1 && c < plane_count; ++c)
+    {
+        if (!d2d_device_context_get_subpixel_blend_state(context, c))
+            goto flush;
+    }
+
+    if (batch->vertex_count && (batch->plane_count != plane_count
+            || size > D2D_GLYPH_BATCH_MAX_BYTES - batch->mask_bytes
+            || batch->vertex_count >= D2D_GLYPH_BATCH_MAX_VERTICES))
+        d2d_device_context_flush_glyph_batch(context, mask);
+
+    if (!d2d_array_reserve((void **)&batch->vertices, &batch->vertices_size,
+            plane_count * (batch->vertex_count + 6), sizeof(*batch->vertices))
+            || !d2d_array_reserve((void **)&batch->masks, &batch->masks_size,
+            batch->mask_bytes + size, sizeof(*batch->masks)))
+        goto flush;
+
+    batch->plane_count = plane_count;
+    return &batch->masks[batch->mask_bytes];
+
+flush:
+    if (batch->vertex_count)
+        d2d_device_context_flush_glyph_batch(context, mask);
+    return NULL;
+}
+
+/* Append the quad of a run whose coverage has been written to the planes
+ * d2d_device_context_get_batch_planes() returned. */
+static void d2d_device_context_add_glyph_quad(struct d2d_device_context *context,
+        const struct d2d_brush *brush, const RECT *bounds)
+{
+    static const struct { unsigned int x, y; } corners[] = {{0, 0}, {0, 1}, {1, 0}, {1, 0}, {0, 1}, {1, 1}};
+    unsigned int width = bounds->right - bounds->left, height = bounds->bottom - bounds->top, i;
+    struct d2d_glyph_batch *batch = &context->glyph_batch;
+    struct d2d_glyph_vertex *v = &batch->vertices[batch->vertex_count];
+    struct d2d_brush_cb brush_cb;
+    D2D1_COLOR_F colour;
+
+    d2d_brush_fill_cb(brush, &brush_cb);
+    colour = brush_cb.u.solid.colour;
+    colour.r *= brush_cb.opacity;
+    colour.g *= brush_cb.opacity;
+    colour.b *= brush_cb.opacity;
+    colour.a *= brush_cb.opacity;
+
+    for (i = 0; i < ARRAY_SIZE(corners); ++i)
+    {
+        v[i].u = corners[i].x * width;
+        v[i].v = corners[i].y * height;
+        v[i].x = (bounds->left + v[i].u) * 2.0f / context->pixel_size.width - 1.0f;
+        v[i].y = 1.0f - (bounds->top + v[i].v) * 2.0f / context->pixel_size.height;
+        v[i].offset = batch->mask_bytes;
+        v[i].pitch = width;
+        v[i].colour = colour;
+        v[i].plane_size = width * height;
+    }
+    batch->vertex_count += ARRAY_SIZE(corners);
+    batch->mask_bytes += batch->plane_count * width * height;
 }
 
 /* Hand the plane to the shader as an opacity brush placed at run_rect. The
@@ -8893,13 +9128,10 @@ static HRESULT d2d_device_context_draw_glyph_run_subpixel(struct d2d_device_cont
     D2D1_RECT_F run_rect;
     HRESULT hr = S_OK;
     BYTE ramps[3][256];
-    BYTE *plane;
+    BYTE *plane, *batch_planes;
 
     if (!width || !height)
         return S_OK;
-
-    if (!(plane = d2d_glyph_mask_get_plane(mask, width, height, &pitch)))
-        return E_OUTOFMEMORY;
 
     scale_x = context->desc.dpiX / 96.0f;
     scale_y = context->desc.dpiY / 96.0f;
@@ -8923,6 +9155,10 @@ static HRESULT d2d_device_context_draw_glyph_run_subpixel(struct d2d_device_cont
         dwrite_blend = TRUE;
     }
 
+    /* Linear blending reads the destination, with the text before this run in it. */
+    if (!dwrite_blend && d2d_settings.text_linear_blend)
+        d2d_device_context_flush_batches_for_text(context, mask);
+
     /* Linear blending needs the destination, which the output merger cannot
      * supply through a transfer function. Take a copy of it and let the shader
      * finish the blend; if that is not available, stay on the ordinary path. */
@@ -8934,6 +9170,18 @@ static HRESULT d2d_device_context_draw_glyph_run_subpixel(struct d2d_device_cont
         blend_states[c] = linear ? d2d_device_context_get_subpixel_copy_blend_state(context, c)
                 : d2d_device_context_get_subpixel_blend_state(context, c);
         if (!blend_states[c])
+            return E_OUTOFMEMORY;
+    }
+
+    if (!linear && (batch_planes = d2d_device_context_get_batch_planes(context, mask, brush_impl, width, height, 3)))
+    {
+        plane = batch_planes;
+        pitch = width;
+    }
+    else
+    {
+        batch_planes = NULL;
+        if (!(plane = d2d_glyph_mask_get_plane(mask, width, height, &pitch)))
             return E_OUTOFMEMORY;
     }
 
@@ -8955,6 +9203,9 @@ static HRESULT d2d_device_context_draw_glyph_run_subpixel(struct d2d_device_cont
     {
         unsigned int sample = pixel_geometry == DWRITE_PIXEL_GEOMETRY_BGR ? 2 - c : c;
 
+        if (batch_planes)
+            plane = &batch_planes[c * width * height];
+
         for (y = 0; y < height; ++y)
             for (x = 0; x < width; ++x)
             {
@@ -8973,6 +9224,9 @@ static HRESULT d2d_device_context_draw_glyph_run_subpixel(struct d2d_device_cont
                 plane[y * pitch + x] = min(max((int)(value + 0.5f), 0), 255);
             }
 
+        if (batch_planes)
+            continue;
+
         if (FAILED(hr = d2d_glyph_mask_upload(context, mask, width, height, &run_rect, &mask_brush, &temporary)))
         {
             ERR("Failed to upload glyph mask, hr %#lx.\n", hr);
@@ -8984,6 +9238,9 @@ static HRESULT d2d_device_context_draw_glyph_run_subpixel(struct d2d_device_cont
         if (temporary)
             ID2D1Brush_Release(&mask_brush->ID2D1Brush_iface);
     }
+
+    if (batch_planes)
+        d2d_device_context_add_glyph_quad(context, brush_impl, bounds);
 
     context->drawing_state.antialiasMode = antialias_mode;
     context->linear_text = FALSE;
@@ -9009,6 +9266,7 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     D2D1_RECT_F run_rect;
     BOOL temporary;
     BYTE *plane;
+    BOOL batched;
     RECT bounds;
     HRESULT hr;
 
@@ -9097,15 +9355,24 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
         goto done;
     }
 
-    if (!(plane = d2d_glyph_mask_get_plane(mask, width, height, &pitch)))
+    brush_impl = unsafe_impl_from_ID2D1Brush(brush);
+    if ((plane = d2d_device_context_get_batch_planes(context, mask, brush_impl, width, height, 1)))
     {
-        ERR("Failed to allocate glyph mask plane.\n");
-        goto done;
+        batched = TRUE;
+        pitch = width;
+    }
+    else
+    {
+        batched = FALSE;
+        if (!(plane = d2d_glyph_mask_get_plane(mask, width, height, &pitch)))
+        {
+            ERR("Failed to allocate glyph mask plane.\n");
+            goto done;
+        }
     }
 
     /* The mapping needs the text colour; a gradient or bitmap brush has no
      * single one and keeps the plain coverage. */
-    brush_impl = unsafe_impl_from_ID2D1Brush(brush);
     if (d2d_settings.text_grayscale_blend && brush_impl->type == D2D_BRUSH_TYPE_SOLID)
     {
         unsigned int x;
@@ -9126,6 +9393,12 @@ static void d2d_device_context_draw_glyph_run_bitmap(struct d2d_device_context *
     {
         for (y = 0; y < height; ++y)
             memcpy(&plane[y * pitch], &mask->coverage[(size_t)y * width], width);
+    }
+
+    if (batched)
+    {
+        d2d_device_context_add_glyph_quad(context, brush_impl, &bounds);
+        goto done;
     }
 
     scale_x = context->desc.dpiX / 96.0f;
@@ -9298,7 +9571,8 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGlyphRun(ID2D1DeviceContext
     TRACE("iface %p, baseline_origin %s, glyph_run %p, brush %p, measuring_mode %#x.\n",
             iface, debug_d2d_point_2f(&baseline_origin), glyph_run, brush, measuring_mode);
 
-    d2d_device_context_flush_batches(context);
+    d2d_device_context_flush_lines(context);
+    d2d_device_context_flush_fills(context);
 
     if (FAILED(context->error.code))
         return;
@@ -9342,7 +9616,8 @@ static void STDMETHODCALLTYPE d2d_device_context_SetAntialiasMode(ID2D1DeviceCon
 
     TRACE("iface %p, antialias_mode %#x.\n", iface, antialias_mode);
 
-    d2d_device_context_flush_batches(context);
+    d2d_device_context_flush_lines(context);
+    d2d_device_context_flush_fills(context);
 
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_set_antialias_mode(context->target.command_list, antialias_mode);
@@ -11875,7 +12150,8 @@ static void STDMETHODCALLTYPE d2d_device_context_ID2D1DeviceContext_DrawGlyphRun
     TRACE("iface %p, baseline_origin %s, glyph_run %p, glyph_run_desc %p, brush %p, measuring_mode %#x.\n",
             iface, debug_d2d_point_2f(&baseline_origin), glyph_run, glyph_run_desc, brush, measuring_mode);
 
-    d2d_device_context_flush_batches(context);
+    d2d_device_context_flush_lines(context);
+    d2d_device_context_flush_fills(context);
 
     d2d_device_context_draw_glyph_run(context, baseline_origin, glyph_run, glyph_run_desc, brush, measuring_mode);
 }
@@ -13783,6 +14059,13 @@ static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_fill_aa[] =
     {"TEXCOORD", 6, DXGI_FORMAT_R32G32_FLOAT,    0, 80, D3D11_INPUT_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 7, DXGI_FORMAT_R32G32B32_FLOAT, 0, 88, D3D11_INPUT_PER_VERTEX_DATA, 0},
 };
+static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_glyph[] =
+{
+    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT,       0,  0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0,  8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"MASK",     0, DXGI_FORMAT_R32G32_UINT,        0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"COLOUR",   0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+};
 static const char shape_vs_code_outline[] =
     "float4 transform_geometry_r0;\n"
     "float4 transform_geometry_r1;\n"
@@ -14381,6 +14664,42 @@ static const char shape_vs_code_curve[] =
     "    position = mul(float2x3(transform_rtx.xyz, transform_rty.xyz), float3(o.p, 1.0f))\n"
     "            * float2(transform_rtx.w, transform_rty.w);\n"
     "    o.position = float4(position + float2(-1.0f, 1.0f), 0.0f, 1.0f);\n"
+    "}\n";
+/* Glyph runs from the batch; see d2d_device_context_flush_glyph_batch(). The quad
+ * lies on the pixel grid, so each pixel takes the one texel of the buffer under it,
+ * like sample_glyph_mask() in shape_ps_code. */
+static const char shape_vs_code_glyph[] =
+    "struct output\n"
+    "{\n"
+    "    float2 texcoord : TEXCOORD;\n"
+    "    nointerpolation uint2 mask : MASK;\n"
+    "    nointerpolation float4 colour : COLOUR;\n"
+    "    float4 position : SV_POSITION;\n"
+    "};\n"
+    "\n"
+    "void main(float2 position : POSITION, float2 texcoord : TEXCOORD0, uint2 mask : MASK,\n"
+    "        float4 colour : COLOUR, out struct output o)\n"
+    "{\n"
+    "    o.texcoord = texcoord;\n"
+    "    o.mask = mask;\n"
+    "    o.colour = colour;\n"
+    "    o.position = float4(position, 0.0f, 1.0f);\n"
+    "}\n";
+static const char glyph_ps_code[] =
+    "Buffer<float4> coverage : register(t3);\n"
+    "\n"
+    "struct input\n"
+    "{\n"
+    "    float2 texcoord : TEXCOORD;\n"
+    "    nointerpolation uint2 mask : MASK;\n"
+    "    nointerpolation float4 colour : COLOUR;\n"
+    "};\n"
+    "\n"
+    "float4 main(struct input i) : SV_Target\n"
+    "{\n"
+    "    uint2 p = (uint2)i.texcoord;\n"
+    "\n"
+    "    return i.colour * coverage.Load(i.mask.x + p.y * i.mask.y + p.x).x;\n"
     "}\n";
 static const char shape_ps_code[] =
     "#define BRUSH_TYPE_SOLID    0\n"
@@ -15220,6 +15539,8 @@ shape_info[] =
      "curve",                       shape_vs_code_curve,          sizeof(shape_vs_code_curve) - 1},
     {D2D_SHAPE_TYPE_FILL_AA,        shape_il_desc_fill_aa,        ARRAY_SIZE(shape_il_desc_fill_aa),
      "fill_aa",                     shape_vs_code_fill_aa,        sizeof(shape_vs_code_fill_aa) - 1},
+    {D2D_SHAPE_TYPE_GLYPH,          shape_il_desc_glyph,          ARRAY_SIZE(shape_il_desc_glyph),
+     "glyph",                       shape_vs_code_glyph,          sizeof(shape_vs_code_glyph) - 1},
 };
 
 /* Lazily create the device-wide shared shape input layouts / vertex + pixel
@@ -15246,7 +15567,7 @@ static HRESULT d2d_device_ensure_shape_resources(struct d2d_device *device, ID3D
     ID3D11Buffer *quad_ib = NULL, *quad_vb = NULL;
     D3D11_SUBRESOURCE_DATA buffer_data;
     D3D11_BUFFER_DESC buffer_desc;
-    ID3D11PixelShader *ps = NULL;
+    ID3D11PixelShader *ps = NULL, *glyph_ps = NULL;
     ID3D10Blob *precompiled;
     unsigned int i;
     HRESULT hr = S_OK;
@@ -15289,6 +15610,15 @@ static HRESULT d2d_device_ensure_shape_resources(struct d2d_device *device, ID3D
         goto fail;
     }
 
+    precompiled = device->precompiled_glyph_ps;
+    if (FAILED(hr = ID3D11Device1_CreatePixelShader(d3d_device,
+            ID3D10Blob_GetBufferPointer(precompiled), ID3D10Blob_GetBufferSize(precompiled),
+            NULL, &glyph_ps)))
+    {
+        WARN("Failed to create glyph pixel shader, hr %#lx.\n", hr);
+        goto fail;
+    }
+
     buffer_desc.ByteWidth = sizeof(d2d_quad_indices);
     buffer_desc.Usage = D3D11_USAGE_DEFAULT;
     buffer_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
@@ -15316,6 +15646,7 @@ static HRESULT d2d_device_ensure_shape_resources(struct d2d_device *device, ID3D
     for (i = 0; i < D2D_SHAPE_TYPE_COUNT; ++i)
         device->shape_resources[i] = resources[i];
     device->shape_ps = ps;
+    device->glyph_ps = glyph_ps;
     device->quad_ib = quad_ib;
     device->quad_vb = quad_vb;
     device->shape_resources_ready = TRUE;
@@ -15325,6 +15656,8 @@ static HRESULT d2d_device_ensure_shape_resources(struct d2d_device *device, ID3D
 fail:
     if (quad_ib)
         ID3D11Buffer_Release(quad_ib);
+    if (glyph_ps)
+        ID3D11PixelShader_Release(glyph_ps);
     if (ps)
         ID3D11PixelShader_Release(ps);
     for (i = 0; i < D2D_SHAPE_TYPE_COUNT; ++i)
@@ -15643,6 +15976,8 @@ static ULONG WINAPI d2d_device_Release(ID2D1Device6 *iface)
         }
         if (device->precompiled_shape_ps)
             ID3D10Blob_Release(device->precompiled_shape_ps);
+        if (device->precompiled_glyph_ps)
+            ID3D10Blob_Release(device->precompiled_glyph_ps);
         if (device->precompiled_effect_vs)
             ID3D10Blob_Release(device->precompiled_effect_vs);
         if (device->shape_resources_ready)
@@ -15656,6 +15991,8 @@ static ULONG WINAPI d2d_device_Release(ID2D1Device6 *iface)
             }
             if (device->shape_ps)
                 ID3D11PixelShader_Release(device->shape_ps);
+            if (device->glyph_ps)
+                ID3D11PixelShader_Release(device->glyph_ps);
             if (device->quad_vb)
                 ID3D11Buffer_Release(device->quad_vb);
             if (device->quad_ib)
@@ -15967,6 +16304,17 @@ static HRESULT d2d_factory_get_precompiled_shaders(struct d2d_factory *factory, 
         factory->precompiled_shape_ps = compiled;
     }
 
+    if (!factory->precompiled_glyph_ps)
+    {
+        if (FAILED(hr = D3DCompile(glyph_ps_code, sizeof(glyph_ps_code) - 1, "glyph_ps", NULL, NULL,
+                "main", "ps_4_0", 0, 0, &compiled, NULL)))
+        {
+            WARN("Failed to compile the glyph pixel shader, hr %#lx.\n", hr);
+            goto done;
+        }
+        factory->precompiled_glyph_ps = compiled;
+    }
+
     if (!factory->precompiled_effect_vs)
     {
         if (FAILED(hr = D3DCompile(effect_vs_code, sizeof(effect_vs_code) - 1, "effect_vs", NULL, NULL,
@@ -15985,6 +16333,8 @@ static HRESULT d2d_factory_get_precompiled_shaders(struct d2d_factory *factory, 
     }
     device->precompiled_shape_ps = factory->precompiled_shape_ps;
     ID3D10Blob_AddRef(device->precompiled_shape_ps);
+    device->precompiled_glyph_ps = factory->precompiled_glyph_ps;
+    ID3D10Blob_AddRef(device->precompiled_glyph_ps);
     device->precompiled_effect_vs = factory->precompiled_effect_vs;
     ID3D10Blob_AddRef(device->precompiled_effect_vs);
 
