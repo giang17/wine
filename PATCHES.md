@@ -496,6 +496,29 @@ This is the recommended branch. What it changes, by subsystem:
   references compare by write time and path. `GetFontFromFontFace()` now falls back to
   matching local files by path alone, ignoring case and write time, as Windows treats the
   two names as one file.
+- **dwrite**: every font GDI offers is a font of the DirectWrite system collection. The
+  collection is built from the `Fonts` key, and two kinds of GDI fonts were missing there.
+  win32u writes one value per host font, named after the full name of the face; faces of
+  different families that share a full name replaced each other, and only the file of the last
+  one was in the key. Here Roboto is among the host fonts twice, as the family Roboto in
+  `~/.local/share/fonts` and with the same full names in families named RobotoRegular,
+  RobotoBlack and so on in `/usr/share/fonts/truetype/roboto-fontface`: of the 512 faces GDI
+  enumerates in a prefix without fonts of its own, 12 were not found by
+  `GetFontFromFontFace()`, all Roboto from `~/.local/share/fonts`, and a DirectWrite request
+  for Roboto at weight 400 returned Roboto Medium, one at weight 700 Roboto Black. win32u now
+  gives the face that holds the full name the plain value and writes the others as
+  `Full Name [2] (TrueType)` and so on; all 512 are found. The second kind are files that lie in `C:\windows\Fonts` without
+  a value in the key: win32u loads every file of that directory and keeps it when the host has
+  the same font, so GDI used a file the collection did not hold. The system font set now also
+  takes the files of the `Fonts` directory. In a prefix with 190 files there, 8 of them
+  without a value (Bitstream Vera, Roboto), 9 of 737 faces were not found, now none; a font
+  copied into the directory is a DirectWrite font without a registry entry. JUCE 8 maps the
+  face GDI picked back with `GetFontFromFontFace()` and draws no text without a result.
+  `dwrite:font` runs 469382 tests with 0 failures before and after. With it comes the backport
+  of 5ba6d4690c9 from Wine 11.4 (Dmitry Timoshkov): a value of the `Fonts` key that an
+  installer wrote for a font in the prefix is no longer deleted when the host has a font of
+  the same name. Wine 12.0-rc2 has the same code in both places. Workspace
+  `projects/dwrite-font-from-face-754` (issue 754)
 - **dwrite**: the text reader behind `MapCharacters()` and the analyzers asks the source for
   more text only when a chunk is used up, or when it ends with a high surrogate and the range
   goes on. It used to ask at the last unit of every chunk; a source that serves its text only
