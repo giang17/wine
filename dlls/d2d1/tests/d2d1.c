@@ -20904,6 +20904,83 @@ static void test_sprite_batch(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+/* A sprite batch drawn right after a line: the sprites have to be drawn with their own colour,
+ * not with the state of the line. */
+static void test_draw_sprite_batch_order(BOOL d3d11)
+{
+    static const D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f}, red = {1.0f, 0.0f, 0.0f, 1.0f};
+    static const DWORD bitmap_data[] = {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff};
+    static const RECT left = {0, 0, 100, 100}, right = {100, 0, 200, 100};
+    D2D1_COLOR_F green = {0.0f, 1.0f, 0.0f, 1.0f};
+    D2D1_BITMAP_PROPERTIES bitmap_desc;
+    ID2D1SpriteBatch *sprite_batch;
+    struct d2d1_test_context ctx;
+    ID2D1DeviceContext3 *context;
+    ID2D1SolidColorBrush *brush;
+    D2D1_POINT_2F p0, p1;
+    ID2D1RenderTarget *rt;
+    ID2D1Bitmap *bitmap;
+    unsigned int count;
+    D2D1_RECT_F dest;
+    D2D1_SIZE_U size;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+    rt = ctx.rt;
+
+    hr = ID2D1DeviceContext_QueryInterface(ctx.context, &IID_ID2D1DeviceContext3, (void **)&context);
+    if (hr == E_NOINTERFACE)
+    {
+        win_skip("Sprite batches are not supported.\n");
+        release_test_context(&ctx);
+        return;
+    }
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    set_size_u(&size, 2, 2);
+    bitmap_desc.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bitmap_desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    bitmap_desc.dpiX = 96.0f;
+    bitmap_desc.dpiY = 96.0f;
+    hr = ID2D1RenderTarget_CreateBitmap(rt, size, bitmap_data, 2 * sizeof(*bitmap_data), &bitmap_desc, &bitmap);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    hr = ID2D1DeviceContext3_CreateSpriteBatch(context, &sprite_batch);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_rect(&dest, 100.0f, 0.0f, 200.0f, 100.0f);
+    hr = ID2D1SpriteBatch_AddSprites(sprite_batch, 1, &dest, NULL, &green, NULL, 0, 0, 0, 0);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &red, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    ID2D1RenderTarget_SetDpi(rt, 96.0f, 96.0f);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, &white);
+    set_point(&p0, 0.0f, 50.0f);
+    set_point(&p1, 100.0f, 50.0f);
+    ID2D1RenderTarget_DrawLine(rt, p0, p1, (ID2D1Brush *)brush, 100.0f, NULL);
+    ID2D1DeviceContext3_DrawSpriteBatch(context, sprite_batch, 0, 1, bitmap,
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_SPRITE_OPTIONS_NONE);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    count = count_colour(&ctx, &left, 0xffff0000);
+    ok(count == 100 * 100, "Got %u red pixels.\n", count);
+    count = count_colour(&ctx, &right, 0xff00ff00);
+    ok(count == 100 * 100, "Got %u green pixels.\n", count);
+    count = count_colour(&ctx, &right, 0xffff0000);
+    ok(!count, "Got %u red pixels.\n", count);
+
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1SpriteBatch_Release(sprite_batch);
+    ID2D1Bitmap_Release(bitmap);
+    ID2D1DeviceContext3_Release(context);
+    release_test_context(&ctx);
+}
+
 static void test_svg_document(BOOL d3d11)
 {
     struct d2d1_test_context ctx;
@@ -21543,6 +21620,7 @@ START_TEST(d2d1)
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
     queue_test(test_sprite_batch);
+    queue_test(test_draw_sprite_batch_order);
     queue_d3d10_test(test_svg_document);
     queue_d3d10_test(test_svg_element);
     queue_d3d10_test(test_svg_element_create_child);

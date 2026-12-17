@@ -7879,10 +7879,9 @@ static void d2d_device_context_fill_geometry_data(struct d2d_device_context *ren
         return;
 
     /* A fill the batch declines is drawn below with the constant buffers set
-     * here; the pending batch has to be drawn before that, not by the first
-     * draw() below, which would overwrite them with the batch's own. */
-    d2d_device_context_flush_fills(render_target);
-    d2d_device_context_flush_glyphs(render_target);
+     * here; pending lines, fills and text have to be drawn before that, not by
+     * the first draw() below, which would overwrite them with their own. */
+    d2d_device_context_flush_batches(render_target);
 
     if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f, 0.0f, D2D1_LINE_JOIN_MITER, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT)))
     {
@@ -13488,6 +13487,8 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawSpriteBatch(ID2D1DeviceCont
     TRACE("iface %p, sprite_batch %p, start_index %u, sprite_count %u, bitmap %p, interpolation_mode %u,"
             "sprite_options %u.\n", iface, sprite_batch, start_index, sprite_count, bitmap,
             interpolation_mode, sprite_options);
+
+    d2d_device_context_flush_batches(context);
 
     if (context->drawing_state.antialiasMode != D2D1_ANTIALIAS_MODE_ALIASED)
     {
