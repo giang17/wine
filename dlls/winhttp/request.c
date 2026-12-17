@@ -4016,37 +4016,51 @@ static DWORD receive_frame( struct socket *socket, DWORD *ret_len, enum socket_o
     return ERROR_SUCCESS;
 }
 
+/* A pong carries the application data of the ping it answers; a control frame holds at most
+ * 125 bytes of it (RFC 6455, 5.5 and 5.5.3). */
+#define MAX_CONTROL_FRAME_DATA 125
+
+struct socket_pong
+{
+    struct task_header task_hdr;
+    WSAOVERLAPPED ovr;
+    BOOL complete_async;
+    DWORD len;
+    char data[MAX_CONTROL_FRAME_DATA];
+};
+
 static void task_socket_send_pong( void *ctx, BOOL abort )
 {
-    struct socket_send *s = ctx;
+    struct socket_pong *s = ctx;
     struct socket *socket = (struct socket *)s->task_hdr.obj;
 
     if (abort) return;
 
     TRACE("running %p\n", ctx);
 
-    if (s->complete_async) complete_send_frame( socket, &s->ovr, NULL );
-    else                   send_frame( socket, SOCKET_OPCODE_PONG, 0, NULL, 0, TRUE, NULL );
+    if (s->complete_async) complete_send_frame( socket, &s->ovr, s->data );
+    else                   send_frame( socket, SOCKET_OPCODE_PONG, 0, s->data, s->len, TRUE, NULL );
 
     send_io_complete( &socket->hdr );
 }
 
-static DWORD socket_send_pong( struct socket *socket )
+static DWORD socket_send_pong( struct socket *socket, const char *data, DWORD len )
 {
     if (socket->hdr.flags & WINHTTP_FLAG_ASYNC)
     {
         BOOL async_send, complete_async = FALSE;
-        struct socket_send *s;
+        struct socket_pong *s;
         DWORD ret = 0;
 
         if (!(s = malloc( sizeof(*s) ))) return ERROR_OUTOFMEMORY;
+        if ((s->len = len)) memcpy( s->data, data, len );
 
         AcquireSRWLockExclusive( &socket->send_lock );
         async_send = InterlockedIncrement( &socket->hdr.pending_sends ) > 1;
         if (!async_send)
         {
             memset( &s->ovr, 0, sizeof(s->ovr) );
-            if ((ret = send_frame( socket, SOCKET_OPCODE_PONG, 0, NULL, 0, TRUE, &s->ovr )) == WSA_IO_PENDING)
+            if ((ret = send_frame( socket, SOCKET_OPCODE_PONG, 0, s->data, s->len, TRUE, &s->ovr )) == WSA_IO_PENDING)
             {
                 async_send = TRUE;
                 complete_async = TRUE;
@@ -4070,7 +4084,7 @@ static DWORD socket_send_pong( struct socket *socket )
         ReleaseSRWLockExclusive( &socket->send_lock );
         return ret;
     }
-    return send_frame( socket, SOCKET_OPCODE_PONG, 0, NULL, 0, TRUE, NULL );
+    return send_frame( socket, SOCKET_OPCODE_PONG, 0, data, len, TRUE, NULL );
 }
 
 static DWORD socket_drain( struct socket *socket )
@@ -4113,7 +4127,20 @@ static DWORD handle_control_frame( struct socket *socket )
     switch (socket->opcode)
     {
     case SOCKET_OPCODE_PING:
-        return socket_send_pong( socket );
+    {
+        /* The data of the ping is taken out of the stream and sent back with the pong. */
+        char data[MAX_CONTROL_FRAME_DATA];
+        DWORD len = socket->read_size, count;
+
+        if (len > sizeof(data))
+        {
+            WARN( "ping with %lu bytes of data.\n", len );
+            return ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
+        }
+        if (len && (ret = receive_bytes( socket, data, len, &count, TRUE ))) return ret;
+        socket->read_size = 0;
+        return socket_send_pong( socket, data, len );
+    }
 
     case SOCKET_OPCODE_PONG:
         return socket_drain( socket );
@@ -4206,7 +4233,7 @@ static DWORD socket_receive( struct socket *socket, void *buf, DWORD len, DWORD 
                 if (!(socket->opcode & CONTROL_BIT) || (ret = handle_control_frame( socket ))
                     || socket->opcode == SOCKET_OPCODE_CLOSE) break;
             }
-            else if (ret == WSAETIMEDOUT) ret = socket_send_pong( socket );
+            else if (ret == WSAETIMEDOUT) ret = socket_send_pong( socket, NULL, 0 );
             if (ret) break;
         }
     }
