@@ -1988,6 +1988,21 @@ This is the recommended branch. What it changes, by subsystem:
   ended in FULLSCREEN without move and resize actions before, as a normal 1280x720 window with
   both in 3 of 3 runs after; fullscreen set by the window manager on a maximized window and
   Ableton Live's F11 round trip keep their results (issue 608)
+- **winex11**: a window that the window manager keeps hidden is no longer minimized. mutter
+  (GNOME) hides a decorated X11 window until its frames client, `mutter-x11-frames`, has drawn
+  the frame, and a hidden window gets IconicState; `_NET_WM_STATE_HIDDEN`, which mutter and KWin
+  set for a minimized window, is not set then. winex11 took every IconicState it had not asked
+  for as a minimize and sent `SC_MINIMIZE`. While the frames client is slow, as when it has just
+  been started, that reached the application: in a reported log the Arturia Software Center
+  2.13.0 setup (Inno Setup) answered by hiding its wizard for good, on the first start after
+  login, and the Plugin Alliance installer lost its next dialog (the `msi` entry, issue 762).
+  On a window manager that supports `_NET_WM_STATE_HIDDEN`, an IconicState without it is now
+  left to the window manager, and the driver waits for it to show the window instead of mapping
+  the window again. Measured with GNOME Shell 46 as the X11 window manager and its frames client
+  stopped for 2 s (`projects/wm-iconic-frame-765/run.sh` in the workspace): a test window that
+  hides itself on `SC_MINIMIZE`, as the Inno Setup wizard does, was gone before and is shown
+  without `SC_MINIMIZE` in 3 of 3 runs after; a minimize by mutter or by KWin still reaches the
+  application, and restoring the window after it still works (issue 765)
 - **wineserver**: hit tests and rectangle mapping work at negative screen coordinates when the
   window's DPI differs from the monitor's. `scale_dpi()` (`server/user.h`) multiplied the
   signed coordinate by an unsigned DPI, so a negative value wrapped around (−780 at 120 → 96
