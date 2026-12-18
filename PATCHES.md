@@ -3276,6 +3276,24 @@ This is the recommended branch. What it changes, by subsystem:
   this branch is built in, `opengl32` keeps the Vulkan mapping of a buffer until the buffer
   is destroyed, so the higher limit costs no address space there; a 32-bit Wine or an
   old-WoW64 build pays up to 1 GiB of the 32-bit address space for it
+- **wined3d**: the limit on persistently mapped buffer memory of a 32-bit process is not
+  applied where unmapping a buffer frees no address space. Under the new WoW64 mode
+  `opengl32` gives a buffer storage a Vulkan allocation mapped at a fixed address, or
+  pinned memory, and keeps it in place until the buffer is destroyed; above 1 GiB wined3d
+  still unmapped every buffer after use, which freed nothing, and each later
+  `NO_OVERWRITE` map of it went through the command stream and waited for it. wined3d now
+  maps and unmaps a small buffer once when the adapter is set up and looks whether its
+  address is still committed afterwards; if it is, the limit is skipped. Mesa maps through
+  client pointer ranges that an unmap can give back and keeps the limit. vatSys (PE32)
+  with four map windows, each on a Direct3D 11 device of its own, has 20 to 22 allocator
+  chunks of 64 MiB mapped (1280 to 1408 MiB), with and without the change. In 15 s with 30
+  tracks, 20 937 maps were not accelerated and the threads waited 174 726 times for the
+  command stream on `d2d1-dcomp-11.0`, now none and 209; on the 12.0-rc2 branch 20 891 and
+  64 412, now none and 411. There the 95th percentile of the gaps between frames of the
+  main map falls from 72 and 86 ms to 44 ms with 60 tracks and from 107 and 113 ms to 79
+  and 83 ms with 100 (two runs each way) at the same frame rate; on `d2d1-dcomp-11.0` the
+  frame times stay within the variation between runs. All through GLX (`UseEGL=N`), NVIDIA
+  580.196.07 (issue 764)
 - **wined3d**: the command stream flushes the GL context when it runs out of commands, on a
   device that presents through GDI. A GL driver holds what it is given until its buffer is
   full or a flush, a swap or a read asks for it; an application that issues a few hundred
