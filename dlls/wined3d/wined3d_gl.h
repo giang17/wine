@@ -330,6 +330,7 @@ void wined3d_gl_limits_get_uniform_block_range(const struct wined3d_gl_limits *g
 #define WINED3D_QUIRK_BROKEN_ARB_FOG            0x00000200
 #define WINED3D_QUIRK_NO_INDEPENDENT_BIT_DEPTHS 0x00000400
 #define WINED3D_QUIRK_SLOW_CLIENT_STORAGE       0x00000800
+#define WINED3D_QUIRK_UNMAP_KEEPS_ADDRESS     0x00001000
 
 typedef void (WINE_GLAPI *wined3d_generic_attrib_func)(GLuint idx, const void *data);
 
