@@ -2018,13 +2018,16 @@ static void update_net_wm_states( struct x11drv_win_data *data )
 /***********************************************************************
  *     read_net_wm_states
  */
-UINT get_window_net_wm_state( Display *display, Window window )
+UINT get_window_net_wm_state( Display *display, Window window, BOOL *hidden )
 {
     Atom type, *state;
     int format;
     unsigned long i, j, count, remaining;
     UINT new_state = 0;
     BOOL maximized_horz = FALSE;
+
+    /* _NET_WM_STATE_HIDDEN is the window manager's own state, never requested: reported apart from the rest */
+    *hidden = FALSE;
 
     if (!XGetWindowProperty( display, window, x11drv_atom(_NET_WM_STATE), 0,
                              65536/sizeof(CARD32), False, XA_ATOM, &type, &format, &count,
@@ -2036,6 +2039,8 @@ UINT get_window_net_wm_state( Display *display, Window window )
             {
                 if (state[i] == x11drv_atom(_NET_WM_STATE_MAXIMIZED_HORZ))
                     maximized_horz = TRUE;
+                if (state[i] == x11drv_atom(_NET_WM_STATE_HIDDEN))
+                    *hidden = TRUE;
                 for (j=0; j < NB_NET_WM_STATES; j++)
                 {
                     if (state[i] == X11DRV_Atoms[net_wm_state_atoms[j] - FIRST_XATOM])
@@ -2079,6 +2084,19 @@ static BOOL is_owned_appwindow( HWND hwnd )
     return (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_APPWINDOW) != 0;
 }
 
+/* The window manager keeps the window in IconicState for a reason of its own, not because it was
+ * minimized.  mutter hides a decorated X11 window, with IconicState, until its frames client
+ * (mutter-x11-frames) has drawn the frame; while that client is slow, as when it has just been
+ * started, the state reaches us before the window is shown.  It does the same for a window on another
+ * workspace.  It sets _NET_WM_STATE_HIDDEN only for a window that is minimized (or whose ancestor is, or
+ * in "show desktop"), as EWMH describes the state, and so does KWin for a minimized window.  Only a
+ * window manager that supports _NET_WM_STATE_HIDDEN can tell the two apart. */
+static BOOL window_is_iconic_not_minimized( struct x11drv_win_data *data )
+{
+    return data->current_state.wm_state == IconicState && data->wm_iconic && !data->wm_hidden &&
+           is_net_supported( x11drv_atom(_NET_WM_STATE_HIDDEN) );
+}
+
 static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
 {
     UINT old_state = data->pending_state.wm_state;
@@ -2091,6 +2109,16 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
     if (data->wm_state_serial && !data->current_state.wm_state != !data->pending_state.wm_state)
         return; /* another map/unmap WM_STATE update is pending, wait for it to complete */
     if (old_state == new_state) return; /* states are the same, nothing to update */
+
+    /* The window manager shows such a window by itself.  A remap would make mutter manage the window
+     * anew and wait for a new frame; the Win32 side was never minimized, there is nothing to restore. */
+    if (data->managed && MAKELONG(old_state, new_state) == MAKELONG(IconicState, NormalState) &&
+        window_is_iconic_not_minimized( data ))
+    {
+        TRACE( "window %p/%lx is kept iconic by the window manager, not minimized, waiting for it\n",
+               data->hwnd, data->whole_window );
+        return;
+    }
 
     /* When transitioning a window from IconicState to NormalState and the window is managed, go
      * through WithdrawnState. This is needed because Mutter doesn't unmap windows when making
@@ -2311,6 +2339,11 @@ static UINT window_update_client_state( struct x11drv_win_data *data )
     }
     if (!(old_style & WS_MINIMIZE) && (new_style & WS_MINIMIZE))
     {
+        if (window_is_iconic_not_minimized( data ))
+        {
+            TRACE( "window %p/%lx iconic without _NET_WM_STATE_HIDDEN, not minimized\n", data->hwnd, data->whole_window );
+            return 0;
+        }
         if ((old_style & WS_MINIMIZEBOX) && !(old_style & WS_DISABLED))
         {
             TRACE( "minimizing win %p/%lx\n", data->hwnd, data->whole_window );
@@ -2552,13 +2585,16 @@ void window_wm_state_notify( struct x11drv_win_data *data, unsigned long serial,
     UINT *desired = &data->desired_state.wm_state, *pending = &data->pending_state.wm_state, *current = &data->current_state.wm_state;
     unsigned long *expect_serial = &data->wm_state_serial;
     const char *reason = NULL, *expected, *received, *prefix;
-    UINT old_state = *current;
+    UINT old_state = *current, requested = *expect_serial ? *pending : *current;
 
     prefix = wine_dbg_sprintf( "window %p/%lx ", data->hwnd, data->whole_window );
     received = wine_dbg_sprintf( "WM_STATE %#x/%lu", value, serial );
     expected = *expect_serial ? wine_dbg_sprintf( ", expected %#x/%lu", *pending, *expect_serial ) : "";
     /* ignore Metacity/Mutter transient NormalState during WithdrawnState <-> IconicState transitions */
     if (value == NormalState && *current + *pending == IconicState) reason = "transient ";
+    /* an IconicState we did not ask for is the window manager's own, it stays so while the window is iconic */
+    if (value != IconicState) data->wm_iconic = FALSE;
+    else if (requested != IconicState) data->wm_iconic = TRUE;
 
     if (!handle_state_change( serial, expect_serial, sizeof(value), &value, desired, pending,
                               current, expected, prefix, received, reason ))
@@ -3697,6 +3733,8 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
     data->configure_serial = 0;
     data->net_wm_icon_serial = 0;
     data->wm_fullscreen = FALSE;
+    data->wm_iconic = FALSE;
+    data->wm_hidden = FALSE;
     data->fullscreen_dropped_serial = 0;
     data->reparenting = 0;
 

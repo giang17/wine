@@ -580,6 +580,7 @@ enum x11drv_atoms
     XATOM__NET_WM_STATE_ABOVE,
     XATOM__NET_WM_STATE_DEMANDS_ATTENTION,
     XATOM__NET_WM_STATE_FULLSCREEN,
+    XATOM__NET_WM_STATE_HIDDEN,
     XATOM__NET_WM_STATE_MAXIMIZED_HORZ,
     XATOM__NET_WM_STATE_MAXIMIZED_VERT,
     XATOM__NET_WM_STATE_SKIP_PAGER,
@@ -767,6 +768,8 @@ struct x11drv_win_data
     BOOL          configure_retry;     /* the pending configure request follows such a change and may be re-issued once */
     BOOL          unmaximize_retry;    /* _NET_WM_STATE_MAXIMIZED was cleared at our request, the first config the window manager sends on its own may be answered once */
     BOOL          wm_fullscreen;       /* _NET_WM_STATE_FULLSCREEN was set by the window manager on its own, not at our request */
+    BOOL          wm_iconic;           /* IconicState was set by the window manager on its own, not at our request */
+    BOOL          wm_hidden;           /* the window manager has set _NET_WM_STATE_HIDDEN */
     unsigned long fullscreen_dropped_serial; /* serial of a dropped _NET_WM_STATE request that asked for fullscreen */
     Window        map_predecessor;     /* owned WS_EX_APPWINDOW: X window of the win32 predecessor when the map was requested */
     HWND          zorder_transient_child; /* ownerless tool window above this one that update_zorder_transient() made transient for it */
@@ -807,7 +810,7 @@ extern BOOL is_net_supported( Atom atom );
 extern Window init_clip_window(void);
 extern void window_set_user_time( struct x11drv_win_data *data, Time time, BOOL init );
 extern void window_clear_padding( struct x11drv_win_data *data );
-extern UINT get_window_net_wm_state( Display *display, Window window );
+extern UINT get_window_net_wm_state( Display *display, Window window, BOOL *hidden );
 extern void make_window_embedded( struct x11drv_win_data *data );
 extern void window_flush_wm_state_update( HWND hwnd );
 extern Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *visual, Colormap colormap,
