@@ -225,7 +225,7 @@ struct gdi_dc_funcs
 };
 
 /* increment this when you change the DC function table */
-#define WINE_GDI_DRIVER_VERSION 111
+#define WINE_GDI_DRIVER_VERSION 113
 
 #define GDI_PRIORITY_NULL_DRV        0  /* null driver */
 #define GDI_PRIORITY_FONT_DRV      100  /* any font driver */
@@ -268,6 +268,10 @@ struct client_surface_funcs
     void (*present)( struct client_surface *surface, HDC hdc );
     /* try to set the client surface color space directly for vulkan pass-through */
     BOOL (*set_color_space)( struct client_surface *surface, VkColorSpaceKHR color_space );
+    /* optional: let present() of an offscreen surface wait until the frame has reached the client window;
+     * called from render thread without the surfaces lock, before (presented = FALSE) and after
+     * (presented = TRUE) the host present */
+    void (*wait)( struct client_surface *surface, BOOL presented );
 };
 
 struct client_surface
@@ -292,6 +296,7 @@ W32KAPI void client_surface_release( struct client_surface *surface );
 W32KAPI void client_surface_present( struct client_surface *surface );
 W32KAPI void update_client_surfaces( HWND hwnd );
 W32KAPI void detach_client_surfaces( HWND hwnd );
+W32KAPI BOOL window_compose_layered_windows( HWND hwnd, HDC hdc );
 
 static inline const char *debugstr_client_surface( struct client_surface *surface )
 {
@@ -420,6 +425,7 @@ struct user_driver_funcs
     void    (*pDestroyWindow)(HWND);
     void    (*pFlashWindowEx)(FLASHWINFO*);
     void    (*pGetDC)(HDC,HWND,HWND,const RECT *,const RECT *,DWORD);
+    void    (*pFlushDisplay)(void);
     BOOL    (*pProcessEvents)(DWORD);
     void    (*pReleaseDC)(HWND,HDC);
     BOOL    (*pScrollDC)(HDC,INT,INT,HRGN);
@@ -454,6 +460,9 @@ struct user_driver_funcs
     UINT    (*pOpenGLInit)(UINT,const struct opengl_funcs *,const struct opengl_driver_funcs **);
     /* thread management */
     void    (*pThreadDetach)(void);
+    /* raw input: the calling thread's process has (TRUE) or no longer has (FALSE) the keyboard
+     * registered with RIDEV_INPUTSINK, so it wants keys while none of its windows is active */
+    void    (*pSetRawKeyboardSink)(BOOL);
 };
 
 W32KAPI void __wine_set_user_driver( const struct user_driver_funcs *funcs, UINT version );

@@ -916,6 +916,110 @@ static void test_track(void)
     DestroyWindow(parent);
 }
 
+static void test_track_hide(void)
+{
+    static WCHAR text1[] = L"text 1", text2[] = L"text 2";
+    static WCHAR long_text[] = L"a text that is longer than the others", empty_text[] = L"";
+    TTTOOLINFOW info = { 0 }, info1 = { 0 }, info2;
+    HWND parent, tt;
+    LRESULT res;
+    RECT rect;
+    int width;
+
+    parent = CreateWindowExW(0, WC_STATICW, NULL, WS_CAPTION | WS_VISIBLE,
+            50, 50, 300, 300, NULL, NULL, NULL, 0);
+    ok(parent != NULL, "creation of parent window failed\n");
+
+    tt = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, TTS_NOPREFIX | TTS_ALWAYSTIP,
+            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+            parent, NULL, GetModuleHandleW(NULL), 0);
+    ok(tt != NULL, "creation of tooltip window failed\n");
+
+    info1.cbSize = TTTOOLINFOW_V1_SIZE;
+    info1.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+    info1.hwnd = parent;
+    info1.hinst = GetModuleHandleW(NULL);
+    info1.lpszText = text1;
+    info1.uId = 1;
+    info2 = info1;
+    info2.lpszText = text2;
+    info2.uId = 2;
+
+    res = SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&info1);
+    ok(res, "adding the tool to the tooltip failed\n");
+    res = SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&info2);
+    ok(res, "adding the tool to the tooltip failed\n");
+    SendMessageW(tt, TTM_TRACKPOSITION, 0, MAKELPARAM(10, 10));
+
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+
+    /* Deactivating the tooltip hides it and ends the tracking. */
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+    info.cbSize = TTTOOLINFOW_V1_SIZE;
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, (LPARAM)&info);
+    ok(res, "Expected a current tool.\n");
+    ok(info.uId == 2, "Got unexpected id %Iu.\n", info.uId);
+
+    /* A new text of the tracked tool is shown at once. */
+    GetWindowRect(tt, &rect);
+    width = rect.right - rect.left;
+    info = info2;
+    info.lpszText = long_text;
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    GetWindowRect(tt, &rect);
+    ok(rect.right - rect.left > width, "Got unexpected width %ld, was %d.\n", rect.right - rect.left, width);
+    SendMessageW(tt, TTM_SETTOOLINFOW, 0, (LPARAM)&info2);
+    GetWindowRect(tt, &rect);
+    ok(rect.right - rect.left == width, "Got unexpected width %ld, expected %d.\n", rect.right - rect.left, width);
+
+    /* Without a text it is hidden and the tracking ends. */
+    info.lpszText = empty_text;
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+    flush_events(500); /* version 6 fades out */
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info2);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+
+    SendMessageW(tt, TTM_ACTIVATE, FALSE, 0);
+    flush_events(500); /* version 6 fades out */
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    res = SendMessageW(tt, TTM_GETCURRENTTOOLW, 0, 0);
+    ok(!res, "Got unexpected result %Id.\n", res);
+    SendMessageW(tt, TTM_ACTIVATE, TRUE, 0);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+
+    /* A deactivated tooltip is not shown. */
+    SendMessageW(tt, TTM_ACTIVATE, FALSE, 0);
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    SendMessageW(tt, TTM_ACTIVATE, TRUE, 0);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+
+    /* Deleting another tool keeps the tracking tooltip. */
+    SendMessageW(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&info2);
+    ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+    SendMessageW(tt, TTM_DELTOOLW, 0, (LPARAM)&info1);
+    ok(IsWindowVisible(tt), "Expected a visible tooltip.\n");
+
+    /* Deleting the tracked tool hides it. */
+    SendMessageW(tt, TTM_DELTOOLW, 0, (LPARAM)&info2);
+    ok(!IsWindowVisible(tt), "Expected a hidden tooltip.\n");
+    res = SendMessageW(tt, TTM_GETTOOLCOUNT, 0, 0);
+    ok(!res, "Got unexpected tool count %Id.\n", res);
+
+    DestroyWindow(tt);
+    DestroyWindow(parent);
+}
+
 static LRESULT CALLBACK info_wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch(msg) {
@@ -1468,6 +1572,7 @@ START_TEST(tooltips)
     test_longtextA();
     test_longtextW();
     test_track();
+    test_track_hide();
     test_setinfo(FALSE);
     test_margin();
     test_TTM_ADDTOOL(FALSE);
@@ -1481,6 +1586,7 @@ START_TEST(tooltips)
     test_customdraw();
     test_longtextW();
     test_track();
+    test_track_hide();
     test_setinfo(TRUE);
     test_margin();
     test_TTM_ADDTOOL(TRUE);

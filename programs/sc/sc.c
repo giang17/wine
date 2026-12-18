@@ -205,6 +205,19 @@ static BOOL parse_failure_params( int argc, const WCHAR *argv[], SERVICE_FAILURE
     return TRUE;
 }
 
+static void enable_shutdown_privilege( void )
+{
+    TOKEN_PRIVILEGES privs;
+    HANDLE token;
+
+    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token )) return;
+    privs.PrivilegeCount = 1;
+    privs.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (LookupPrivilegeValueW( NULL, L"SeShutdownPrivilege", &privs.Privileges[0].Luid ))
+        AdjustTokenPrivileges( token, FALSE, &privs, 0, NULL, NULL );
+    CloseHandle( token );
+}
+
 static void usage( void )
 {
     WINE_MESSAGE( "Usage: sc command servicename [parameter= value ...]\n" );
@@ -342,12 +355,14 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
     }
     else if (!wcsicmp( argv[1], L"failure" ))
     {
-        service = OpenServiceW( manager, argv[2], SERVICE_CHANGE_CONFIG );
+        /* a restart action needs SERVICE_START, a reboot action the shutdown privilege */
+        service = OpenServiceW( manager, argv[2], SERVICE_CHANGE_CONFIG | SERVICE_START );
         if (service)
         {
             SERVICE_FAILURE_ACTIONSW sfa;
             if (parse_failure_params( argc - 3, argv + 3, &sfa ))
             {
+                enable_shutdown_privilege();
                 if (!ChangeServiceConfig2W( service, SERVICE_CONFIG_FAILURE_ACTIONS, &sfa ))
                 {
                     ret = GetLastError();

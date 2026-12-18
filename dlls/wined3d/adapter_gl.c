@@ -862,6 +862,64 @@ static BOOL match_no_independent_bit_depths(const struct wined3d_gl_info *gl_inf
     return status != GL_FRAMEBUFFER_COMPLETE;
 }
 
+/* Context activation is done by the caller. */
+static BOOL match_slow_client_storage(const struct wined3d_gl_info *gl_info,
+        struct wined3d_caps_gl_ctx *ctx, const char *gl_renderer, enum wined3d_gl_vendor gl_vendor,
+        enum wined3d_pci_vendor card_vendor, enum wined3d_pci_device device)
+{
+    /* A draw takes about 0.6 us more on the GPU for each vertex attribute that
+     * glVertexAttribPointer() has pointed into a buffer with
+     * GL_CLIENT_STORAGE_BIT. The buffer is in system memory either way.
+     *
+     * Under WoW64 opengl32 allocates the storage through Vulkan. The OpenGL
+     * driver doesn't see the flag then, and without it the storage would go to
+     * the part of the video memory that the CPU can map, which may be as small
+     * as 256 MiB for all processes. */
+    return gl_vendor == GL_VENDOR_NVIDIA && sizeof(void *) >= sizeof(uint64_t);
+}
+
+/* Context activation is done by the caller. */
+static BOOL match_unmap_keeps_address(const struct wined3d_gl_info *gl_info,
+        struct wined3d_caps_gl_ctx *ctx, const char *gl_renderer, enum wined3d_gl_vendor gl_vendor,
+        enum wined3d_pci_vendor card_vendor, enum wined3d_pci_device device)
+{
+    /* MAX_PERSISTENT_MAPPED_BYTES bounds the address space that mapped buffers
+     * take in a 32-bit process. Under WoW64 opengl32 may give a buffer storage
+     * memory that keeps its place in the address space until the buffer is
+     * destroyed (a Vulkan allocation mapped at a fixed address, or pinned
+     * memory). Unmapping such a buffer frees nothing, while every later map of
+     * it goes through the command stream.
+     *
+     * Mesa maps through client pointer ranges, which an unmap can give back;
+     * the limit stays in place there. */
+    static const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    static const GLsizeiptr size = 0x10000;
+    MEMORY_BASIC_INFORMATION info;
+    BOOL ret = FALSE;
+    GLuint id;
+    void *ptr;
+
+    if (sizeof(void *) >= sizeof(uint64_t) || gl_vendor == GL_VENDOR_MESA
+            || !gl_info->supported[ARB_BUFFER_STORAGE])
+        return FALSE;
+
+    while (gl_info->gl_ops.gl.p_glGetError());
+    GL_EXTCALL(glGenBuffers(1, &id));
+    GL_EXTCALL(glBindBuffer(GL_ARRAY_BUFFER, id));
+    GL_EXTCALL(glBufferStorage(GL_ARRAY_BUFFER, size, NULL, flags));
+    if ((ptr = GL_EXTCALL(glMapBufferRange(GL_ARRAY_BUFFER, 0, size, flags))))
+    {
+        GL_EXTCALL(glUnmapBuffer(GL_ARRAY_BUFFER));
+        ret = VirtualQuery(ptr, &info, sizeof(info)) && info.State == MEM_COMMIT;
+    }
+    GL_EXTCALL(glBindBuffer(GL_ARRAY_BUFFER, 0));
+    GL_EXTCALL(glDeleteBuffers(1, &id));
+    while (gl_info->gl_ops.gl.p_glGetError());
+
+    TRACE("Mapped at %p, %s after the unmap.\n", ptr, ret ? "still committed" : "not committed");
+    return ret;
+}
+
 static void quirk_apple_glsl_constants(struct wined3d_gl_info *gl_info)
 {
     /* MacOS needs uniforms for relative addressing offsets. This can
@@ -987,6 +1045,16 @@ static void quirk_broken_viewport_subpixel_bits(struct wined3d_gl_info *gl_info)
 static void quirk_no_independent_bit_depths(struct wined3d_gl_info *gl_info)
 {
     gl_info->quirks |= WINED3D_QUIRK_NO_INDEPENDENT_BIT_DEPTHS;
+}
+
+static void quirk_slow_client_storage(struct wined3d_gl_info *gl_info)
+{
+    gl_info->quirks |= WINED3D_QUIRK_SLOW_CLIENT_STORAGE;
+}
+
+static void quirk_unmap_keeps_address(struct wined3d_gl_info *gl_info)
+{
+    gl_info->quirks |= WINED3D_QUIRK_UNMAP_KEEPS_ADDRESS;
 }
 
 static const struct wined3d_gpu_description *query_gpu_description(const struct wined3d_gl_info *gl_info,
@@ -1115,6 +1183,16 @@ static void fixup_extensions(struct wined3d_gl_info *gl_info, struct wined3d_cap
             match_no_independent_bit_depths,
             quirk_no_independent_bit_depths,
             "No support for MRT with independent bit depths"
+        },
+        {
+            match_slow_client_storage,
+            quirk_slow_client_storage,
+            "NVIDIA slow client storage"
+        },
+        {
+            match_unmap_keeps_address,
+            quirk_unmap_keeps_address,
+            "Unmapping a buffer keeps its address space"
         },
     };
 
@@ -3954,8 +4032,8 @@ static void wined3d_adapter_init_fb_cfgs(struct wined3d_adapter_gl *adapter_gl, 
     {
         UINT attrib_count = 0;
         GLint cfg_count;
-        int attribs[12];
-        int values[12];
+        int attribs[13];
+        int values[13];
         int attribute;
 
         attribute = WGL_NUMBER_PIXEL_FORMATS_ARB;
@@ -3974,6 +4052,8 @@ static void wined3d_adapter_init_fb_cfgs(struct wined3d_adapter_gl *adapter_gl, 
         attribs[attrib_count++] = WGL_DOUBLE_BUFFER_ARB;
         attribs[attrib_count++] = WGL_AUX_BUFFERS_ARB;
         attribs[attrib_count++] = WGL_SWAP_METHOD_ARB;
+        /* issue-250: winex11 sets this on ARGB-visual formats (WINE_ARGB_PIXFMT=1). */
+        attribs[attrib_count++] = WGL_TRANSPARENT_ARB;
 
         for (i = 0, adapter_gl->pixel_format_count = 0; i < cfg_count; ++i)
         {
@@ -3995,6 +4075,7 @@ static void wined3d_adapter_init_fb_cfgs(struct wined3d_adapter_gl *adapter_gl, 
             cfg->doubleBuffer = values[9];
             cfg->auxBuffers = values[10];
             cfg->swap_method = values[11];
+            cfg->transparent = values[12];
 
             cfg->numSamples = 0;
             /* Check multisample support. */
@@ -4390,8 +4471,22 @@ static bool adapter_gl_alloc_bo(struct wined3d_device *device, struct wined3d_re
         flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_CLIENT_STORAGE_BIT;
     }
 
-    if (!(bo_gl = malloc(sizeof(*bo_gl))))
-        return false;
+    /* Try to recycle a bo_gl struct from the free pool. */
+    wined3d_device_bo_map_lock(device);
+    if (device->bo_gl_free_pool)
+    {
+        bo_gl = CONTAINING_RECORD(device->bo_gl_free_pool, struct wined3d_bo_gl, b);
+        device->bo_gl_free_pool = (struct wined3d_bo *)bo_gl->b.map_ptr;
+        --device->bo_gl_free_pool_count;
+        wined3d_device_bo_map_unlock(device);
+        memset(bo_gl, 0, sizeof(*bo_gl));
+    }
+    else
+    {
+        wined3d_device_bo_map_unlock(device);
+        if (!(bo_gl = malloc(sizeof(*bo_gl))))
+            return false;
+    }
 
     if (!(wined3d_device_gl_create_bo(device_gl, NULL, size, binding, usage, coherent, flags, bo_gl)))
     {

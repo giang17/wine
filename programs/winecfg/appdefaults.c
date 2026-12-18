@@ -46,12 +46,17 @@ struct win_version
     WORD         wServicePackMajor;
     WORD         wServicePackMinor;
     const WCHAR *szProductType;
+    const WCHAR *szDisplayVersion;
+    const WCHAR *szReleaseId;
 };
 
 static const struct win_version win_versions[] =
 {
-    { L"win11",     L"Windows 11",      L"6.3", 10,  0, 22000,  588, VER_PLATFORM_WIN32_NT, L"", 0, 0, L"WinNT"},
-    { L"win10",     L"Windows 10",      L"6.3", 10,  0, 19045, 5796, VER_PLATFORM_WIN32_NT, L"", 0, 0, L"WinNT"},
+    /* DisplayVersion and ReleaseId: the Windows 10 values are those of 22H2,
+     * which wine.inf installs; Windows 11 21H2 has its own display version
+     * and the same release ID.  The other versions get neither. */
+    { L"win11",     L"Windows 11",      L"6.3", 10,  0, 22000,  588, VER_PLATFORM_WIN32_NT, L"", 0, 0, L"WinNT", L"21H2", L"2009"},
+    { L"win10",     L"Windows 10",      L"6.3", 10,  0, 19045, 5796, VER_PLATFORM_WIN32_NT, L"", 0, 0, L"WinNT", L"22H2", L"2009"},
     { L"win81",     L"Windows 8.1",     NULL,    6,  3,  9600,    0, VER_PLATFORM_WIN32_NT, L"", 0, 0, L"WinNT"},
     { L"win8",      L"Windows 8",       NULL,    6,  2,  9200,    0, VER_PLATFORM_WIN32_NT, L"", 0, 0, L"WinNT"},
     { L"win2008r2", L"Windows 2008 R2", NULL,    6,  1,  7601,    0, VER_PLATFORM_WIN32_NT, L"Service Pack 1", 1, 0, L"ServerNT"},
@@ -437,6 +442,8 @@ static void set_winver(const struct win_version *version)
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"CurrentBuildNumber", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"ProductName", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"UBR", NULL);
+            set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"DisplayVersion", NULL);
+            set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"ReleaseId", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyProdNT, L"ProductType", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyWindNT, L"CSDVersion", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyEnvNT, L"OS", NULL);
@@ -461,8 +468,20 @@ static void set_winver(const struct win_version *version)
             swprintf(buffer, ARRAY_SIZE(buffer), L"%d", version->dwBuildNumber);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"CurrentBuild", buffer);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"CurrentBuildNumber", buffer);
-            swprintf(buffer, ARRAY_SIZE(buffer), L"Microsoft %s", version->szDescription);
+            /* Since Vista the NT ProductName has no "Microsoft" prefix (Windows 10
+             * 22H2: "Windows 10 Education"; "Microsoft Windows 10 Education" is the
+             * WMI caption), and installers test it with a prefix match on
+             * "Windows 10".  Windows 10 gets the value wine.inf installs, so that
+             * choosing it here restores the state of a fresh prefix. */
+            if (!wcscmp(version->szVersion, L"win10"))
+                swprintf(buffer, ARRAY_SIZE(buffer), L"Windows 10 Pro");
+            else if (version->dwMajorVersion >= 6)
+                swprintf(buffer, ARRAY_SIZE(buffer), L"%s", version->szDescription);
+            else
+                swprintf(buffer, ARRAY_SIZE(buffer), L"Microsoft %s", version->szDescription);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"ProductName", buffer);
+            set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"DisplayVersion", version->szDisplayVersion);
+            set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"ReleaseId", version->szReleaseId);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyProdNT, L"ProductType", version->szProductType);
             set_reg_key_dword(HKEY_LOCAL_MACHINE, szKeyWindNT, L"CSDVersion",
                                 MAKEWORD( version->wServicePackMinor,
@@ -482,6 +501,8 @@ static void set_winver(const struct win_version *version)
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"CurrentBuildNumber", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"ProductName", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"UBR", NULL);
+            set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"DisplayVersion", NULL);
+            set_reg_key(HKEY_LOCAL_MACHINE, szKeyNT, L"ReleaseId", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyProdNT, L"ProductType", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyWindNT, L"CSDVersion", NULL);
             set_reg_key(HKEY_LOCAL_MACHINE, szKeyEnvNT, L"OS", NULL);

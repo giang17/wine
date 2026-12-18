@@ -6,6 +6,8 @@ VER_FILEDESCRIPTION_STR = "Wine MSXML 3.0"
 VER_PRODUCTVERSION      = 8,110,7601,24402
 VER_OLESELFREGISTER     = 1
 
+DELAYIMPORTS = combase
+
 SOURCES = \
 	attribute.c \
 	bsc.c \
@@ -41,6 +43,7 @@ SOURCES = \
 	stylesheet.c \
 	text.c \
 	uuid.c \
+	winrt.c \
 	xdr.c \
 	xmldoc.c \
 	xmlparser.c \

@@ -57,7 +57,7 @@ static inline NTSTATUS nsi_enumerate_all( UINT unk, UINT unk2, const NPI_MODULEI
     return status;
 }
 
-BOOL convert_luid_to_unix_name( const NET_LUID *luid, const char **unix_name );
+BOOL convert_luid_to_unix_name( const NET_LUID *luid, char *unix_name );
 BOOL convert_unix_name_to_luid( const char *unix_name, NET_LUID *luid );
 
 static inline BOOL convert_luid_to_index( const NET_LUID *luid, UINT *index )

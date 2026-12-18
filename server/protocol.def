@@ -1041,6 +1041,7 @@ typedef volatile struct
     unsigned int         changed_bits;     /* changed wakeup bits */
     unsigned int         internal_bits;    /* internal queue bits */
     int                  hooks_count[NB_HOOKS];  /* active hooks count */
+    unsigned int         hooks_serial;     /* hooks update counter */
 } queue_shm_t;
 
 typedef volatile struct
@@ -2680,7 +2681,7 @@ enum message_type
     user_handle_t  owner;       /* owner window */
     atom_t         atom;        /* class atom */
     mod_handle_t   class_instance; /* class module instance */
-    unsigned int   dpi_context; /* thread DPI context */
+    unsigned int   dpi_context; /* thread DPI context, NTUSER_DPI_CONTEXT_FLAG_PROCESS: process awareness still unset */
     unsigned int   ansi;        /* window created as ansi */
     unsigned int   dpi;         /* initial monitor DPI */
     struct ratio   scale;       /* initial monitor scale ratio */
@@ -2845,6 +2846,9 @@ enum message_type
 @END
 #define SET_WINPOS_PAINT_SURFACE    0x01  /* window has a paintable surface */
 #define SET_WINPOS_PIXEL_FORMAT     0x02  /* window has a custom pixel format */
+#define SET_WINPOS_LAYERED_BITMAP   0x04  /* child window shown as a bitmap composed over the top-level surface */
+#define SET_WINPOS_PRESENT_COPY     0x200 /* window presents by copying an offscreen client window into its top-level */
+#define SET_WINPOS_PRESENT_COVERED  0x400 /* (get_visible_region reply only) an ancestor presents by copy over the window */
 
 /* Get the window and client rectangles of a window */
 @REQ(get_window_rectangles)
@@ -4031,6 +4035,37 @@ struct handle_info
 @END
 
 
+/* Set the bitmap that a child window shows through UpdateLayeredWindow() */
+@REQ(set_window_layered_bitmap)
+    user_handle_t  handle;        /* handle to the window */
+    obj_handle_t   mapping;       /* section holding the pixels (32 bpp, top-down), 0 for none */
+    int            width;         /* width of the bitmap */
+    int            height;        /* height of the bitmap */
+    unsigned int   flags;         /* ULW_* flags */
+    unsigned int   color_key;     /* color key */
+    unsigned int   blend;         /* blend function */
+@END
+
+
+/* Retrieve the bitmap that a child window of another process shows below a top-level
+ * window of the calling process */
+@REQ(get_window_layered_bitmap)
+    user_handle_t  handle;        /* handle to the window */
+    unsigned int   serial;        /* serial of the section that the caller has */
+@REPLY
+    obj_handle_t   mapping;       /* handle to the section if the caller has another one */
+    unsigned int   serial;        /* serial of the section */
+    int            width;         /* width of the bitmap */
+    int            height;        /* height of the bitmap */
+    unsigned int   flags;         /* ULW_* flags */
+    unsigned int   color_key;     /* color key */
+    unsigned int   blend;         /* blend function */
+    user_handle_t  parent;        /* parent window */
+    struct rectangle window;      /* window rectangle (relative to the parent client area) */
+    int            visible;       /* is the window itself visible? */
+@END
+
+
 /* Allocate an arbitrary user handle */
 @REQ(alloc_user_handle)
     unsigned short type;          /* user object type */
@@ -4374,4 +4409,10 @@ struct fd_desc
     VARARG(obj_attr,object_attributes); /* object attributes */
 @REPLY
     obj_handle_t        handle;         /* handle to the ALPC port */
+@END
+
+
+/* Set the process DPI awareness context: windows created while it was unset take it */
+@REQ(set_process_dpi_awareness)
+    unsigned int   dpi_context; /* process DPI awareness context */
 @END

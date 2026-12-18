@@ -1025,6 +1025,7 @@ typedef volatile struct
     unsigned int         changed_bits;
     unsigned int         internal_bits;
     int                  hooks_count[NB_HOOKS];
+    unsigned int         hooks_serial;
 } queue_shm_t;
 
 typedef volatile struct
@@ -3802,6 +3803,9 @@ struct set_window_pos_reply
 };
 #define SET_WINPOS_PAINT_SURFACE    0x01
 #define SET_WINPOS_PIXEL_FORMAT     0x02
+#define SET_WINPOS_LAYERED_BITMAP   0x04
+#define SET_WINPOS_PRESENT_COPY     0x200
+#define SET_WINPOS_PRESENT_COVERED  0x400
 
 
 struct get_window_rectangles_request
@@ -5717,6 +5721,50 @@ struct set_window_layered_info_reply
 
 
 
+struct set_window_layered_bitmap_request
+{
+    struct request_header __header;
+    user_handle_t  handle;
+    obj_handle_t   mapping;
+    int            width;
+    int            height;
+    unsigned int   flags;
+    unsigned int   color_key;
+    unsigned int   blend;
+};
+struct set_window_layered_bitmap_reply
+{
+    struct reply_header __header;
+};
+
+
+/* Retrieve the bitmap that a child window of another process shows below a top-level
+ * window of the calling process */
+struct get_window_layered_bitmap_request
+{
+    struct request_header __header;
+    user_handle_t  handle;
+    unsigned int   serial;
+    char __pad_20[4];
+};
+struct get_window_layered_bitmap_reply
+{
+    struct reply_header __header;
+    obj_handle_t   mapping;
+    unsigned int   serial;
+    int            width;
+    int            height;
+    unsigned int   flags;
+    unsigned int   color_key;
+    unsigned int   blend;
+    user_handle_t  parent;
+    struct rectangle window;
+    int            visible;
+    char __pad_60[4];
+};
+
+
+
 struct alloc_user_handle_request
 {
     struct request_header __header;
@@ -6269,6 +6317,18 @@ struct alpc_create_port_reply
 };
 
 
+
+struct set_process_dpi_awareness_request
+{
+    struct request_header __header;
+    unsigned int   dpi_context;
+};
+struct set_process_dpi_awareness_reply
+{
+    struct reply_header __header;
+};
+
+
 enum request
 {
     REQ_new_process,
@@ -6546,6 +6606,8 @@ enum request
     REQ_set_fd_name_info,
     REQ_get_window_layered_info,
     REQ_set_window_layered_info,
+    REQ_set_window_layered_bitmap,
+    REQ_get_window_layered_bitmap,
     REQ_alloc_user_handle,
     REQ_free_user_handle,
     REQ_set_cursor,
@@ -6578,6 +6640,7 @@ enum request
     REQ_d3dkmt_sync_wait,
     REQ_d3dkmt_sync_signal,
     REQ_alpc_create_port,
+    REQ_set_process_dpi_awareness,
     REQ_NB_REQUESTS
 };
 
@@ -6860,6 +6923,8 @@ union generic_request
     struct set_fd_name_info_request set_fd_name_info_request;
     struct get_window_layered_info_request get_window_layered_info_request;
     struct set_window_layered_info_request set_window_layered_info_request;
+    struct set_window_layered_bitmap_request set_window_layered_bitmap_request;
+    struct get_window_layered_bitmap_request get_window_layered_bitmap_request;
     struct alloc_user_handle_request alloc_user_handle_request;
     struct free_user_handle_request free_user_handle_request;
     struct set_cursor_request set_cursor_request;
@@ -6892,6 +6957,7 @@ union generic_request
     struct d3dkmt_sync_wait_request d3dkmt_sync_wait_request;
     struct d3dkmt_sync_signal_request d3dkmt_sync_signal_request;
     struct alpc_create_port_request alpc_create_port_request;
+    struct set_process_dpi_awareness_request set_process_dpi_awareness_request;
 };
 union generic_reply
 {
@@ -7172,6 +7238,8 @@ union generic_reply
     struct set_fd_name_info_reply set_fd_name_info_reply;
     struct get_window_layered_info_reply get_window_layered_info_reply;
     struct set_window_layered_info_reply set_window_layered_info_reply;
+    struct set_window_layered_bitmap_reply set_window_layered_bitmap_reply;
+    struct get_window_layered_bitmap_reply get_window_layered_bitmap_reply;
     struct alloc_user_handle_reply alloc_user_handle_reply;
     struct free_user_handle_reply free_user_handle_reply;
     struct set_cursor_reply set_cursor_reply;
@@ -7204,8 +7272,9 @@ union generic_reply
     struct d3dkmt_sync_wait_reply d3dkmt_sync_wait_reply;
     struct d3dkmt_sync_signal_reply d3dkmt_sync_signal_reply;
     struct alpc_create_port_reply alpc_create_port_reply;
+    struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 993
+#define SERVER_PROTOCOL_VERSION 995
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

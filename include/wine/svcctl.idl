@@ -164,6 +164,35 @@ typedef struct _SERVICE_PRESHUTDOWN_INFO {
     DWORD dwPreshutdownTimeout;
 } SERVICE_PRESHUTDOWN_INFO,*LPSERVICE_PRESHUTDOWN_INFO;
 
+typedef struct _SERVICE_TRIGGER_SPECIFIC_DATA_ITEM {
+    DWORD dwDataType;
+    DWORD cbData;
+    [size_is(cbData)] BYTE *pData;
+} SERVICE_TRIGGER_SPECIFIC_DATA_ITEM,*PSERVICE_TRIGGER_SPECIFIC_DATA_ITEM;
+
+typedef struct _SERVICE_TRIGGER {
+    DWORD dwTriggerType;
+    DWORD dwAction;
+    GUID *pTriggerSubtype;
+    DWORD cDataItems;
+    [size_is(cDataItems)] SERVICE_TRIGGER_SPECIFIC_DATA_ITEM *pDataItems;
+} SERVICE_TRIGGER,*PSERVICE_TRIGGER;
+
+typedef struct _SERVICE_TRIGGER_INFO {
+    DWORD cTriggers;
+    [size_is(cTriggers)] SERVICE_TRIGGER *pTriggers;
+    BYTE *pReserved;
+} SERVICE_TRIGGER_INFO,*PSERVICE_TRIGGER_INFO;
+
+typedef struct _SERVICE_PREFERRED_NODE_INFO {
+    USHORT usPreferredNode;
+    BOOLEAN fDelete;
+} SERVICE_PREFERRED_NODE_INFO,*LPSERVICE_PREFERRED_NODE_INFO;
+
+typedef struct _SERVICE_LAUNCH_PROTECTED_INFO {
+    DWORD dwLaunchProtected;
+} SERVICE_LAUNCH_PROTECTED_INFO,*PSERVICE_LAUNCH_PROTECTED_INFO;
+
 #define SERVICE_CONFIG_DESCRIPTION              1
 #define SERVICE_CONFIG_FAILURE_ACTIONS          2
 #define SERVICE_CONFIG_DELAYED_AUTO_START_INFO  3
@@ -171,6 +200,9 @@ typedef struct _SERVICE_PRESHUTDOWN_INFO {
 #define SERVICE_CONFIG_SERVICE_SID_INFO         5
 #define SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO 6
 #define SERVICE_CONFIG_PRESHUTDOWN_INFO         7
+#define SERVICE_CONFIG_TRIGGER_INFO             8
+#define SERVICE_CONFIG_PREFERRED_NODE           9
+#define SERVICE_CONFIG_LAUNCH_PROTECTED         12
 
 #define SERVICE_NOTIFY_STATUS_CHANGE_1          1
 #define SERVICE_NOTIFY_STATUS_CHANGE_2          2
@@ -235,6 +267,34 @@ struct service_description
     WCHAR  description[1];
 };
 
+/* SERVICE_CONFIG_FAILURE_ACTIONS as svcctl_QueryServiceConfig2W returns it: the strings follow
+ * the actions, reboot_msg and command are their offsets from the start (0 = not set) */
+struct service_failure_actions
+{
+    DWORD     reset_period;
+    DWORD     reboot_msg;
+    DWORD     command;
+    DWORD     count;
+    SC_ACTION actions[1];
+};
+
+/* SERVICE_CONFIG_TRIGGER_INFO as svcctl_QueryServiceConfig2W returns it: a DWORD with the number of
+ * triggers, then for each trigger a struct service_trigger followed by its data items, each of them a
+ * struct service_trigger_item followed by its data. Nothing is aligned. */
+struct service_trigger
+{
+    DWORD type;
+    DWORD action;
+    GUID  subtype;
+    DWORD item_count;
+};
+
+struct service_trigger_item
+{
+    DWORD type;
+    DWORD size;
+};
+
 typedef struct _SERVICE_RPC_REQUIRED_PRIVILEGES_INFO {
     DWORD cbRequiredPrivileges;
     [size_is(cbRequiredPrivileges)] BYTE *pRequiredPrivileges;
@@ -250,6 +310,9 @@ typedef struct _SC_RPC_CONFIG_INFOW {
         [case(SERVICE_CONFIG_SERVICE_SID_INFO)] SERVICE_SID_INFO *sid;
         [case(SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)] SERVICE_RPC_REQUIRED_PRIVILEGES_INFO *privinfo;
         [case(SERVICE_CONFIG_PRESHUTDOWN_INFO)] SERVICE_PRESHUTDOWN_INFO *preshutdown;
+        [case(SERVICE_CONFIG_TRIGGER_INFO)] SERVICE_TRIGGER_INFO *triggers;
+        [case(SERVICE_CONFIG_PREFERRED_NODE)] SERVICE_PREFERRED_NODE_INFO *node;
+        [case(SERVICE_CONFIG_LAUNCH_PROTECTED)] SERVICE_LAUNCH_PROTECTED_INFO *launch_protected;
     };
 } SC_RPC_CONFIG_INFOW;
 
@@ -263,6 +326,9 @@ typedef struct _SC_RPC_CONFIG_INFOA {
         [case(SERVICE_CONFIG_SERVICE_SID_INFO)] SERVICE_SID_INFO *sid;
         [case(SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)] SERVICE_RPC_REQUIRED_PRIVILEGES_INFO *privinfo;
         [case(SERVICE_CONFIG_PRESHUTDOWN_INFO)] SERVICE_PRESHUTDOWN_INFO *preshutdown;
+        [case(SERVICE_CONFIG_TRIGGER_INFO)] SERVICE_TRIGGER_INFO *triggers;
+        [case(SERVICE_CONFIG_PREFERRED_NODE)] SERVICE_PREFERRED_NODE_INFO *node;
+        [case(SERVICE_CONFIG_LAUNCH_PROTECTED)] SERVICE_LAUNCH_PROTECTED_INFO *launch_protected;
     };
 } SC_RPC_CONFIG_INFOA;
 

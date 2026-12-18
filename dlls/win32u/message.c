@@ -1723,6 +1723,16 @@ size_t user_message_size( HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
     case WM_MEASUREITEM:
         size = sizeof(MEASUREITEMSTRUCT);
         break;
+    case WM_UAHMEASUREMENUITEM:
+        size = sizeof(struct uah_measure_menu_item);
+        break;
+    case WM_UAHDRAWMENU:
+    case WM_UAHINITMENU:
+        size = sizeof(struct uah_menu);
+        break;
+    case WM_UAHDRAWMENUITEM:
+        size = sizeof(struct uah_draw_menu_item);
+        break;
     case WM_DELETEITEM:
         size = sizeof(DELETEITEMSTRUCT);
         break;
@@ -2032,6 +2042,9 @@ static void copy_user_result( void *buffer, size_t size, LRESULT result, UINT me
     case WM_MEASUREITEM:
         copy_size = sizeof(MEASUREITEMSTRUCT);
         break;
+    case WM_UAHMEASUREMENUITEM:
+        copy_size = sizeof(struct uah_measure_menu_item);
+        break;
     case WM_WINDOWPOSCHANGING:
         copy_size = sizeof(WINDOWPOS);
         break;
@@ -2236,6 +2249,11 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         if (!user_driver->pGetWindowStateUpdates( hwnd, &state_cmd, &swp_flags, &window_rect, &foreground )) goto unlock;
         window_rect = map_rect_raw_to_virt( window_rect, get_thread_dpi() );
 
+        if (state_cmd || swp_flags) cancel_capture_for_wm_change( hwnd );
+
+        /* only a window the window manager raised: the one picked below for a minimize is not */
+        if (foreground) sync_zorder_after_wm_raise( foreground, TRUE );
+
         if (LOWORD(state_cmd) == SC_MINIMIZE)
         {
             if (!foreground) foreground = get_next_active_window( hwnd, FALSE );
@@ -2254,6 +2272,16 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
             /* fallthrough */
         default:
             send_message( hwnd, WM_SYSCOMMAND, LOWORD(state_cmd), 0 );
+            /* A window manager may deliver the maximized state and the geometry it chose for the
+             * maximized window in one event batch; the driver then reports a config change together
+             * with the state command. SC_MAXIMIZE has placed the window with the win32 idea of the
+             * maximized rects, which need not match where the window manager put the X window (a
+             * title bar taller than the win32 caption offsets everything painted against everything
+             * hit-tested). Apply the window manager's geometry on top, the same as when its configure
+             * arrives in a later batch. */
+            if (LOWORD(state_cmd) == SC_MAXIMIZE && swp_flags)
+                NtUserSetWindowPos( hwnd, 0, window_rect.left, window_rect.top, window_rect.right - window_rect.left,
+                                    window_rect.bottom - window_rect.top, swp_flags );
             break;
         case 0:
             if (!swp_flags) break;
@@ -2279,6 +2307,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         return invalidate_opengl_swapchains( hwnd, (HWND)wparam );
     case WM_WINE_SETPIXELFORMAT:
         set_window_pixel_format( hwnd, wparam, lparam );
+        return 0;
+    case WM_WINE_UPDATELAYEREDCHILD:
+        update_foreign_layered_child( hwnd, UlongToHandle( wparam ) );
         return 0;
     case WM_WINE_TRACKMOUSEEVENT:
     {
@@ -2369,6 +2400,7 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     if (!is_current_thread_window( hwnd )) return 0;
     if (!thread_info->client_info) return 0;
+    if (msg == WM_PAINT && !wparam && paint_layered_child( hwnd )) return 0;
 
     prev_source = thread_info->client_info->msg_source;
     thread_info->client_info->msg_source = msg_source_unavailable;
@@ -2600,6 +2632,25 @@ static WORD pointer_buttons_from_mouse_buttons( WORD mouse_flags )
     return pointer_flags;
 }
 
+/* hit test for a point that is not in the visible part of a window of this thread, but on its frame all
+ * the same: the host window manager draws that, so the visible rectangle does not contain it */
+static BOOL hittest_host_frame( HWND hwnd, POINT pt, INT *hittest )
+{
+    UINT dpi;
+    RECT rect;
+
+    if (!hwnd || !is_current_thread_window( hwnd ) || !is_window_visible( hwnd )) return FALSE;
+    if (NtUserGetAncestor( hwnd, GA_PARENT ) != get_desktop_window()) return FALSE;
+    if (get_window_long( hwnd, GWL_STYLE ) & (WS_DISABLED | WS_MINIMIZE)) return FALSE;
+
+    if (!(dpi = get_thread_dpi())) dpi = get_win_monitor_dpi( hwnd );
+    if (!get_window_rect( hwnd, &rect, dpi ) || !PtInRect( &rect, pt )) return FALSE;
+
+    pt = map_dpi_point( pt, dpi, get_dpi_for_window( hwnd ) );
+    *hittest = send_message( hwnd, WM_NCHITTEST, 0, MAKELPARAM( pt.x, pt.y ) );
+    return TRUE;
+}
+
 /***********************************************************************
  *          process_mouse_message
  *
@@ -2633,7 +2684,12 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
         HWND orig = msg->hwnd;
 
         msg->hwnd = window_from_point( msg->hwnd, msg->pt, &hittest, TRUE );
-        if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
+        if (!msg->hwnd && hittest_host_frame( orig, msg->pt, &hittest ))
+        {
+            /* the driver reported the pointer on the frame the window manager draws for orig */
+            if (hittest > HTCLIENT) msg->hwnd = orig;
+        }
+        else if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
         {
             HWND next = get_window_relative( orig, GW_HWNDNEXT );
 
@@ -2839,7 +2895,13 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
 
         /* Activate the window if needed */
 
-        if (msg->hwnd != info.hwndActive)
+        if (msg->hwnd == info.hwndActive)
+        {
+            /* already active: a window manager still raises it on the click,
+             * re-apply the win32 Z-order the application may be maintaining */
+            sync_zorder_after_wm_raise( NtUserGetAncestor( msg->hwnd, GA_ROOT ), FALSE );
+        }
+        else
         {
             HWND hwndTop = NtUserGetAncestor( msg->hwnd, GA_ROOT );
 
@@ -2860,6 +2922,9 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
                 case MA_ACTIVATE:
                 case 0:
                     if (!set_foreground_window( hwndTop, TRUE, FALSE )) eat_msg = TRUE;
+                    /* a click into a child of the already active window activates nothing, and Windows
+                     * leaves the Z-order alone: only re-apply it, as for a click into the window itself */
+                    else sync_zorder_after_wm_raise( hwndTop, hwndTop != info.hwndActive );
                     break;
                 default:
                     WARN( "unknown WM_MOUSEACTIVATE code %d\n", ret );
@@ -4086,6 +4151,7 @@ LRESULT WINAPI NtUserDispatchMessage( const MSG *msg )
     }
 
     if (!msg->hwnd) return 0;
+    if (msg->message == WM_PAINT && !msg->wParam && paint_layered_child( msg->hwnd )) return 0;
 
     spy_enter_message( SPY_DISPATCHMESSAGE, msg->hwnd, msg->message, msg->wParam, msg->lParam );
 
@@ -4096,6 +4162,13 @@ LRESULT WINAPI NtUserDispatchMessage( const MSG *msg )
     else RtlSetLastWin32Error( ERROR_MESSAGE_SYNC_ONLY );
 
     spy_exit_message( SPY_RESULT_OK, msg->hwnd, msg->message, retval, msg->wParam, msg->lParam );
+
+    /* Windows 10 computes the frame again after a window lost its frame or got one,
+     * whether or not the window procedure passes the message to DefWindowProc. */
+    if (msg->message == WM_DWMNCRENDERINGCHANGED &&
+        !(get_window_long( msg->hwnd, GWL_STYLE ) & WS_CHILD))
+        NtUserSetWindowPos( msg->hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER |
+                            SWP_NOACTIVATE | SWP_FRAMECHANGED );
 
     if (msg->message == WM_PAINT)
     {

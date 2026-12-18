@@ -54,6 +54,19 @@ static struct list dce_list = LIST_INIT(dce_list);
 static struct list window_surfaces = LIST_INIT( window_surfaces );
 static pthread_mutex_t surfaces_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* A background erase that reaches the screen before the repaint that follows it
+ * shows as a flicker: erase_now() paints the erase synchronously from
+ * set_window_pos(), the repaint only arrives with the next WM_PAINT, and any
+ * surface flush in between hands the erased state to the compositor on its own.
+ * Remember the surface an erase went to and hold its flushes back while the
+ * window's thread still has paint work queued, for a bounded time. */
+static BOOL get_update_flags( HWND hwnd, HWND *child, UINT *flags );
+static void flush_window_surface( struct window_surface *surface, BOOL compose );
+static pthread_mutex_t erase_hold_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct window_surface *erase_hold_surface;  /* identity only, never dereferenced */
+static DWORD erase_hold_until;
+#define ERASE_HOLD_MS 500
+
 /*******************************************************************
  * Dummy window surface for windows that shouldn't get painted.
  */
@@ -210,7 +223,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
                                     window_surface->alpha_bits, window_surface->alpha_mask );
     }
 
-    window_surface_flush( surface->target_surface );
+    flush_window_surface( surface->target_surface, FALSE ); /* the stretched bits hold the layered children */
     return TRUE;
 }
 
@@ -577,7 +590,7 @@ struct window_surface *window_surface_create( const struct window_surface_funcs 
 
     pthread_mutex_init( &surface->mutex, NULL );
 
-    memset( window_surface_get_color( surface, info ), 0xff, info->bmiHeader.biSizeImage );
+    memset( window_surface_get_color( surface, info ), 0x00, info->bmiHeader.biSizeImage );
 
     TRACE( "created surface %p for hwnd %p rect %s\n", surface, hwnd, wine_dbgstr_rect( &surface->rect ) );
     return surface;
@@ -614,7 +627,631 @@ void window_surface_unlock( struct window_surface *surface )
     pthread_mutex_unlock( &surface->mutex );
 }
 
-void window_surface_flush( struct window_surface *surface )
+/* an erase_now() erase went to the window's surface: hold that surface's flushes
+ * until the repaint has been queued out, see erase_hold_surface */
+static void hold_surface_after_erase( HWND hwnd )
+{
+    struct window_surface *surface;
+    HWND root = NtUserGetAncestor( hwnd, GA_ROOT );
+    WND *win;
+
+    if (!(win = get_win_ptr( root )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+    surface = win->surface;
+    release_win_ptr( win );
+    if (!surface || surface == &dummy_surface) return;
+
+    pthread_mutex_lock( &erase_hold_lock );
+    erase_hold_surface = surface;
+    erase_hold_until = NtGetTickCount() + ERASE_HOLD_MS;
+    pthread_mutex_unlock( &erase_hold_lock );
+}
+
+/* does the window or any window below it still have an update region? */
+static BOOL window_tree_needs_paint( HWND hwnd )
+{
+    UINT flags = UPDATE_PAINT | UPDATE_INTERNALPAINT | UPDATE_ALLCHILDREN;
+    HWND child = 0;
+
+    return get_update_flags( hwnd, &child, &flags ) && flags;
+}
+
+static BOOL surface_flush_held( struct window_surface *surface )
+{
+    BOOL held = FALSE;
+
+    pthread_mutex_lock( &erase_hold_lock );
+    if (erase_hold_surface == surface)
+    {
+        if ((int)(NtGetTickCount() - erase_hold_until) >= 0) erase_hold_surface = NULL;
+        /* a non-client area is validated before WM_NCPAINT is sent, so a paint
+         * message still being handled on this thread counts as queued work too */
+        else if (!get_user_thread_info()->paint_depth && !window_tree_needs_paint( surface->hwnd ))
+            erase_hold_surface = NULL;
+        else held = TRUE;
+    }
+    pthread_mutex_unlock( &erase_hold_lock );
+    return held;
+}
+
+/* A child window that was given a bitmap through UpdateLayeredWindow() shows that bitmap over
+ * everything its top-level window draws, and nothing of its own GDI output (measured on
+ * Windows 10: over the parent's current content also when the parent has WS_CLIPCHILDREN,
+ * over a sibling that is above it in the Z order, and the DC of the parent does not return
+ * the bitmap).  The bitmap is kept here and composed over the bits of the top-level's
+ * surface while they are flushed; the surface itself never holds it.
+ * A child of another process below a top-level window of this one is in the list too: the
+ * server tells of it, and its bitmap is a view of the section that the other process draws
+ * into (update_foreign_layered_child()). */
+struct layered_child
+{
+    struct list   entry;
+    HWND          hwnd;
+    HWND          toplevel;    /* for a window of another process: the top-level window that was told of it */
+    UINT          serial;      /* for a window of another process: serial of the section behind dib */
+    HWND          parent;
+    RECT          rect;        /* window rect relative to the parent's client area */
+    BOOL          visible;
+    UINT          flags;       /* ULW_* flags */
+    BLENDFUNCTION blend;
+    COLORREF      key;
+    int           width;
+    int           height;
+    HBITMAP       dib;         /* DIB section holding bits */
+    DWORD        *bits;        /* top-down, 32 bpp */
+};
+
+struct layered_saved
+{
+    struct list entry;
+    RECT        rect;
+    DWORD       bits[1];
+};
+
+static struct list layered_children = LIST_INIT( layered_children );
+static pthread_mutex_t layered_children_lock = PTHREAD_MUTEX_INITIALIZER;
+static LONG layered_children_count;
+
+static struct layered_child *find_layered_child( HWND hwnd )
+{
+    struct layered_child *child;
+
+    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+        if (child->hwnd == hwnd) return child;
+    return NULL;
+}
+
+/* visible part of the client area of a layered child's parent in screen coordinates, with the
+ * top-level window whose surface it is drawn to and the screen rectangle of that surface */
+static RGNDATA *get_layered_parent_region( HWND parent, HWND *top_win, RECT *top_rect, RECT *client_rect )
+{
+    RGNDATA *data = NULL;
+    NTSTATUS status;
+    size_t size = 256;
+
+    do
+    {
+        if (!(data = malloc( sizeof(*data) + size - 1 ))) return NULL;
+
+        SERVER_START_REQ( get_visible_region )
+        {
+            req->window = wine_server_user_handle( parent );
+            req->flags  = 0;
+            wine_server_set_reply( req, data->Buffer, size );
+            if (!(status = wine_server_call( req )))
+            {
+                data->rdh.dwSize   = sizeof(data->rdh);
+                data->rdh.iType    = RDH_RECTANGLES;
+                data->rdh.nCount   = wine_server_reply_size( reply ) / sizeof(RECT);
+                data->rdh.nRgnSize = wine_server_reply_size( reply );
+                *top_win     = wine_server_ptr_handle( reply->top_win );
+                *top_rect    = wine_server_get_rect( reply->top_rect );
+                *client_rect = wine_server_get_rect( reply->win_rect );
+            }
+            else size = reply->total_size;
+        }
+        SERVER_END_REQ;
+        if (status)
+        {
+            free( data );
+            data = NULL;
+        }
+    } while (status == STATUS_BUFFER_OVERFLOW);
+
+    return data;
+}
+
+static inline DWORD blend_layered_pixel( DWORD dst, DWORD src, const struct layered_child *child, DWORD key )
+{
+    UINT r = (src >> 16) & 0xff, g = (src >> 8) & 0xff, b = src & 0xff, a = 255;
+
+    if ((child->flags & ULW_COLORKEY) && (src & 0xffffff) == key) return dst;
+    if (child->flags & ULW_ALPHA)
+    {
+        UINT alpha = child->blend.SourceConstantAlpha;
+
+        if (child->blend.AlphaFormat & AC_SRC_ALPHA) a = src >> 24;
+        if (alpha != 255)
+        {
+            r = (r * alpha + 127) / 255;
+            g = (g * alpha + 127) / 255;
+            b = (b * alpha + 127) / 255;
+            a = (a * alpha + 127) / 255;
+        }
+        if (a != 255)
+        {
+            r = min( 255, r + (((dst >> 16) & 0xff) * (255 - a) + 127) / 255 );
+            g = min( 255, g + (((dst >> 8) & 0xff) * (255 - a) + 127) / 255 );
+            b = min( 255, b + ((dst & 0xff) * (255 - a) + 127) / 255 );
+        }
+    }
+    return (dst & 0xff000000) | (r << 16) | (g << 8) | b;
+}
+
+static inline DWORD *get_surface_row( const BITMAPINFO *info, void *bits, int y )
+{
+    int height = abs( info->bmiHeader.biHeight );
+    if (info->bmiHeader.biHeight > 0) y = height - 1 - y;
+    return (DWORD *)bits + y * info->bmiHeader.biWidth;
+}
+
+/* blend the layered children of a top-level window over the dirty part of its surface bits;
+ * the pixels they cover are saved and put back by restore_layered_children() after the flush */
+static void compose_layered_children( struct window_surface *surface, const RECT *dirty, const BITMAPINFO *info,
+                                      void *bits, struct list *saved_list )
+{
+    RECT surface_rect = { 0, 0, info->bmiHeader.biWidth, abs( info->bmiHeader.biHeight ) };
+    struct layered_child *child;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    if (info->bmiHeader.biBitCount != 32) return;
+    if (info->bmiHeader.biCompression == BI_BITFIELDS)
+    {
+        const DWORD *masks = (const DWORD *)info->bmiColors;
+        if (masks[0] != 0xff0000 || masks[1] != 0x00ff00 || masks[2] != 0x0000ff) return;
+    }
+    else if (info->bmiHeader.biCompression != BI_RGB) return;
+
+    pthread_mutex_lock( &layered_children_lock );
+    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+    {
+        DWORD key = (GetRValue( child->key ) << 16) | (GetGValue( child->key ) << 8) | GetBValue( child->key );
+        RECT top_rect, client_rect, child_rect, *rects;
+        RGNDATA *data;
+        HWND top_win;
+        UINT i;
+
+        if (!child->visible || !child->bits) continue;
+        if (!(data = get_layered_parent_region( child->parent, &top_win, &top_rect, &client_rect ))) continue;
+        if (top_win != surface->hwnd)
+        {
+            free( data );
+            continue;
+        }
+
+        /* the child in the coordinates of the surface bits */
+        child_rect = child->rect;
+        OffsetRect( &child_rect, client_rect.left - top_rect.left, client_rect.top - top_rect.top );
+        child_rect.right = min( child_rect.right, child_rect.left + child->width );
+        child_rect.bottom = min( child_rect.bottom, child_rect.top + child->height );
+
+        rects = (RECT *)data->Buffer;
+        for (i = 0; i < data->rdh.nCount; i++)
+        {
+            struct layered_saved *saved;
+            RECT rect = rects[i];
+            int x, y, width;
+
+            OffsetRect( &rect, -top_rect.left, -top_rect.top );
+            if (!intersect_rect( &rect, &rect, &child_rect )) continue;
+            if (!intersect_rect( &rect, &rect, dirty )) continue;
+            if (!intersect_rect( &rect, &rect, &surface_rect )) continue;
+
+            width = rect.right - rect.left;
+            if (!(saved = malloc( offsetof( struct layered_saved, bits[width * (rect.bottom - rect.top)] ) ))) continue;
+            saved->rect = rect;
+            list_add_head( saved_list, &saved->entry );
+
+            for (y = rect.top; y < rect.bottom; y++)
+            {
+                DWORD *dst = get_surface_row( info, bits, y ) + rect.left;
+                const DWORD *src = child->bits + (y - child_rect.top) * child->width + rect.left - child_rect.left;
+
+                memcpy( saved->bits + (y - rect.top) * width, dst, width * sizeof(*dst) );
+                for (x = 0; x < width; x++) dst[x] = blend_layered_pixel( dst[x], src[x], child, key );
+            }
+        }
+        free( data );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+static void restore_layered_children( const BITMAPINFO *info, void *bits, struct list *saved_list )
+{
+    struct layered_saved *saved, *next;
+
+    /* newest first: a pixel covered by two children was saved twice */
+    LIST_FOR_EACH_ENTRY_SAFE( saved, next, saved_list, struct layered_saved, entry )
+    {
+        int y, width = saved->rect.right - saved->rect.left;
+
+        for (y = saved->rect.top; y < saved->rect.bottom; y++)
+            memcpy( get_surface_row( info, bits, y ) + saved->rect.left,
+                    saved->bits + (y - saved->rect.top) * width, width * sizeof(DWORD) );
+        list_remove( &saved->entry );
+        free( saved );
+    }
+}
+
+/* keep the bitmap of a layered child window; bits holds width x height top-down 32 bpp pixels,
+ * of which the rows and columns of rect have changed */
+BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, int height, const RECT *rect,
+                               COLORREF key, const BLENDFUNCTION *blend, UINT flags )
+{
+    struct layered_child *child;
+    RECT update = *rect;
+    DWORD *new_bits = NULL;
+    int y;
+
+    pthread_mutex_lock( &layered_children_lock );
+    if (!(child = find_layered_child( hwnd )))
+    {
+        if (!(child = calloc( 1, sizeof(*child) )))
+        {
+            pthread_mutex_unlock( &layered_children_lock );
+            return FALSE;
+        }
+        child->hwnd = hwnd;
+        list_add_tail( &layered_children, &child->entry );
+        InterlockedIncrement( &layered_children_count );
+    }
+    if (!child->bits || child->width != width || child->height != height)
+    {
+        BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB }};
+        HBITMAP dib;
+
+        /* a DIB section, so that the bitmap can be blended over a client surface's frames too,
+         * see window_compose_layered_windows() */
+        if (!(dib = NtGdiCreateDIBSection( 0, NULL, 0, &info, DIB_RGB_COLORS, 0, 0, 0, (void **)&new_bits )))
+        {
+            pthread_mutex_unlock( &layered_children_lock );
+            return FALSE;
+        }
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        child->dib = dib;
+        child->bits = new_bits;
+        child->width = width;
+        child->height = height;
+        SetRect( &update, 0, 0, width, height );
+    }
+    for (y = update.top; y < update.bottom; y++)
+        memcpy( child->bits + y * width + update.left, bits + y * width + update.left,
+                (update.right - update.left) * sizeof(*bits) );
+    child->key = key;
+    child->blend = *blend;
+    child->flags = flags;
+    pthread_mutex_unlock( &layered_children_lock );
+    return TRUE;
+}
+
+/* where a layered child window is: its parent, its window rect in the parent's client area */
+void set_layered_child_pos( HWND hwnd, HWND parent, const RECT *rect, BOOL visible )
+{
+    struct layered_child *child;
+
+    pthread_mutex_lock( &layered_children_lock );
+    if ((child = find_layered_child( hwnd )))
+    {
+        child->parent = parent;
+        child->rect = *rect;
+        child->visible = visible;
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+void remove_layered_child( HWND hwnd )
+{
+    struct layered_child *child;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    pthread_mutex_lock( &layered_children_lock );
+    if ((child = find_layered_child( hwnd )))
+    {
+        list_remove( &child->entry );
+        InterlockedDecrement( &layered_children_count );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        free( child );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+/* add the place of a layered child window to the bounds of the surface of its top-level
+ * window; returns that surface, if this process has it */
+static struct window_surface *invalidate_layered_child_surface( HWND hwnd, HWND *toplevel )
+{
+    struct window_surface *surface = NULL;
+    RECT rect, top_rect, client_rect, surface_rect;
+    struct layered_child *child;
+    HWND parent = 0, top_win;
+    RGNDATA *data;
+    WND *win;
+
+    *toplevel = 0;
+    if (!ReadNoFence( &layered_children_count )) return NULL;
+    pthread_mutex_lock( &layered_children_lock );
+    if ((child = find_layered_child( hwnd )))
+    {
+        parent = child->parent;
+        rect = child->rect;
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+    if (!parent) return NULL;
+
+    if (!(data = get_layered_parent_region( parent, &top_win, &top_rect, &client_rect ))) return NULL;
+    free( data );
+    OffsetRect( &rect, client_rect.left - top_rect.left, client_rect.top - top_rect.top );
+    *toplevel = top_win;
+
+    if (!(win = get_win_ptr( top_win )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return NULL;
+    if ((surface = win->surface)) window_surface_add_ref( surface );
+    release_win_ptr( win );
+    if (!surface) return NULL;
+
+    if (surface == &dummy_surface)
+    {
+        window_surface_release( surface );
+        return NULL;
+    }
+    window_surface_lock( surface );
+    surface_rect = surface->rect;
+    OffsetRect( &surface_rect, -surface_rect.left, -surface_rect.top );
+    if (intersect_rect( &rect, &rect, &surface_rect )) add_bounds_rect( &surface->bounds, &rect );
+    window_surface_unlock( surface );
+    return surface;
+}
+
+/* the place of a layered child window has to be sent to the screen again */
+void invalidate_layered_child( HWND hwnd, BOOL flush )
+{
+    struct window_surface *surface;
+    HWND toplevel;
+
+    surface = invalidate_layered_child_surface( hwnd, &toplevel );
+
+    /* a window that presents through a client surface shows the bitmap over its frames, which
+     * it composes when it presents (window_compose_layered_windows()): one that draws on demand
+     * has to present its last frame again */
+    if (toplevel) present_client_surfaces( toplevel );
+
+    if (!surface) return;
+    if (flush) window_surface_flush( surface );
+    window_surface_release( surface );
+}
+
+/***********************************************************************
+ *           update_foreign_layered_child
+ *
+ * A child window of another process that shows a layered bitmap below a top-level window of
+ * this process has a new bitmap, another place, or is gone (the server sends
+ * WM_WINE_UPDATELAYEREDCHILD to the top-level window, notify_layered_bitmap()).  That process
+ * cannot reach the surface: the bitmap is composed here, as for a child of this process.
+ */
+void update_foreign_layered_child( HWND toplevel, HWND hwnd )
+{
+    struct window_surface *old_surface;
+    struct layered_child *child;
+    UINT serial = 0, flags = 0, blend = 0;
+    HWND old_toplevel, parent = 0;
+    BOOL known, found, visible = FALSE;
+    int width = 0, height = 0;
+    HANDLE mapping = 0;
+    DWORD *bits = NULL;
+    COLORREF key = 0;
+    HBITMAP dib = 0;
+    RECT rect = {0};
+
+    old_surface = invalidate_layered_child_surface( hwnd, &old_toplevel );  /* the old place */
+
+    pthread_mutex_lock( &layered_children_lock );
+    if ((known = (child = find_layered_child( hwnd )) != NULL)) serial = child->serial;
+    pthread_mutex_unlock( &layered_children_lock );
+
+    SERVER_START_REQ( get_window_layered_bitmap )
+    {
+        req->handle = wine_server_user_handle( hwnd );
+        req->serial = serial;
+        if ((found = !wine_server_call( req )))
+        {
+            mapping = wine_server_ptr_handle( reply->mapping );
+            serial  = reply->serial;
+            width   = reply->width;
+            height  = reply->height;
+            flags   = reply->flags;
+            key     = reply->color_key;
+            blend   = reply->blend;
+            parent  = wine_server_ptr_handle( reply->parent );
+            rect    = wine_server_get_rect( reply->window );
+            visible = reply->visible;
+        }
+    }
+    SERVER_END_REQ;
+
+    if (mapping)
+    {
+        BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB }};
+
+        /* the pixels are those of the other process: it draws, this one reads */
+        dib = NtGdiCreateDIBSection( 0, mapping, 0, &info, DIB_RGB_COLORS, 0, 0, 0, (void **)&bits );
+        NtClose( mapping );
+        if (!dib) found = FALSE;
+    }
+
+    pthread_mutex_lock( &layered_children_lock );
+    child = find_layered_child( hwnd );
+    if (found && !child && dib && (child = calloc( 1, sizeof(*child) )))
+    {
+        child->hwnd = hwnd;
+        list_add_tail( &layered_children, &child->entry );
+        InterlockedIncrement( &layered_children_count );
+    }
+    if (found && child)
+    {
+        if (dib)
+        {
+            if (child->dib) NtGdiDeleteObjectApp( child->dib );
+            child->dib = dib;
+            child->bits = bits;
+            child->width = width;
+            child->height = height;
+            child->serial = serial;
+            dib = 0;
+        }
+        child->toplevel = toplevel;
+        child->parent = parent;
+        child->rect = rect;
+        child->visible = visible;
+        child->flags = flags;
+        child->key = key;
+        memcpy( &child->blend, &blend, sizeof(child->blend) );
+    }
+    else if (child)
+    {
+        list_remove( &child->entry );
+        InterlockedDecrement( &layered_children_count );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        free( child );
+        child = NULL;
+    }
+    found = child != NULL;
+    pthread_mutex_unlock( &layered_children_lock );
+    if (dib) NtGdiDeleteObjectApp( dib );
+
+    /* a window that shows a layered bitmap is not clipped out of the surface region, any other
+     * window of another process is */
+    if (known != found) update_surface_region( toplevel );
+
+    if (found) invalidate_layered_child( hwnd, TRUE );
+    if (old_surface)
+    {
+        if (!found && old_toplevel) present_client_surfaces( old_toplevel );
+        window_surface_flush( old_surface );  /* nothing left to do if it was flushed above */
+        window_surface_release( old_surface );
+    }
+}
+
+/* a top-level window is gone, and with it the windows of other processes below it */
+void remove_foreign_layered_children( HWND toplevel )
+{
+    struct layered_child *child, *next;
+
+    if (!ReadNoFence( &layered_children_count )) return;
+    pthread_mutex_lock( &layered_children_lock );
+    LIST_FOR_EACH_ENTRY_SAFE( child, next, &layered_children, struct layered_child, entry )
+    {
+        if (child->toplevel != toplevel) continue;
+        list_remove( &child->entry );
+        InterlockedDecrement( &layered_children_count );
+        if (child->dib) NtGdiDeleteObjectApp( child->dib );
+        free( child );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+}
+
+/* is the layered window above hwnd: a descendant of hwnd, or a descendant of a sibling of hwnd
+ * or of one of its ancestors that lies above it in the Z order */
+static BOOL is_layered_window_above( HWND layered, HWND hwnd, HWND toplevel )
+{
+    HWND ancestor, parent, ptr, next;
+
+    if (NtUserIsChild( hwnd, layered )) return TRUE;
+    for (ancestor = hwnd; ancestor && ancestor != toplevel; ancestor = parent)
+    {
+        parent = NtUserGetAncestor( ancestor, GA_PARENT );
+        for (ptr = layered; ptr && ptr != toplevel; ptr = next)
+        {
+            if ((next = NtUserGetAncestor( ptr, GA_PARENT )) == parent) break;
+        }
+        if (!ptr || ptr == toplevel) continue;
+        if (ptr == ancestor) return FALSE;
+        /* siblings: the layered one is above if ancestor follows it */
+        for (next = NtUserGetWindowRelative( ptr, GW_HWNDNEXT ); next; next = NtUserGetWindowRelative( next, GW_HWNDNEXT ))
+            if (next == ancestor) return TRUE;
+        return FALSE;
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *           window_compose_layered_windows
+ *
+ * Blend the bitmaps of the visible layered child windows that lie above hwnd over hdc, whose
+ * origin is the top left corner of the client area of hwnd.  A window that presents through a
+ * client surface draws past the window surface, where the bitmaps are composed when it is
+ * flushed; its driver calls this for each frame, so that the bitmaps show over the frame as
+ * the DWM does on Windows.  With hdc NULL only tells whether there is anything to blend.
+ */
+BOOL window_compose_layered_windows( HWND hwnd, HDC hdc )
+{
+    struct layered_child *child;
+    HWND toplevel, list[16];
+    UINT dpi, count = 0, i;
+    RECT client;
+    HDC hdc_src;
+
+    BOOL found = FALSE;
+
+    if (!ReadNoFence( &layered_children_count )) return FALSE;
+    if (!(toplevel = NtUserGetAncestor( hwnd, GA_ROOT ))) return FALSE;
+
+    pthread_mutex_lock( &layered_children_lock );
+    LIST_FOR_EACH_ENTRY( child, &layered_children, struct layered_child, entry )
+        if (child->visible && child->dib && count < ARRAY_SIZE(list)) list[count++] = child->hwnd;
+    pthread_mutex_unlock( &layered_children_lock );
+
+    for (i = 0; i < count; i++)
+    {
+        if (NtUserGetAncestor( list[i], GA_ROOT ) != toplevel || !is_layered_window_above( list[i], hwnd, toplevel ))
+            list[i] = 0;
+        else found = TRUE;
+    }
+    if (!found || !hdc) return found;
+
+    dpi = NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI );
+    if (!NtUserGetClientRect( hwnd, &client, dpi )) return TRUE;
+    NtUserMapWindowPoints( hwnd, 0, (POINT *)&client, 2, dpi );
+    if (!(hdc_src = NtGdiCreateCompatibleDC( 0 ))) return TRUE;
+
+    pthread_mutex_lock( &layered_children_lock );
+    for (i = 0; i < count; i++)
+    {
+        RECT rect;
+        HBITMAP old;
+        int width, height;
+
+        if (!list[i] || !(child = find_layered_child( list[i] )) || !child->visible || !child->dib) continue;
+        if (!NtUserGetWindowRect( child->hwnd, &rect, dpi )) continue;
+        OffsetRect( &rect, -client.left, -client.top );
+        width = rect.right - rect.left;
+        height = rect.bottom - rect.top;
+
+        old = NtGdiSelectBitmap( hdc_src, child->dib );
+        if (child->flags & ULW_COLORKEY)
+            NtGdiTransparentBlt( hdc, rect.left, rect.top, width, height, hdc_src, 0, 0,
+                                 child->width, child->height, child->key );
+        else if (child->flags & ULW_ALPHA)
+            NtGdiAlphaBlend( hdc, rect.left, rect.top, width, height, hdc_src, 0, 0,
+                             child->width, child->height, MAKEFOURCC( child->blend.BlendOp, child->blend.BlendFlags,
+                                         child->blend.SourceConstantAlpha, child->blend.AlphaFormat ), 0 );
+        else
+            NtGdiStretchBlt( hdc, rect.left, rect.top, width, height, hdc_src, 0, 0,
+                             child->width, child->height, SRCCOPY, 0 );
+        NtGdiSelectBitmap( hdc_src, old );
+    }
+    pthread_mutex_unlock( &layered_children_lock );
+    NtGdiDeleteObjectApp( hdc_src );
+    return TRUE;
+}
+
+static void flush_window_surface( struct window_surface *surface, BOOL compose )
 {
     char color_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
     char shape_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
@@ -622,6 +1259,12 @@ void window_surface_flush( struct window_surface *surface )
     BITMAPINFO *shape_info = (BITMAPINFO *)shape_buf;
     RECT dirty = surface->rect, bounds;
     void *color_bits;
+
+    if (surface_flush_held( surface ))
+    {
+        TRACE( "holding flush of hwnd %p, surface %p: repaint still pending\n", surface->hwnd, surface );
+        return;
+    }
 
     window_surface_lock( surface );
 
@@ -638,15 +1281,24 @@ void window_surface_flush( struct window_surface *surface )
         BOOL shape_changed = update_surface_shape( surface, &surface->rect, &dirty, color_info, color_bits );
         void *shape_bits = window_surface_get_shape( surface, shape_info );
 
+        struct list saved = LIST_INIT( saved );
+
         TRACE( "Flushing hwnd %p, surface %p %s, bounds %s, dirty %s\n", surface->hwnd, surface,
                wine_dbgstr_rect( &surface->rect ), wine_dbgstr_rect( &surface->bounds ), wine_dbgstr_rect( &dirty ) );
 
+        if (compose) compose_layered_children( surface, &dirty, color_info, color_bits, &saved );
         if (surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
                                    shape_changed, shape_info, shape_bits ))
             reset_bounds( &surface->bounds );
+        restore_layered_children( color_info, color_bits, &saved );
     }
 
     window_surface_unlock( surface );
+}
+
+void window_surface_flush( struct window_surface *surface )
+{
+    flush_window_surface( surface, TRUE );
 }
 
 void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )
@@ -770,6 +1422,7 @@ void flush_window_surfaces( BOOL idle )
 
     LIST_FOR_EACH_ENTRY( surface, &window_surfaces, struct window_surface, entry )
         window_surface_flush( surface );
+    user_driver->pFlushDisplay();
 done:
     pthread_mutex_unlock( &surfaces_lock );
 }
@@ -810,6 +1463,82 @@ static void dump_rdw_flags(UINT flags)
     if (flags & ~RDW_FLAGS) TRACE(" %04x", flags & ~RDW_FLAGS);
     TRACE("\n");
 #undef RDW_FLAGS
+}
+
+/***********************************************************************
+ *           window_clips_clients
+ *
+ * Whether this window has already been marked as owning client surfaces.
+ *
+ * The server learns about a custom pixel format asynchronously: for a window
+ * that belongs to another thread, set_window_pixel_format() only posts
+ * WM_WINE_UPDATEWINDOWSTATE and returns.  A thread that sets the format and
+ * then immediately fetches a DC gets a visible region computed while the
+ * server still reports paint_flags 0, so that DC is bound to the parent
+ * window surface - while the surface region the server hands out a moment
+ * later already excludes the window.  Everything painted through that DC is
+ * then clipped away by the surface flush, silently and at full cost.  The
+ * flag is set synchronously and lives in this process, so ask it directly.
+ *
+ * This only applies to a DC that would be bound to an ancestor's surface; see
+ * the top_win check below.
+ */
+static BOOL window_clips_clients( HWND hwnd, HWND top_win )
+{
+    WND *win;
+    BOOL ret;
+
+    /* Only when the DC would be bound to an ancestor's surface.  That is the
+     * case this flag guards against: as soon as the server learns about the
+     * pixel format it subtracts this window's client rect from the ancestor's
+     * surface region, so everything painted through such a DC is clipped away.
+     * A window that would be given its own surface is not in that race - it
+     * loses or keeps that surface in the same apply_window_pos() that tells the
+     * server, and forcing it to direct drawing in the meantime throws away the
+     * one paint that arrives before the server has caught up. */
+    if (hwnd == top_win) return FALSE;
+
+    win = get_win_ptr( hwnd );
+    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+    ret = !!win->clip_clients;
+    release_win_ptr( win );
+    return ret;
+}
+
+/***********************************************************************
+ *           window_presents_offscreen
+ *
+ * Whether a client surface presents into this child window by copying an
+ * offscreen client window into the top-level (set_window_present_offscreen()).
+ *
+ * The DCs of a window with a pixel format draw straight into the X drawable of
+ * the top-level instead of the window surface - harmless while the GL or Vulkan
+ * client window sits attached on top and covers that output.  A child renders
+ * offscreen, though, and its frame reaches the top-level only through the copy
+ * of each present; whatever GDI draws through such a DC in between, typically
+ * the erase that RedrawWindow(RDW_ERASE) brings after every resize step, then
+ * paints over the presented frame until the next present.  vatSys's map control
+ * went blank for most of a drag resize this way (wine-dev issue 549: 312 of 1801
+ * frames blank, 0 on Windows 10, where the presented frame stays).  Bound to the
+ * top-level surface instead, that output lands in surface bits the flush leaves
+ * alone, since the server keeps the client area of a pixel format child out of
+ * the surface region (clip_pixel_format_children()).
+ *
+ * Only a window that has actually presented this way qualifies.  A window whose
+ * content is GDI drawing, e.g. a Direct2D target delivered through GDI with a
+ * swap chain on the same window, keeps direct drawing (window_clips_clients()).
+ */
+static BOOL window_presents_offscreen( HWND hwnd, HWND top_win )
+{
+    WND *win;
+    BOOL ret;
+
+    if (hwnd == top_win) return FALSE;
+    win = get_win_ptr( hwnd );
+    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+    ret = !!win->present_offscreen;
+    release_win_ptr( win );
+    return ret;
 }
 
 /***********************************************************************
@@ -868,8 +1597,24 @@ static void update_visible_region( struct dce *dce )
     if (dce->clip_rgn) NtGdiCombineRgn( vis_rgn, vis_rgn, dce->clip_rgn,
                                         (flags & DCX_INTERSECTRGN) ? RGN_AND : RGN_DIFF );
 
+    /* A window below one that presents by copying each frame into the top-level's
+     * drawable, and does not clip its children, is covered by those frames: the
+     * server keeps it out of the surface region, non-client area included, and its
+     * output goes where the frames are.  GDI then reads the presented frame as it does
+     * on Windows, where the blit model puts both into the same redirection
+     * surface, and an XOR output inverts the frame - a caret in such a child
+     * showed as a white column while its HideCaret()/ShowCaret() pairs cancel
+     * on Windows, since the surface held nothing but its initial colour.  A
+     * window with a client surface of its own keeps the rules below. */
+    if ((paint_flags & SET_WINPOS_PRESENT_COVERED) && !window_clips_clients( dce->hwnd, top_win ))
+    {
+        TRACE( "hwnd %p is below a window that presents by copy, drawing to the drawable of %p\n", dce->hwnd, top_win );
+        surface = NULL;
+    }
     /* don't use a surface to paint the client area of OpenGL windows */
-    if (!(paint_flags & SET_WINPOS_PIXEL_FORMAT && user_driver->dc_funcs.pPutImage) || (flags & DCX_WINDOW))
+    else if (!(((paint_flags & SET_WINPOS_PIXEL_FORMAT) || window_clips_clients( dce->hwnd, top_win )) &&
+          user_driver->dc_funcs.pPutImage) || (flags & DCX_WINDOW) ||
+        window_presents_offscreen( dce->hwnd, top_win ))
     {
         win = get_win_ptr( top_win );
         if (win && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
@@ -1271,8 +2016,36 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
     }
     user_unlock();
 
-    release_opengl_drawables( &drawables );
+    /* issue-250: a cache DC drops its drawable on every ReleaseDC, and
+     * the next GetDC then has to build a whole new X client window.  An
+     * application that redraws per frame while dragging does that once a frame --
+     * measured 54 new client windows during a 20 s drag, and the child being
+     * swapped underneath is what makes the dragged bitmap drop out.  Park the
+     * drawable on its window instead so the next DC can pick it up.  With
+     * WINE_ARGB_PIXFMT=0 this is exactly release_opengl_drawables(). */
+    {
+        struct opengl_drawable *drawable, *next;
+
+        LIST_FOR_EACH_ENTRY_SAFE( drawable, next, &drawables, struct opengl_drawable, entry )
+        {
+            list_remove( &drawable->entry );
+            release_dc_opengl_drawable( drawable );
+        }
+    }
+    if (ret) user_driver->pFlushDisplay();
     return ret;
+}
+
+/* Does a window of another process sit above this one?  Only local lookups:
+ * the walk ends at the first foreign window, and the parent of a window of
+ * this process is read from its own WND. */
+static BOOL has_foreign_ancestor( HWND hwnd )
+{
+    HWND desktop = get_desktop_window();
+
+    while ((hwnd = NtUserGetAncestor( hwnd, GA_PARENT )) && hwnd != desktop)
+        if (!is_current_process_window( hwnd )) return TRUE;
+    return FALSE;
 }
 
 /***********************************************************************
@@ -1411,6 +2184,14 @@ HDC WINAPI NtUserGetDCEx( HWND hwnd, HRGN clip_rgn, DWORD flags )
 
     /* cross-process invalidation is not supported yet, so always update the vis rgn */
     if (!is_current_process_window( hwnd )) update_vis_rgn = TRUE;
+    /* The same holds for a window of this process below a window of another
+     * process: invalidate_dce() runs in the process that moves a window, so
+     * a move of that foreign ancestor never marks the owned DC here dirty, and
+     * its visible region and device origin stay where the ancestor was.  A
+     * blit through it lands at the old position while the window has moved on
+     * (issue 387: a DirectComposition target in a WebView2 process, hosted as
+     * a child of a plugin window that FL Studio drags around). */
+    else if (!update_vis_rgn && has_foreign_ancestor( hwnd )) update_vis_rgn = TRUE;
 
     if (set_dce_flags( dce->hdc, DCHF_VALIDATEVISRGN )) update_vis_rgn = TRUE;  /* DC was dirty */
 
@@ -1615,7 +2396,9 @@ static HRGN send_ncpaint( HWND hwnd, HWND *child, UINT *flags )
                 if (style & WS_VSCROLL)
                     set_standard_scroll_painted( hwnd, SB_VERT, FALSE );
 
+                get_user_thread_info()->paint_depth++;
                 send_message( hwnd, WM_NCPAINT, (WPARAM)whole_rgn, 0 );
+                get_user_thread_info()->paint_depth--;
             }
             if (whole_rgn > (HRGN)1) NtGdiDeleteObjectApp( whole_rgn );
         }
@@ -1652,7 +2435,13 @@ static BOOL send_erase( HWND hwnd, UINT flags, HRGN client_rgn,
             {
                 /* don't erase if the clip box is empty */
                 if (type != NULLREGION)
+                {
+                    get_user_thread_info()->paint_depth++;
                     need_erase = !send_message( hwnd, WM_ERASEBKGND, (WPARAM)hdc, 0 );
+                    get_user_thread_info()->paint_depth--;
+                    /* erase_now() path: the repaint only comes with the next WM_PAINT */
+                    if (!hdc_ret) hold_surface_after_erase( hwnd );
+                }
             }
             if (!hdc_ret) release_dc( hwnd, hdc, TRUE );
         }
@@ -1691,6 +2480,56 @@ void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *
 
 
 /***********************************************************************
+ *           inherit_window_surface_bits
+ *
+ * Carry the pixels of a window surface over to its successor.
+ *
+ * Unlike move_window_bits_surface this deliberately does not exclude the update
+ * region.  It is not scheduling a repaint, it is filling a buffer that has just
+ * been allocated and is about to be flushed, and the update region covers
+ * exactly the part the application has not drawn yet - which is the part that
+ * would otherwise reach the screen as the surface fill colour.
+ */
+void inherit_window_surface_bits( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+                                  const RECT *old_visible_rect, const RECT *rects )
+{
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    HDC hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW );
+    RECT dst = rects[0], src = rects[1];
+    void *bits;
+
+    if (!hdc) return;
+
+    TRACE( "inheriting %s -> %s\n", wine_dbgstr_rect( &src ), wine_dbgstr_rect( &dst ) );
+    OffsetRect( &src, -old_visible_rect->left, -old_visible_rect->top );
+    OffsetRect( &dst, -window_rect->left, -window_rect->top );
+
+    window_surface_lock( old_surface );
+    if ((bits = window_surface_get_color( old_surface, info )))
+        NtGdiSetDIBitsToDeviceInternal( hdc, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top,
+                                        src.left - old_surface->rect.left, old_surface->rect.bottom - src.bottom,
+                                        0, old_surface->rect.bottom - old_surface->rect.top,
+                                        bits, info, DIB_RGB_COLORS, 0, 0, FALSE, NULL );
+    window_surface_unlock( old_surface );
+    NtUserReleaseDC( hwnd, hdc );
+}
+
+
+/* Whether the window's client area belongs to a client surface (a pixel format
+ * has been set on it), see set_window_pixel_format(). */
+static BOOL window_owns_client_area( HWND hwnd )
+{
+    WND *win = get_win_ptr( hwnd );
+    BOOL ret;
+
+    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
+    ret = !!win->clip_clients;
+    release_win_ptr( win );
+    return ret;
+}
+
+/***********************************************************************
  *           move_window_bits_surface
  *
  * Move the window bits from a previous window surface when its surface is recreated.
@@ -1703,6 +2542,7 @@ void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window
     UINT flags = UPDATE_NOCHILDREN | UPDATE_CLIPCHILDREN;
     HRGN rgn = get_update_region( hwnd, &flags, NULL );
     HDC hdc = NtUserGetDCEx( hwnd, rgn, DCX_CACHE | DCX_WINDOW | DCX_EXCLUDERGN );
+    RECT client;
     void *bits;
 
     RECT dst = valid_rects[0];
@@ -1711,6 +2551,22 @@ void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window
     TRACE( "copying %s -> %s\n", wine_dbgstr_rect( &src ), wine_dbgstr_rect( &dst ));
     OffsetRect( &src, -old_visible_rect->left, -old_visible_rect->top );
     OffsetRect( &dst, -window_rect->left, -window_rect->top );
+
+    /* The client area of a window that owns a client surface is not the old
+     * surface's to carry over.  The switch from a window surface to direct
+     * drawing happens in the first window position change after that client
+     * surface was attached, the window DC draws over the attached client window
+     * (IncludeInferiors in winex11), and the copy then lands on top of a frame
+     * the application may already have presented into it: Dorico 6's Qt popups,
+     * top levels drawn through a composition swapchain, came up black in one of
+     * four openings whenever the first GL swap won the race against this copy.
+     * Only the non-client area has anything to carry over. */
+    if (window_owns_client_area( hwnd ) &&
+        get_client_rect_rel( hwnd, COORDS_WINDOW, &client, get_dpi_for_window( hwnd ) ))
+    {
+        TRACE( "excluding client area %s of %p from the copy\n", wine_dbgstr_rect( &client ), hwnd );
+        NtGdiExcludeClipRect( hdc, client.left, client.top, client.right, client.bottom );
+    }
 
     window_surface_lock( old_surface );
     bits = window_surface_get_color( old_surface, info );
@@ -1758,11 +2614,16 @@ HDC WINAPI NtUserBeginPaint( HWND hwnd, PAINTSTRUCT *ps )
  */
 BOOL WINAPI NtUserEndPaint( HWND hwnd, const PAINTSTRUCT *ps )
 {
+    /* Release the DC before showing the caret.  The caret is drawn through
+     * the window's own DC when the class has CS_OWNDC, and until the DC is
+     * released its visible region is still clipped to the update region of
+     * this paint, while NtUserBeginPaint() hid the caret before that clip was
+     * set.  A caret that reaches beyond the update region was then restored
+     * only inside it, and the next paint inverted the rest again. */
+    if (ps) release_dc( hwnd, ps->hdc, TRUE );
     NtUserShowCaret( hwnd );
     flush_window_surfaces( FALSE );
-    if (!ps) return FALSE;
-    release_dc( hwnd, ps->hdc, TRUE );
-    return TRUE;
+    return !!ps;
 }
 
 /***********************************************************************

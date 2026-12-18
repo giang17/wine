@@ -2131,6 +2131,19 @@ HRESULT rpc_register_interface(REFIID riid)
     return hr;
 }
 
+/* Waiting for the calls on an interface to complete only works if none of them
+ * needs the current thread: a single-threaded apartment executes its incoming
+ * calls in this thread, and a thread inside an RPC call would wait for itself. */
+static BOOL can_wait_for_calls(void)
+{
+    struct tlsdata *tlsdata;
+
+    if (I_RpcGetCurrentCallHandle()) return FALSE;
+    if (SUCCEEDED(com_get_tlsdata(&tlsdata)) && tlsdata->apt && !tlsdata->apt->multi_threaded)
+        return FALSE;
+    return TRUE;
+}
+
 /* stub unregistration */
 void rpc_unregister_interface(REFIID riid, BOOL wait)
 {
@@ -2142,7 +2155,13 @@ void rpc_unregister_interface(REFIID riid, BOOL wait)
         {
             if (!--rif->refs)
             {
-                RpcServerUnregisterIf((RPC_IF_HANDLE)&rif->If, NULL, wait);
+                /* The RPC runtime keeps a pointer to rif->If for the calls still
+                 * running on it, so without waiting for them the registration
+                 * stays in place; calls to stubs that are gone fail in
+                 * dispatch_rpc(), and the next registration reuses it. */
+                if (!wait || !can_wait_for_calls())
+                    break;
+                RpcServerUnregisterIf((RPC_IF_HANDLE)&rif->If, NULL, TRUE);
                 list_remove(&rif->entry);
                 free(rif);
             }

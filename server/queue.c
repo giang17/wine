@@ -197,6 +197,8 @@ static struct cursor_pos cursor_history[64];
 static unsigned int cursor_history_latest;
 
 static void queue_hardware_message( struct desktop *desktop, struct message *msg, int always_queue );
+static inline void set_queue_bits( struct msg_queue *queue, unsigned int bits );
+static inline int get_hardware_msg_bit( unsigned int message );
 static void free_message( struct message *msg );
 static void stop_key_repeat( struct desktop *desktop );
 
@@ -383,24 +385,38 @@ static void unlock_input_keystate( struct thread_input *input )
 }
 
 /* change the thread input data of a given thread */
+/* does the window belong to the thread that owns this queue? */
+static int window_owned_by_queue( user_handle_t handle, struct msg_queue *queue )
+{
+    struct thread *owner;
+    int ret;
+
+    if (!handle || !(owner = get_window_thread( handle ))) return 0;
+    ret = owner->queue == queue;
+    release_object( owner );
+    return ret;
+}
+
+/* Windows keeps a thread's input state when its input queue gets attached
+ * elsewhere: a pressed button stays captured and the events that were already
+ * queued for it are still delivered.  Carry the capture and the pending
+ * hardware messages of this queue's thread over to the new input, otherwise a
+ * WM_LBUTTONUP queued before the attach is orphaned in the old input and never
+ * fetched.  JUCE calls AttachThreadInput( message thread, new thread ) at the
+ * start of every one of its threads, so an application that starts threads
+ * from a mouse-down handler loses the matching mouse-up (Minimal Audio Current
+ * only toggles a preset favourite on every second click). */
 static void assign_thread_input( struct msg_queue *queue, struct thread_input *new_input )
 {
     struct thread_input *old_input = queue->input;
-    user_handle_t new_focus = 0, new_active = 0;
-    struct thread *owner;
+    user_handle_t new_focus = 0, new_active = 0, new_capture = 0;
+    struct message *msg, *next;
 
     if (old_input == new_input) return;
 
-    if (old_input->shared->focus && (owner = get_window_thread( old_input->shared->focus )))
-    {
-        new_focus = owner->queue == queue ? old_input->shared->focus : 0;
-        release_object( owner );
-    }
-    if (old_input->shared->active && (owner = get_window_thread( old_input->shared->active )))
-    {
-        new_active = owner->queue == queue ? old_input->shared->active : 0;
-        release_object( owner );
-    }
+    if (window_owned_by_queue( old_input->shared->focus, queue )) new_focus = old_input->shared->focus;
+    if (window_owned_by_queue( old_input->shared->active, queue )) new_active = old_input->shared->active;
+    if (window_owned_by_queue( old_input->shared->capture, queue )) new_capture = old_input->shared->capture;
 
     SHARED_WRITE_BEGIN( old_input->shared, input_shm_t )
     {
@@ -414,6 +430,13 @@ static void assign_thread_input( struct msg_queue *queue, struct thread_input *n
             if (new_focus) old_shared->focus = 0;
             if (!new_shared->active) new_shared->active = new_active;
             if (new_active) old_shared->active = 0;
+            if (new_capture && !new_shared->capture)
+            {
+                new_shared->capture    = new_capture;
+                new_shared->menu_owner = old_shared->menu_owner;
+                new_shared->move_size  = old_shared->move_size;
+                old_shared->capture = old_shared->menu_owner = old_shared->move_size = 0;
+            }
 
             new_shared->cursor_count += queue->cursor_count;
             old_shared->cursor_count -= queue->cursor_count;
@@ -429,6 +452,16 @@ static void assign_thread_input( struct msg_queue *queue, struct thread_input *n
     {
         unlock_input_keystate( old_input );
         lock_input_keystate( new_input );
+    }
+
+    /* hardware messages queued for this thread's windows are still to be
+     * delivered to it; a keyboard message without a window follows the focus */
+    LIST_FOR_EACH_ENTRY_SAFE( msg, next, &old_input->msg_list, struct message, entry )
+    {
+        if (msg->win ? !window_owned_by_queue( msg->win, queue ) : !new_focus) continue;
+        list_remove( &msg->entry );
+        list_add_tail( &new_input->msg_list, &msg->entry );
+        set_queue_bits( queue, get_hardware_msg_bit( msg->msg ) );
     }
 
     /* invalidate the old object to force clients to refresh their cached thread input */
@@ -563,7 +596,7 @@ static void update_desktop_cursor_handle( struct desktop *desktop, struct thread
 }
 
 /* set the cursor position and queue the corresponding mouse message */
-static void set_cursor_pos( struct desktop *desktop, int x, int y )
+static void set_cursor_pos( struct desktop *desktop, user_handle_t win, int x, int y )
 {
     static const struct hw_msg_source source = { IMDT_UNAVAILABLE, IMO_SYSTEM };
     const struct rawinput_device *device;
@@ -577,6 +610,7 @@ static void set_cursor_pos( struct desktop *desktop, int x, int y )
 
     if (!(msg = alloc_hardware_message( 0xff515700, source, get_tick_count(), 0 ))) return;
 
+    msg->win = win;
     msg->msg = WM_MOUSEMOVE;
     msg->x   = x;
     msg->y   = y;
@@ -587,9 +621,13 @@ static void set_cursor_pos( struct desktop *desktop, int x, int y )
 void update_cursor_pos( struct desktop *desktop )
 {
     desktop_shm_t *desktop_shm;
+    user_handle_t win = 0;
 
     desktop_shm = desktop->shared;
-    set_cursor_pos( desktop, desktop_shm->cursor.x, desktop_shm->cursor.y );
+    /* the driver may have reported the cursor on the frame the window manager draws for a window */
+    if (is_point_on_host_frame( desktop, desktop->cursor_win, desktop_shm->cursor.x, desktop_shm->cursor.y ))
+        win = desktop->cursor_win;
+    set_cursor_pos( desktop, win, desktop_shm->cursor.x, desktop_shm->cursor.y );
 }
 
 /* retrieve default position and time for synthesized messages */
@@ -603,12 +641,33 @@ static void get_message_defaults( struct msg_queue *queue, int *x, int *y, unsig
     *time = get_tick_count();
 }
 
+/* find the window that holds the mouse with a button pressed, if it isn't of the foreground input */
+static user_handle_t get_background_clip_window( struct desktop *desktop )
+{
+    static const unsigned char buttons[] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
+    const desktop_shm_t *desktop_shm = desktop->shared;
+    struct thread *thread;
+    user_handle_t win;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(buttons); i++) if (desktop_shm->keystate[buttons[i]] & 0x80) break;
+    if (i == ARRAY_SIZE(buttons)) return 0;
+
+    /* the driver gets the mouse events in the thread of the top-level window */
+    if (!(win = get_top_level_window( desktop->cursor_win ))) return 0;
+    if (!(thread = get_window_thread( win ))) return 0;
+    if (!thread->queue || thread->queue->input == desktop->foreground_input) win = 0;
+    release_object( thread );
+    return win;
+}
+
 /* set the cursor clip rectangle */
 void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, unsigned int flags, int reset )
 {
     desktop_shm_t *desktop_shm = desktop->shared;
     struct rectangle top_rect, new_rect;
     unsigned int old_flags;
+    user_handle_t win;
     int x, y;
 
     get_virtual_screen_rect( desktop, &top_rect, 1 );
@@ -635,7 +694,7 @@ void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, 
     /* warp the mouse to be inside the clip rect */
     x = max( min( desktop_shm->cursor.x, new_rect.right - 1 ), new_rect.left );
     y = max( min( desktop_shm->cursor.y, new_rect.bottom - 1 ), new_rect.top );
-    if (x != desktop_shm->cursor.x || y != desktop_shm->cursor.y) set_cursor_pos( desktop, x, y );
+    if (x != desktop_shm->cursor.x || y != desktop_shm->cursor.y) set_cursor_pos( desktop, 0, x, y );
 
     /* request clip cursor rectangle reset to the desktop thread */
     if (reset) post_desktop_message( desktop, WM_WINE_CLIPCURSOR, flags, FALSE );
@@ -643,6 +702,19 @@ void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, 
     /* notify foreground thread of reset, clipped, or released cursor rect */
     if (reset || flags != SET_CURSOR_NOCLIP || old_flags != SET_CURSOR_NOCLIP)
         queue_cursor_message( desktop, 0, WM_WINE_CLIPCURSOR, flags, reset );
+
+    /* A window embedded into a window of another X11 client can be clicked without getting the
+     * foreground. Its thread has the pointer while the button is pressed, and has to clip it. */
+    if (desktop->clip_win && (reset || flags == SET_CURSOR_NOCLIP))
+    {
+        queue_cursor_message( desktop, desktop->clip_win, WM_WINE_CLIPCURSOR, flags, reset );
+        desktop->clip_win = 0;
+    }
+    else if (!reset && flags != SET_CURSOR_NOCLIP && (win = get_background_clip_window( desktop )))
+    {
+        queue_cursor_message( desktop, win, WM_WINE_CLIPCURSOR, flags, reset );
+        desktop->clip_win = win;
+    }
 }
 
 /* change the foreground input and reset the cursor clip rect */
@@ -698,6 +770,7 @@ void add_queue_hook_count( struct thread *thread, unsigned int index, int count 
     SHARED_WRITE_BEGIN( thread->queue->shared, queue_shm_t )
     {
         shared->hooks_count[index] += count;
+        shared->hooks_serial++;
     }
     SHARED_WRITE_END;
 
@@ -1957,6 +2030,8 @@ static struct thread *get_foreground_thread( struct desktop *desktop, user_handl
         input_shm_t *input_shm = desktop->foreground_input->shared;
         if (!(window = input_shm->focus)) window = input_shm->active;
     }
+    /* mouse events have no window while the cursor is clipped */
+    if (!window) window = desktop->clip_win;
     if (window) return get_window_thread( window );
     return NULL;
 }
@@ -4041,12 +4116,22 @@ DECL_HANDLER(set_cursor)
     }
     SHARED_WRITE_END;
 
-    if (req->flags & SET_CURSOR_POS) set_cursor_pos( desktop, req->x, req->y );
+    if (req->flags & SET_CURSOR_POS) set_cursor_pos( desktop, 0, req->x, req->y );
     if (req->flags & SET_CURSOR_CLIP) set_clip_rectangle( desktop, &req->clip, req->flags, 0 );
     if (req->flags & SET_CURSOR_NOCLIP) set_clip_rectangle( desktop, NULL, SET_CURSOR_NOCLIP, 0 );
 
     new_cursor = input_shm->cursor_count < 0 ? 0 : input_shm->cursor;
-    if (prev_cursor != new_cursor) update_desktop_cursor_handle( desktop, input, new_cursor );
+    /* A hide/show transition must reach the driver even when the effective
+     * cursor stays zero.  An application that hides the pointer with
+     * ShowCursor(FALSE) and also sets a null cursor while it is hidden leaves
+     * both prev_cursor and new_cursor at zero on ShowCursor(TRUE), so the
+     * handle comparison alone sends nothing and the pointer stays invisible
+     * until an unrelated event sets a cursor again.  WebView2 content does
+     * exactly this while dragging a slider.  A null handle resolves to the
+     * window class cursor, then IDC_ARROW, on the client side. */
+    if (prev_cursor != new_cursor
+            || (reply->prev_count < 0) != (input_shm->cursor_count < 0))
+        update_desktop_cursor_handle( desktop, input, new_cursor );
 
     reply->new_x       = desktop_shm->cursor.x;
     reply->new_y       = desktop_shm->cursor.y;

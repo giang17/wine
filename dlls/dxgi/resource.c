@@ -18,8 +18,21 @@
  */
 
 #include "dxgi_private.h"
+#include "d3d11.h"
+#include "winternl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
+
+static struct list dxgi_shared_resources = LIST_INIT(dxgi_shared_resources);
+
+static CRITICAL_SECTION dxgi_shared_cs;
+static CRITICAL_SECTION_DEBUG dxgi_shared_cs_debug =
+{
+    0, 0, &dxgi_shared_cs,
+    {&dxgi_shared_cs_debug.ProcessLocksList, &dxgi_shared_cs_debug.ProcessLocksList},
+      0, 0, {(DWORD_PTR)(__FILE__ ": dxgi_shared_cs")}
+};
+static CRITICAL_SECTION dxgi_shared_cs = {&dxgi_shared_cs_debug, -1, 0, 0, 0, 0};
 
 /* Inner IUnknown methods */
 
@@ -79,6 +92,13 @@ static ULONG STDMETHODCALLTYPE dxgi_resource_inner_Release(IUnknown *iface)
 
     if (!refcount)
     {
+        if (resource->shared_handle)
+        {
+            EnterCriticalSection(&dxgi_shared_cs);
+            list_remove(&resource->shared_entry);
+            LeaveCriticalSection(&dxgi_shared_cs);
+            CloseHandle(resource->shared_handle);
+        }
         if (resource->parent_resource)
             IDXGIResource1_Release(resource->parent_resource);
         wined3d_private_store_cleanup(&resource->private_store);
@@ -216,9 +236,13 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_Unmap(IDXGISurface2 *iface)
 static HRESULT STDMETHODCALLTYPE dxgi_surface_GetDC(IDXGISurface2 *iface, BOOL discard, HDC *hdc)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface2(iface);
+    static int once;
     HRESULT hr;
 
-    FIXME("iface %p, discard %d, hdc %p semi-stub!\n", iface, discard, hdc);
+    if (!once++)
+        FIXME("iface %p, discard %d, hdc %p semi-stub!\n", iface, discard, hdc);
+    else
+        TRACE("iface %p, discard %d, hdc %p.\n", iface, discard, hdc);
 
     if (!hdc)
         return E_INVALIDARG;
@@ -234,6 +258,96 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_GetDC(IDXGISurface2 *iface, BOOL d
     return hr;
 }
 
+/* Surface-to-window blit for standalone DXGI surfaces.
+ * On Windows, DirectComposition composites DXGI surface content into
+ * associated windows automatically. Wine lacks this compositing, so
+ * after an app draws via GetDC/ReleaseDC on a standalone surface (not
+ * a swapchain back buffer), we manually blit to matching popup windows.
+ *
+ * The targeting below is a size-match heuristic (visible WS_POPUP/owned
+ * window whose client area equals the surface) rather than a real
+ * surface->window binding, and it can blit to more than one same-size
+ * popup at once.  This is deliberate and, in practice, the only option:
+ * a proper binding would need the surface to be associated with a window
+ * through the DComp visual tree (IDCompositionVisual::SetContent on a
+ * visual whose target is the popup), but apps that actually hit this path
+ * do not do that.  Investigated for issue 10 (2026-06-19) with KORG Trinity,
+ * standalone and embedded: its popups are composition-swapchain targets and
+ * the GetDC/ReleaseDC surfaces (from IDCompositionSurface::BeginDraw with
+ * IID_IDXGISurface) are never set as visual content, so dcomp has no HWND to
+ * hand us — there is nothing to bind to.  A prototype binding (stamp the
+ * owning HWND onto the surface via SetPrivateData, read it here) was built
+ * and verified to never engage for any tested plugin, so it was dropped in
+ * favour of this documented heuristic.
+ *
+ * Blitting to every same-size popup is safe in the observed cases because
+ * such sibling popups carry identical content (e.g. symmetric scrollbar
+ * troughs).  The over-blit would only be visibly wrong for two same-size
+ * popups holding *different* content drawn from the same surface API; not
+ * observed in practice.  Tightening to a single window is NOT done: the
+ * correct target is always among the matches today, so picking one risks
+ * leaving the right window with stale content. */
+
+struct surface_blit_data
+{
+    HDC src_dc;
+    unsigned int width;
+    unsigned int height;
+    unsigned int blit_count;
+};
+
+static BOOL CALLBACK surface_blit_enum_proc(HWND hwnd, LPARAM lparam)
+{
+    struct surface_blit_data *data = (struct surface_blit_data *)lparam;
+    unsigned int w, h;
+    RECT client;
+    LONG style;
+    HDC dst_dc;
+
+    if (!IsWindowVisible(hwnd))
+        return TRUE;
+
+    /* Only consider popup windows or owned windows — skip main app windows. */
+    style = GetWindowLongW(hwnd, GWL_STYLE);
+    if (!(style & WS_POPUP) && !GetWindow(hwnd, GW_OWNER))
+        return TRUE;
+
+    GetClientRect(hwnd, &client);
+    w = client.right - client.left;
+    h = client.bottom - client.top;
+
+    if (w != data->width || h != data->height || w == 0 || h == 0)
+        return TRUE;
+
+    dst_dc = GetDC(hwnd);
+    if (dst_dc)
+    {
+        BitBlt(dst_dc, 0, 0, w, h, data->src_dc, 0, 0, SRCCOPY);
+        ReleaseDC(hwnd, dst_dc);
+        data->blit_count++;
+        TRACE("Blit DXGI surface %ux%u to popup hwnd %p.\n", w, h, hwnd);
+    }
+
+    return TRUE;
+}
+
+static void dxgi_surface_blit_to_popup_windows(HDC src_dc,
+        unsigned int width, unsigned int height)
+{
+    struct surface_blit_data data;
+
+    data.src_dc = src_dc;
+    data.width = width;
+    data.height = height;
+    data.blit_count = 0;
+
+    EnumWindows(surface_blit_enum_proc, (LPARAM)&data);
+
+    if (data.blit_count)
+        TRACE("Blit DXGI surface %ux%u to %u popup window(s).\n",
+                width, height, data.blit_count);
+}
+
 static HRESULT STDMETHODCALLTYPE dxgi_surface_ReleaseDC(IDXGISurface2 *iface, RECT *dirty_rect)
 {
     struct dxgi_resource *resource = impl_from_IDXGISurface2(iface);
@@ -241,7 +355,35 @@ static HRESULT STDMETHODCALLTYPE dxgi_surface_ReleaseDC(IDXGISurface2 *iface, RE
 
     TRACE("iface %p, rect %s\n", iface, wine_dbgstr_rect(dirty_rect));
 
-    if (!IsRectEmpty(dirty_rect))
+    /* Blit standalone surface content to matching popup windows before
+     * releasing the DC. On Windows, DirectComposition would composite
+     * DXGI surface content into associated windows automatically. */
+    if (resource->dc)
+    {
+        struct wined3d_sub_resource_desc desc;
+        struct wined3d_texture *texture;
+        struct wined3d_swapchain *swapchain;
+
+        wined3d_mutex_lock();
+        texture = wined3d_texture_from_resource(resource->wined3d_resource);
+        swapchain = wined3d_texture_get_swapchain(texture);
+
+        if (!swapchain)
+        {
+            wined3d_resource_get_sub_resource_desc(resource->wined3d_resource,
+                    resource->subresource_idx, &desc);
+            wined3d_mutex_unlock();
+
+            if (desc.width > 1 && desc.height > 1)
+                dxgi_surface_blit_to_popup_windows(resource->dc, desc.width, desc.height);
+        }
+        else
+        {
+            wined3d_mutex_unlock();
+        }
+    }
+
+    if (dirty_rect && !IsRectEmpty(dirty_rect))
         FIXME("dirty rectangle is ignored.\n");
 
     wined3d_mutex_lock();
@@ -475,13 +617,74 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSubresourceSurface(IDXGIRes
     return S_OK;
 }
 
+/* The handle of a shared resource is an event that serves as a token: a
+ * resource keeps one, CreateSharedHandle() returns duplicates of it, and a
+ * handle is resolved by comparing kernel objects, so that it survives
+ * DuplicateHandle(). A handle resolves only in the process that created it
+ * and only while the resource exists. */
+struct wined3d_resource *dxgi_resource_from_shared_handle(HANDLE handle)
+{
+    struct wined3d_resource *wined3d_resource = NULL;
+    struct dxgi_resource *resource;
+
+    EnterCriticalSection(&dxgi_shared_cs);
+    LIST_FOR_EACH_ENTRY(resource, &dxgi_shared_resources, struct dxgi_resource, shared_entry)
+    {
+        if (!NtCompareObjects(resource->shared_handle, handle))
+        {
+            wined3d_resource = resource->wined3d_resource;
+            break;
+        }
+    }
+    LeaveCriticalSection(&dxgi_shared_cs);
+
+    return wined3d_resource;
+}
+
 static HRESULT STDMETHODCALLTYPE dxgi_resource_CreateSharedHandle(IDXGIResource1 *iface,
         const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle)
 {
-    FIXME("iface %p, attributes %p, access %#lx, name %s, handle %p stub!\n", iface, attributes,
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Texture2D *texture;
+    HRESULT hr = S_OK;
+
+    TRACE("iface %p, attributes %p, access %#lx, name %s, handle %p.\n", iface, attributes,
             access, wine_dbgstr_w(name), handle);
 
-    return E_NOTIMPL;
+    if (!handle)
+        return E_INVALIDARG;
+    *handle = NULL;
+
+    if (FAILED(IUnknown_QueryInterface(resource->outer_unknown, &IID_ID3D11Texture2D, (void **)&texture)))
+    {
+        FIXME("Only 2D textures can be shared.\n");
+        return E_NOTIMPL;
+    }
+    ID3D11Texture2D_GetDesc(texture, &desc);
+    ID3D11Texture2D_Release(texture);
+
+    if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
+    {
+        WARN("Resource was not created with D3D11_RESOURCE_MISC_SHARED_NTHANDLE.\n");
+        return E_INVALIDARG;
+    }
+
+    if (name)
+        FIXME("Ignoring name %s.\n", wine_dbgstr_w(name));
+
+    EnterCriticalSection(&dxgi_shared_cs);
+    if (!resource->shared_handle)
+    {
+        if ((resource->shared_handle = CreateEventW(NULL, TRUE, FALSE, NULL)))
+            list_add_tail(&dxgi_shared_resources, &resource->shared_entry);
+    }
+    if (!resource->shared_handle || !DuplicateHandle(GetCurrentProcess(), resource->shared_handle,
+            GetCurrentProcess(), handle, 0, attributes && attributes->bInheritHandle, DUPLICATE_SAME_ACCESS))
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    LeaveCriticalSection(&dxgi_shared_cs);
+
+    return hr;
 }
 
 static const struct IDXGIResource1Vtbl dxgi_resource_vtbl =
@@ -539,6 +742,7 @@ HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
     resource->device = device;
     resource->wined3d_resource = wined3d_resource;
     resource->dc = NULL;
+    resource->shared_handle = NULL;
     if (is_subresource)
     {
         resource->parent_resource = parent_resource;

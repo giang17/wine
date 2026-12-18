@@ -171,6 +171,17 @@ HRESULT dxgi_adapter_create(struct dxgi_factory *factory, UINT ordinal,
         struct dxgi_adapter **adapter);
 struct dxgi_adapter *unsafe_impl_from_IDXGIAdapter(IDXGIAdapter *iface);
 
+/* DComp composition reblit timer IDs, shared between factory.c (set/handle)
+ * and swapchain.c (kill on teardown). */
+#define DCOMP_REBLIT_TIMER_ID 0xDC01
+#define DCOMP_POPUP_REBLIT_TIMER_ID 0xDC02
+
+/* Count of currently subclassed DComp target windows (defined in factory.c).
+ * Controls full-vs-popup mode; d3d11_swapchain_Release() decrements it when it
+ * un-subclasses a target on its own UI thread. */
+extern LONG dcomp_subclassed_target_count;
+extern void dcomp_swapchain_subclass_teardown(HWND hwnd);
+
 /* IDXGISwapChain */
 struct d3d11_swapchain
 {
@@ -186,6 +197,16 @@ struct d3d11_swapchain
     IDXGIOutput *target;
     LONG present_count;
     LONG in_set_fullscreen_state;
+    DXGI_ALPHA_MODE alpha_mode;
+    /* Thread of the most recent Present().  The DComp reblit timer runs on the
+     * target window's thread and only presents when that is the same thread. */
+    DWORD present_thread_id;
+
+    /* DComp composition-swapchain teardown bookkeeping (see d3d11_swapchain_Release).
+     * Each composition swapchain owns one comp_wnd and subclasses at most one
+     * target window (verified 1:1 — every popup gets its own swapchain). */
+    HWND comp_wnd;
+    HWND target_hwnd;
 };
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
@@ -212,10 +233,13 @@ struct dxgi_resource
     struct wined3d_resource *wined3d_resource;
     unsigned int subresource_idx;
     HDC dc;
+    HANDLE shared_handle;
+    struct list shared_entry;
 };
 
 HRESULT dxgi_resource_init(struct dxgi_resource *resource, IDXGIDevice *device,
         IUnknown *outer, BOOL needs_surface, struct wined3d_resource *wined3d_resource,
         IDXGIResource1 *parent_resource, unsigned int subresource_index);
+struct wined3d_resource *dxgi_resource_from_shared_handle(HANDLE handle);
 
 #endif /* __WINE_DXGI_PRIVATE_H */

@@ -50,7 +50,17 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s
 extern struct window_surface *get_driver_window_surface( struct window_surface *surface, struct ratio scale );
 extern void erase_now( HWND hwnd, UINT rdw_flags );
 extern void flush_window_surfaces( BOOL idle );
+extern BOOL set_layered_child_bitmap( HWND hwnd, const DWORD *bits, int width, int height, const RECT *rect,
+                                      COLORREF key, const BLENDFUNCTION *blend, UINT flags );
+extern void set_layered_child_pos( HWND hwnd, HWND parent, const RECT *rect, BOOL visible );
+extern void remove_layered_child( HWND hwnd );
+extern void invalidate_layered_child( HWND hwnd, BOOL flush );
+extern void update_foreign_layered_child( HWND toplevel, HWND hwnd );
+extern void remove_foreign_layered_children( HWND toplevel );
+extern void present_client_surfaces( HWND toplevel );
 extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
+extern void inherit_window_surface_bits( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+                                        const RECT *old_visible_rect, const RECT *rects );
 extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
                                       const RECT *old_visible_rect, const RECT *valid_rects );
 extern void register_window_surface( struct window_surface *old,
@@ -82,6 +92,7 @@ extern LRESULT call_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam,
 extern LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam,
                                    size_t lparam_size, size_t message_size, BOOL ansi );
 extern BOOL is_hooked( INT id );
+extern void free_thread_hook_chains(void);
 
 /* imm.c */
 extern void cleanup_imm_thread(void);
@@ -97,13 +108,15 @@ extern BOOL grab_fullscreen;
 extern BOOL is_mouse_in_pointer_enabled( HWND hwnd );
 extern HWND get_active_window(void);
 extern HWND get_capture(void);
+extern void cancel_capture_for_wm_change( HWND hwnd );
 extern HWND get_focus(void);
 extern DWORD get_input_state(void);
 extern DWORD get_last_input_time(void);
 extern BOOL get_async_keyboard_state( BYTE state[256] );
 extern BOOL set_capture_window( HWND hwnd, UINT gui_flags, HWND *prev_ret );
+extern BOOL set_capture_window_grab( HWND hwnd, HWND grab_hwnd, UINT gui_flags, HWND *prev_ret );
 extern BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL force );
-extern BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD new_active_thread_id );
+extern BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD other_thread_id );
 extern BOOL set_ime_composition_rect( HWND hwnd, RECT rect );
 extern void toggle_caret( HWND hwnd );
 extern void update_mouse_tracking_info( HWND hwnd );
@@ -121,6 +134,9 @@ extern UINT draw_nc_menu_bar( HDC hdc, RECT *rect, HWND hwnd );
 extern void end_menu( HWND hwnd );
 extern HMENU get_menu( HWND hwnd );
 extern UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y );
+extern void measure_uah_menu_item( HWND hwnd, struct uah_measure_menu_item *uah );
+extern void draw_menu_bar_background( HWND hwnd, struct uah_menu *uah );
+extern void draw_menu_bar_item( HWND hwnd, struct uah_draw_menu_item *uah );
 extern BOOL get_menu_info( HMENU handle, MENUINFO *info );
 extern INT get_menu_item_count( HMENU handle );
 extern UINT get_menu_state( HMENU handle, UINT item_id, UINT flags );
@@ -182,6 +198,7 @@ extern int get_system_metrics( int index );
 extern UINT get_thread_dpi(void);
 extern UINT set_thread_dpi_awareness_context( UINT context );
 extern UINT get_thread_dpi_awareness_context(void);
+extern BOOL process_dpi_awareness_unset(void);
 extern RECT get_virtual_screen_rect( UINT dpi, MONITOR_DPI_TYPE type );
 extern const char *gpu_device_name( UINT16 vendor, UINT16 device, const char *name );
 extern BOOL is_exiting_thread( DWORD tid );
@@ -317,6 +334,7 @@ extern HWND is_current_process_window( HWND hwnd );
 extern HWND is_current_thread_window( HWND hwnd );
 extern BOOL is_desktop_window( HWND hwnd );
 extern BOOL is_iconic( HWND hwnd );
+extern void sync_zorder_after_wm_raise( HWND hwnd, BOOL activated );
 extern BOOL is_window_drawable( HWND hwnd, BOOL icon );
 extern BOOL is_window_enabled( HWND hwnd );
 extern BOOL is_window_unicode( HWND hwnd );
@@ -340,6 +358,8 @@ extern BOOL screen_to_client( HWND hwnd, POINT *pt );
 extern LONG_PTR set_window_long( HWND hwnd, INT offset, UINT size, LONG_PTR newval,
                                  BOOL ansi );
 extern void set_window_normal_placement( HWND hwnd, RECT rect );
+extern BOOL paint_layered_child( HWND hwnd );
+extern void update_surface_region( HWND hwnd );
 extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
 extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
 extern void update_window_state( HWND hwnd );
@@ -353,6 +373,7 @@ extern BOOL client_surface_set_color_space( struct client_surface *surface, VkCo
 extern BOOL client_surface_get_size( struct client_surface *surface, SIZE *virtual_size, SIZE *monitor_size );
 extern void use_window_client_surface( struct client_surface *surface, BOOL use );
 extern struct client_surface *get_unused_client_surface( HWND hwnd, int format, BOOL raw );
+extern void client_surface_wait( struct client_surface *surface, BOOL presented );
 extern SIZE get_client_swapchain_size( HWND toplevel, HWND hwnd );
 extern HICON get_window_icon_info( HWND hwnd, UINT type, HICON icon, ICONINFO *ret );
 extern void init_startup_info(void);

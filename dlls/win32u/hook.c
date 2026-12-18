@@ -58,6 +58,173 @@ static const char *debugstr_hook_id( unsigned int id )
     return hook_names[id - WH_MINHOOK];
 }
 
+/* hooks that run in the current thread for a hook id, valid until the hooks of its queue change */
+struct hook_chain
+{
+    INT  id;
+    UINT serial;
+    UINT refs;
+    UINT count;
+    struct
+    {
+        HHOOK    handle;
+        HOOKPROC proc;
+        BOOL     unicode;
+        WCHAR    module[MAX_PATH];
+    } hooks[1];
+};
+
+static void release_hook_chain( struct hook_chain *chain )
+{
+    if (chain && !--chain->refs) free( chain );
+}
+
+void free_thread_hook_chains(void)
+{
+    struct user_thread_info *thread_info = get_user_thread_info();
+    UINT i;
+
+    if (!thread_info->hook_chains) return;
+    for (i = 0; i < NB_HOOKS; i++) release_hook_chain( thread_info->hook_chains[i] );
+    free( thread_info->hook_chains );
+    thread_info->hook_chains = NULL;
+}
+
+/* low-level hooks run in the thread that set them, and event hooks depend on the event */
+static BOOL is_cached_hook_id( INT id )
+{
+    return id != WH_KEYBOARD_LL && id != WH_MOUSE_LL && id != WH_WINEVENT;
+}
+
+static BOOL get_hooks_serial( UINT *serial )
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const queue_shm_t *queue_shm;
+    UINT status;
+
+    *serial = 0;
+    while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
+        *serial = queue_shm->hooks_serial;
+    return !status;
+}
+
+static NTSTATUS get_hook_info( HHOOK handle, BOOL get_next, struct win_hook_params *info, WCHAR *module )
+{
+    NTSTATUS status;
+
+    SERVER_START_REQ( get_hook_info )
+    {
+        req->handle = wine_server_user_handle( handle );
+        req->get_next = get_next;
+        req->event = EVENT_MIN;
+        wine_server_set_reply( req, module, (MAX_PATH - 1) * sizeof(WCHAR) );
+        if (!(status = wine_server_call( req )))
+        {
+            module[wine_server_reply_size(req) / sizeof(WCHAR)] = 0;
+            info->handle       = wine_server_ptr_handle( reply->handle );
+            info->id           = reply->id;
+            info->pid          = reply->pid;
+            info->tid          = reply->tid;
+            info->proc         = wine_server_get_ptr( reply->proc );
+            info->next_unicode = reply->unicode;
+        }
+    }
+    SERVER_END_REQ;
+    return status;
+}
+
+static BOOL hook_exists( HHOOK handle )
+{
+    struct win_hook_params info = {0};
+    WCHAR module[MAX_PATH];
+
+    return !get_hook_info( handle, FALSE, &info, module ) && info.handle;
+}
+
+static struct hook_chain *query_hook_chain( INT id, UINT serial )
+{
+    struct win_hook_params info = {0};
+    struct hook_chain *chain, *tmp;
+    WCHAR module[MAX_PATH];
+    UINT capacity = 1;
+
+    if (!(chain = malloc( sizeof(*chain) ))) return NULL;
+    chain->id = id;
+    chain->serial = serial;
+    chain->refs = 1;
+    chain->count = 0;
+
+    SERVER_START_REQ( start_hook_chain )
+    {
+        req->id = id;
+        req->event = EVENT_MIN;
+        wine_server_set_reply( req, module, sizeof(module) - sizeof(WCHAR) );
+        if (!wine_server_call( req ))
+        {
+            module[wine_server_reply_size(req) / sizeof(WCHAR)] = 0;
+            info.handle       = wine_server_ptr_handle( reply->handle );
+            info.proc         = wine_server_get_ptr( reply->proc );
+            info.next_unicode = reply->unicode;
+        }
+    }
+    SERVER_END_REQ;
+    if (!info.proc) return chain;
+
+    for (;;)
+    {
+        if (chain->count == capacity)
+        {
+            capacity *= 2;
+            if (!(tmp = realloc( chain, offsetof( struct hook_chain, hooks[capacity] ) ))) break;
+            chain = tmp;
+        }
+        chain->hooks[chain->count].handle = info.handle;
+        chain->hooks[chain->count].proc = info.proc;
+        chain->hooks[chain->count].unicode = info.next_unicode;
+        wcscpy( chain->hooks[chain->count].module, module );
+        chain->count++;
+
+        memset( &info, 0, sizeof(info) );
+        if (get_hook_info( chain->hooks[chain->count - 1].handle, TRUE, &info, module ) || !info.proc) break;
+    }
+
+    SERVER_START_REQ( finish_hook_chain )
+    {
+        req->id = id;
+        wine_server_call( req );
+    }
+    SERVER_END_REQ;
+    return chain;
+}
+
+/* get the hooks to call for a hook id, asking the server only when the hooks have changed */
+static struct hook_chain *get_hook_chain( INT id )
+{
+    struct user_thread_info *thread_info = get_user_thread_info();
+    struct hook_chain **chains = thread_info->hook_chains;
+    UINT serial;
+
+    if (!is_cached_hook_id( id ) || !get_hooks_serial( &serial )) return NULL;
+    if (!chains && !(chains = thread_info->hook_chains = calloc( NB_HOOKS, sizeof(*chains) ))) return NULL;
+    chains += id - WH_MINHOOK;
+    if (!*chains || (*chains)->serial != serial)
+    {
+        release_hook_chain( *chains );
+        *chains = query_hook_chain( id, serial );
+    }
+    return *chains;
+}
+
+static void get_chain_hook( const struct hook_chain *chain, UINT index, struct win_hook_params *info,
+                            WCHAR *module )
+{
+    info->id           = chain->id;
+    info->handle       = chain->hooks[index].handle;
+    info->proc         = chain->hooks[index].proc;
+    info->next_unicode = chain->hooks[index].unicode;
+    wcscpy( module, chain->hooks[index].module );
+}
+
 BOOL is_hooked( INT id )
 {
     struct object_lock lock = OBJECT_LOCK_INIT;
@@ -204,7 +371,7 @@ static UINT get_ll_hook_timeout(void)
  * thread.
  */
 static LRESULT call_hook( struct win_hook_params *info, const WCHAR *module, size_t lparam_size,
-                          size_t message_size, BOOL ansi )
+                          size_t message_size, BOOL ansi, struct hook_chain *chain, UINT index )
 {
     DWORD_PTR ret = 0;
 
@@ -243,6 +410,8 @@ static LRESULT call_hook( struct win_hook_params *info, const WCHAR *module, siz
         size_t lparam_ret_size = lparam_size;
         HHOOK prev = thread_info->hook;
         BOOL prev_unicode = thread_info->hook_unicode;
+        struct hook_chain *prev_chain = thread_info->hook_chain;
+        UINT prev_index = thread_info->hook_index;
         struct win_hook_params *params = info;
         void *ret_ptr, *extra_buffer = NULL;
         SIZE_T extra_buffer_size = 0;
@@ -333,8 +502,11 @@ static LRESULT call_hook( struct win_hook_params *info, const WCHAR *module, siz
                params->proc, hook_names[params->id-WH_MINHOOK], params->code, (long)params->wparam,
                params->lparam, debugstr_w(module) );
 
+        if (chain) chain->refs++;
         thread_info->hook = params->handle;
         thread_info->hook_unicode = params->next_unicode;
+        thread_info->hook_chain = chain;
+        thread_info->hook_index = index;
         thread_info->hook_call_depth++;
         if (!KeUserModeCallback( NtUserCallWindowsHook, params, size, &ret_ptr, &ret_len ) &&
             ret_len >= sizeof(ret))
@@ -346,7 +518,10 @@ static LRESULT call_hook( struct win_hook_params *info, const WCHAR *module, siz
         }
         thread_info->hook = prev;
         thread_info->hook_unicode = prev_unicode;
+        thread_info->hook_chain = prev_chain;
+        thread_info->hook_index = prev_index;
         thread_info->hook_call_depth--;
+        release_hook_chain( chain );
 
         if (params != info) free( params );
         if (extra_buffer)
@@ -362,35 +537,42 @@ static LRESULT call_hook( struct win_hook_params *info, const WCHAR *module, siz
 LRESULT WINAPI NtUserCallNextHookEx( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam )
 {
     struct user_thread_info *thread_info = get_user_thread_info();
+    struct hook_chain *chain = thread_info->hook_chain;
+    UINT i, serial, index = thread_info->hook_index;
     struct win_hook_params info;
     WCHAR module[MAX_PATH];
+    NTSTATUS status;
 
     memset( &info, 0, sizeof(info) );
 
-    SERVER_START_REQ( get_hook_info )
+    if (chain && get_hooks_serial( &serial ) && serial == chain->serial)
     {
-        req->handle = wine_server_user_handle( thread_info->hook );
-        req->get_next = 1;
-        req->event = EVENT_MIN;
-        wine_server_set_reply( req, module, sizeof(module) - sizeof(WCHAR) );
-        if (!wine_server_call_err( req ))
-        {
-            module[wine_server_reply_size(req) / sizeof(WCHAR)] = 0;
-            info.handle       = wine_server_ptr_handle( reply->handle );
-            info.id           = reply->id;
-            info.pid          = reply->pid;
-            info.tid          = reply->tid;
-            info.proc         = wine_server_get_ptr( reply->proc );
-            info.next_unicode = reply->unicode;
-        }
+        if (++index >= chain->count) return 0;
+        get_chain_hook( chain, index, &info, module );
     }
-    SERVER_END_REQ;
+    else
+    {
+        if ((status = get_hook_info( thread_info->hook, TRUE, &info, module )))
+            RtlSetLastWin32Error( RtlNtStatusToDosError( status ) );
+
+        /* a cached hook that removed itself is gone, continue with the hooks that followed it */
+        if (!info.proc && !info.tid && chain && !hook_exists( thread_info->hook ))
+        {
+            for (i = index + 1; i < chain->count; i++)
+            {
+                memset( &info, 0, sizeof(info) );
+                if (!get_hook_info( chain->hooks[i].handle, FALSE, &info, module ) && info.proc) break;
+            }
+        }
+        chain = NULL;
+    }
+    if (!info.proc && !info.tid) return 0;
 
     info.code   = code;
     info.wparam = wparam;
     info.lparam = lparam;
     info.prev_unicode = thread_info->hook_unicode;
-    return call_hook( &info, module, 0, 0, FALSE );
+    return call_hook( &info, module, 0, 0, FALSE, chain, index );
 }
 
 LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam )
@@ -423,13 +605,14 @@ LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam )
     info.wparam = wparam;
     info.lparam = lparam;
     info.prev_unicode = TRUE;  /* assume Unicode for this function */
-    return call_hook( &info, module, 0, 0, FALSE );
+    return call_hook( &info, module, 0, 0, FALSE, NULL, 0 );
 }
 
 LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam, size_t lparam_size,
                             size_t message_size, BOOL ansi )
 {
     struct win_hook_params info;
+    struct hook_chain *chain;
     WCHAR module[MAX_PATH];
     DWORD_PTR ret;
 
@@ -444,6 +627,16 @@ LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam, size
     memset( &info, 0, sizeof(info) );
     info.prev_unicode = TRUE;
     info.id = id;
+    info.code   = code;
+    info.wparam = wparam;
+    info.lparam = lparam;
+
+    if ((chain = get_hook_chain( id )))
+    {
+        if (!chain->count) return 0;
+        get_chain_hook( chain, 0, &info, module );
+        return call_hook( &info, module, lparam_size, message_size, ansi, chain, 0 );
+    }
 
     SERVER_START_REQ( start_hook_chain )
     {
@@ -463,10 +656,7 @@ LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam, size
     SERVER_END_REQ;
     if (!info.tid && !info.proc) return 0;
 
-    info.code   = code;
-    info.wparam = wparam;
-    info.lparam = lparam;
-    ret = call_hook( &info, module, lparam_size, message_size, ansi );
+    ret = call_hook( &info, module, lparam_size, message_size, ansi, NULL, 0 );
 
     SERVER_START_REQ( finish_hook_chain )
     {
