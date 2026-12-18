@@ -1316,7 +1316,7 @@ This is the recommended branch. What it changes, by subsystem:
   of 1 and 30.1 for 2 on a 60 Hz monitor. `eglWaitClient()`, used before `glFinish()`, showed
   the right frame but held every such window at 53 frames per second or less. vatSys, which
   draws each of its map windows without a pause, uses 33 to 35 % of a core instead of 44 %
-  with four of them and 60 aircraft (giang17/wine issue 46). Drawables that are on screen keep
+  with four of them and no aircraft drawn (giang17/wine issue 46). Drawables that are on screen keep
   their interval
 - **winex11**: a DC on a window whose top-level belongs to another process takes the
   visual that top-level was created with instead of the default one. The xrender picture
