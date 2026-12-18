@@ -1346,10 +1346,12 @@ static void handle_xembed_info_notify( HWND hwnd, XPropertyEvent *event )
 static void handle_net_wm_state_notify( HWND hwnd, XPropertyEvent *event )
 {
     struct x11drv_win_data *data;
+    BOOL hidden = FALSE;
     UINT value = 0;
 
     if (!(data = get_win_data( hwnd ))) return;
-    if (event->state == PropertyNewValue) value = get_window_net_wm_state( event->display, event->window );
+    if (event->state == PropertyNewValue) value = get_window_net_wm_state( event->display, event->window, &hidden );
+    data->wm_hidden = hidden;
     window_net_wm_state_notify( data, event->serial, value );
     if (event->state == PropertyNewValue) window_drop_wm_demands_attention( data, event->display, event->window );
     release_win_data( data );
