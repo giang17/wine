@@ -1152,6 +1152,17 @@ This is the recommended branch. What it changes, by subsystem:
   all sixteen registers zeroed, `Sleep(0)`) reads zero registers before and after the
   backport on an Intel Core Ultra 7 265, 3 of 3 runs each, so that processor does not show
   the defect; `ntdll:exception` passes there with 0 failures in 5425 tests after it
+- **ntdll (guard page at the stack base)**: backport of 45d4eab6918 from Wine 12.0-rc3
+  (Alexandre Julliard, WineHQ bug 60892). `is_inside_thread_stack()` took an address for
+  part of the stack when it lay in `(DeallocationStack, StackBase]`, so a guard page that
+  begins exactly at the `StackBase` of a thread, memory of another allocation, was handled
+  as stack growth: its first access raised no `STATUS_GUARD_PAGE_VIOLATION`, and
+  `Tib.StackLimit` changed (a regression of de89ce1bfed, Wine 6.11). The range is now
+  `[DeallocationStack, StackBase)`. A thread that puts three guard pages at its `StackBase`
+  and accesses each once has counted 0, 1 and 2 exceptions after the three accesses before
+  the backport and 1, 2 and 3 after it, as for an allocation elsewhere, and `StackLimit`
+  stays (`projects/upstream-120rc3-backports` in the workspace); `ntdll:virtual` and
+  `ntdll:exception` have 0 failures after it on both architectures
 - **ntdll (`RtlVirtualUnwind2()` with NULL outputs)**: backport of a55cddce983 from Wine 11.8
   (Paul Gofman). On x64 `RtlVirtualUnwind2()` wrote the handler through its output
   pointer without checking it for NULL, and cleared the handler data also for an unwind without
@@ -3033,7 +3044,20 @@ This is the recommended branch. What it changes, by subsystem:
   backport of `b94b54c62b7` with Notepad++, REAPER 7.78 and Cubase Pro 15 through start,
   1000x640, maximised, restored, 560x640 and 1300x800 (window and client sizes as before,
   one row, two at a client width of 560) and with F11 from the maximised window in
-  Live 12 (`projects/menubar-592` in the workspace)
+  Live 12 (`projects/menubar-592` in the workspace). Wine 12.0-rc3 took the
+  `NtUserDrawMenuBarTemp()` commit of the series back (`ca34ce600d9` by Rémi Bernon, Wine
+  bug 61027, a distorted menu bar in Lazarus 4.8), carried as a backport: the function
+  draws the bar, so computing its height in `WM_NCCALCSIZE` sent `WM_DRAWITEM` to the
+  owner of an owner-drawn item, and `WM_UAHDRAWMENU` and `WM_UAHDRAWMENUITEM` to the owner
+  of a themed bar. `get_menu_bar_height()` lays the bar out itself again and adds the row
+  of the line below it, which had come with the return value of `NtUserDrawMenuBarTemp()`.
+  A window with one owner-drawn item in its bar got 6 `WM_DRAWITEM` inside `WM_NCCALCSIZE`
+  while it was created and its frame changed five times, none after; the eight cases of
+  `menubar-od-test` with a themed bar 5 `WM_UAHDRAWMENU` and 15 `WM_UAHDRAWMENUITEM` each,
+  3 and 9 after. The client area
+  stays 49 px below the window top and the non-client height 53; REAPER through the window
+  states above as before (`projects/upstream-120rc3-backports` and
+  `projects/menubar-od-test` in the workspace)
 - **wineserver**: a top-level's surface flush no longer overwrites child windows that
   belong to a *different process*. Such a child draws straight into the top-level's
   drawable while the owner flushes its own surface over it with a delay — a black
