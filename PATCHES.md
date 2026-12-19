@@ -763,7 +763,8 @@ This is the recommended branch. What it changes, by subsystem:
 - **dwrite text layout, backport of the layout rework from Wine 11.1/11.2 and of `HitTestPoint()`
   from 11.21** (21 upstream commits by Nikolay Sivov, 14 for the code and 7 for the tests,
   cherry-picked with their origin; `dlls/dwrite/layout.c` is now identical to upstream master
-  except for the fork's `dwrite_fontface_get_glyph_bbox()` arguments): the script and bidi level
+  except for the fork's `dwrite_fontface_get_glyph_bbox()` arguments and the empty-layout fix
+  in the next entry): the script and bidi level
   analyzers run over the whole text, formatted and inline runs are kept in one list, lines come
   from one helper, wrapping modes are supported better, runs are reordered for bidirectional
   text, and `IDWriteTextLayout::HitTestTextPosition()` and `HitTestPoint()` are implemented
@@ -774,6 +775,17 @@ This is the recommended branch. What it changes, by subsystem:
   fallback table (`Noto Sans Symbols2`, U+25D4); the same test binary against the previous
   `dwrite.dll` fails 347 times. Studio Pro's menus, toolbar, ruler and transport text and
   `juce8-icon-test` render pixel-identical before and after (issue 567)
+- **dwrite: `HitTestTextPosition()` on an empty layout** no longer dereferences a NULL run. A
+  layout without text has no effective runs, and the branch for the position after the last
+  character read the trailing run unchecked; the backport above brought it in, and upstream
+  master has the same lines. A test program calling `HitTestTextPosition(0)` on
+  `CreateTextLayout(L"")` faulted at that call; it now gets `S_OK` with the caret at (0,0) and
+  the height of the empty line (14.5 for Tahoma 12, the same as a line with text). Text
+  editors ask for this with an empty field: TX16Wx crashed as soon as its path field was
+  edited. Taken from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL).
+  `dwrite_test layout` gives the same result before and after on both architectures (105993
+  tests, the one known `todo` success); what Windows returns for an empty layout is not
+  measured (issue 768)
 - **wintypes**: `RoResolveNamespace()` looks up the `.winmd` files in `system32\WinMetadata`
   (backport of 5542cd8541f and 03d18c456aa from Wine 11.19, with their tests). The stub
   returned `RO_E_METADATA_NAME_NOT_FOUND` for every namespace, and the .NET Framework resolves
