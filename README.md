@@ -1,207 +1,279 @@
-```text
-+============================================================================+
-|                                                                            |
-|                            #   # ### #   # ####                            |
-|                            #   #  #  ##  # #                               |
-|                            # # #  #  # # # ###                             |
-|                            ## ##  #  #  ## #                               |
-|                            #   # ### #   # ####                            |
-|                                                                            |
-|         ####  ####  ####   #      # ####   ####  ###  #   # ####           |
-|         #   #     # #   # ##     #  #   # #     #   # ## ## #   #          |
-|         #   #  ###  #   #  #    #   #   # #     #   # # # # ####           |
-|         #   # #     #   #  #   #    #   # #     #   # #   # #              |
-|         ####  ##### ####  ### #     ####   ####  ###  #   # #              |
-|                                                                            |
-|                  Wine with DirectComposition and Direct2D                  |
-|                                                                            |
-|       Modern Windows software on Linux: built for DAWs and plugins,        |
-|                running .NET and WebView2 applications too.                 |
-|                                                                            |
-+============================================================================+
+<div align="center">
+<pre>
+                  #   # ### #   # ####                   
+                  #   #  #  ##  # #                      
+                  # # #  #  # # # ###                    
+                  ## ##  #  #  ## #                      
+                  #   # ### #   # ####                   
+&#32;                                                        
+####  ####  ####   #      # ####   ####  ###  #   # #### 
+#   #     # #   # ##     #  #   # #     #   # ## ## #   #
+#   #  ###  #   #  #    #   #   # #     #   # # # # #### 
+#   # #     #   #  #   #    #   # #     #   # #   # #    
+####  ##### ####  ### #     ####   ####  ###  #   # #    
+&#32;                                                        
+        Wine with DirectComposition and Direct2D         
+&#32;                                                        
+            Modern Windows software on Linux:            
+           built for DAWs and plugins, running           
+           .NET and WebView2 applications too.           
+</pre>
+</div>
 
-+--[ release info ]----------------------------------------------------------+
-|  repository ...... github.com/giang17/wine                                 |
-|  stable .......... d2d1-dcomp-11.0 on Wine 11.0, default branch            |
-|  rolling ......... d2d1-dcomp-<version> on the newest WineHQ devel tag     |
-|  release builds .. x86_64 Linux, glibc 2.35+, both PE architectures        |
-|  license ......... GNU LGPL, the same as Wine                              |
-+----------------------------------------------------------------------------+
+<p align="center">
+  <a href="#which-branch"><img alt="Base: Wine 11.0 stable" src="https://img.shields.io/badge/base-Wine%2011.0%20stable-blue"></a>
+  <a href="#which-branch"><img alt="Rolling: newest devel tag" src="https://img.shields.io/badge/rolling-newest%20devel%20tag-blue"></a>
+  <a href="PATCHES.md"><img alt="Modified modules: 100+" src="https://img.shields.io/badge/modified%20modules-100%2B-informational"></a>
+  <a href="https://github.com/giang17/wine/releases"><img alt="Latest release" src="https://img.shields.io/github/release-date/giang17/wine?label=latest%20release"></a>
+  <a href="https://github.com/giang17/wine/commits/d2d1-dcomp-11.0"><img alt="Last commit" src="https://img.shields.io/github/last-commit/giang17/wine/d2d1-dcomp-11.0?label=last%20commit"></a>
+  <a href="LICENSE"><img alt="License: LGPL-2.1-or-later" src="https://img.shields.io/badge/license-LGPL--2.1--or--later-green"></a>
+  <a href="https://github.com/giang17/wine/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/giang17/wine?style=flat&label=stars"></a>
+</p>
 
-+--[ about ]-----------------------------------------------------------------+
-|  Current Windows audio software draws its windows with DirectComposition,  |
-|  Direct2D, DirectWrite and DXGI: JUCE 8 and VSTGUI plugins,                |
-|  WebView2-based editors and the DAWs that host them. Stock Wine            |
-|  implements little of that stack, so these windows open black, flicker,    |
-|  lose their artwork, or the application stops before its first window.     |
-|  This fork implements the stack, fixes the Wine code around it from the    |
-|  X11 driver to the installers, and is in daily use for music production.   |
-|                                                                            |
-|  The same work carries applications outside audio: vatSys, an              |
-|  air-traffic-control radar client drawn with Direct2D; NinjaTrader, a WPF  |
-|  trading platform with a WebView2 chat; and, on the rolling branch, Power  |
-|  BI Desktop.                                                               |
-|                                                                            |
-|  PATCHES.md documents each change with its reason and measurements.        |
-+----------------------------------------------------------------------------+
+<p align="center">
+  <a href="https://github.com/giang17/wine/releases">Releases</a> |
+  <a href="PATCHES.md">PATCHES.md</a> |
+  <a href="UPSTREAM.md">UPSTREAM.md</a> |
+  <a href="https://github.com/giang17/wine/issues">Issues</a> |
+  <a href="#verifying-this-fork">Verifying this fork</a>
+</p>
 
-+--[ install ]---------------------------------------------------------------+
-|  RELEASE BUILDS                                                            |
-|  The Releases page carries a portable build of d2d1-dcomp-11.0 for x86_64  |
-|  Linux with both PE architectures. Unpack it into any directory and run    |
-|  it from there; the distribution's Wine stays untouched.                   |
-|                                                                            |
-|    $ sudo tar -C /opt -xf wine-d2d1-dcomp-<version>-x86_64.tar.xz          |
-|    $ WINEPREFIX=~/.wine-d2d1 \                                             |
-|        /opt/wine-d2d1-dcomp-<version>/bin/wine winecfg                     |
-|                                                                            |
-|  A build needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, current       |
-|  Fedora and Arch) and the libraries the distribution's own Wine package    |
-|  depends on, so installing that package is the simplest way to get them.   |
-|  On Arch the audio and media libraries are only optional dependencies of   |
-|  wine:                                                                     |
-|                                                                            |
-|    $ sudo pacman -S --needed wine alsa-lib libpulse \                      |
-|        gst-plugins-base-libs opencl-icd-loader libgphoto2 \                |
-|        vulkan-icd-loader                                                   |
-|                                                                            |
-|  Release builds have no FFmpeg support, so media decoding goes through     |
-|  GStreamer. They contain Wine only: no applications, plugins or            |
-|  installers.                                                               |
-|                                                                            |
-|  PACKAGES BY OTHERS                                                        |
-|    * Fedora 44 and 45: the COPR repository patrickl/wine-staging-dev       |
-|      builds the rolling branch with the wine-staging patchsets applied on  |
-|      top. A report from this package should say so.                        |
-|    * Arch Linux and CachyOS: mklnln/wine-d2d1-dcomp installs to            |
-|      /opt/wine-d2d1. Its source package builds the current                 |
-|      d2d1-dcomp-11.0, its binary package a fixed release build; compare    |
-|      its date before relying on it.                                        |
-|  Both are maintained by their authors, independently of this repository.   |
-|                                                                            |
-|  FROM SOURCE                                                               |
-|    $ git clone https://github.com/giang17/wine.git && cd wine              |
-|    $ git checkout d2d1-dcomp-11.0                                          |
-|    $ ./configure --prefix=/opt/wine-d2d1 --enable-archs=i386,x86_64        |
-|    $ make -j$(nproc)                                                       |
-|    $ sudo make install                                                     |
-|                                                                            |
-|  Build both architectures, with the i686-w64-mingw32 and                   |
-|  x86_64-w64-mingw32 cross compilers: 32-bit hosts and plugins load d2d1,   |
-|  dcomp and dxgi directly.                                                  |
-+----------------------------------------------------------------------------+
+**Release builds:** x86_64 Linux, glibc 2.35 or newer, both PE architectures.
 
-+--[ before the first run ]--------------------------------------------------+
-|    * wine.inf belongs to the install. It carries the fork's registry       |
-|      defaults, among them the HideWineVersion entries that keep JUCE       |
-|      8.0.13+ plugins on Direct2D instead of their GDI fallback. make       |
-|      install and the release builds include it; DLLs copied by hand        |
-|      without it fail silently.                                             |
-|    * Leave DXVK out of the prefix. It replaces dxgi.dll and d3d11.dll,     |
-|      where the fork's composition swapchains live. PATCHES.md describes    |
-|      the per-application switch for a machine that needs DXVK elsewhere.   |
-|    * On Wayland, keep Wine on Xwayland, the default while DISPLAY is set.  |
-|      The fork's display-driver changes are in winex11.drv;                 |
-|      winewayland.drv is unmodified.                                        |
-+----------------------------------------------------------------------------+
+## Why this fork exists
 
-+--[ which branch ]----------------------------------------------------------+
-|  d2d1-dcomp-11.0      base wine-11.0                                       |
-|                       Most users. Stable, maintained, the default branch   |
-|                       and the source of the release builds.                |
-|                                                                            |
-|  d2d1-dcomp-<version> base newest WineHQ devel tag                         |
-|                       Rolling-release setups. Rebased onto each devel tag  |
-|                       and release candidate and named after it:            |
-|                       wine-12.0-rc1 gives d2d1-dcomp-12.0-rc1. Always      |
-|                       take the newest.                                     |
-+----------------------------------------------------------------------------+
+Current Windows audio software draws its windows with **DirectComposition**, **Direct2D**,
+**DirectWrite** and **DXGI**: JUCE 8 and VSTGUI plugins, WebView2-based editors and the DAWs
+that host them. Stock Wine implements little of that stack, so these windows open black,
+flicker, lose their artwork, or the application stops before its first window. This fork
+implements the stack, fixes the Wine code around it from the X11 driver to the installers,
+and is in daily use for music production.
 
-+--[ verify ]----------------------------------------------------------------+
-|  A release build: the checksum, and the attestation that the archive was   |
-|  built by .github/workflows/release.yml from the commit the release        |
-|  names.                                                                    |
-|                                                                            |
-|    $ sha256sum -c --ignore-missing wine-d2d1-dcomp-<version>.sha256        |
-|    $ gh attestation verify \                                               |
-|        wine-d2d1-dcomp-<version>-x86_64.tar.xz -R giang17/wine             |
-|                                                                            |
-|  The source: the branch descends from the upstream release tag, and the    |
-|  diff against that tag is the whole fork. Fetching the tag from upstream   |
-|  fails if the one in this repository differs.                              |
-|                                                                            |
-|    $ git fetch https://github.com/wine-mirror/wine.git tag wine-11.0       |
-|    $ git merge-base --is-ancestor wine-11.0 d2d1-dcomp-11.0 \              |
-|        && echo "descends from wine-11.0"                                   |
-|    $ git diff --stat wine-11.0 d2d1-dcomp-11.0                             |
-|    $ git diff wine-11.0 d2d1-dcomp-11.0 -- configure.ac .github            |
-|                                                                            |
-|  The last command shows the files most worth reading in full: the build    |
-|  configuration, where a fork could add something that runs before any      |
-|  Wine code does, and the workflows that make the release builds. A         |
-|  rolling branch is checked the same way against its own base tag.          |
-+----------------------------------------------------------------------------+
+The same work carries applications outside audio: vatSys, an air-traffic-control radar
+client drawn with Direct2D; NinjaTrader, a WPF trading platform with a WebView2 chat; and,
+on the rolling branch, Power BI Desktop.
 
-+--[ what it changes ]-------------------------------------------------------+
-|    * Direct2D: geometry, clipping, layers, effects and the bitmap paths    |
-|      plugin GUIs use.                                                      |
-|    * DirectComposition: devices, visual trees, surfaces and composition    |
-|      swapchains, composited inside the process.                            |
-|    * DirectWrite: rendering modes, font fallback, glyph caching and        |
-|      subpixel text.                                                        |
-|    * DXGI, Direct3D 11, WineD3D: composition swapchains, fences, GL        |
-|      resource reuse.                                                       |
-|    * Windows and input: layered and composited windows, popups and         |
-|      window-manager interaction in winex11.drv, win32u and wineserver.     |
-|    * Installers and runtime: msi, signed PowerShell scripts, shell links,  |
-|      crash dumps and the other pieces applications need to install and     |
-|      start.                                                                |
-|                                                                            |
-|  The applications tested on this fork, with what each one needs:           |
-|  PATCHES.md, section Tested Applications.                                  |
-+----------------------------------------------------------------------------+
+[PATCHES.md](PATCHES.md) documents each change with its reason and measurements.
 
-+--[ reporting problems ]----------------------------------------------------+
-|  Open an issue with the application and plugin framework, the output of    |
-|  wine --version, and whether Wine came from a release build, a package or  |
-|  an own build. A plugin GUI that stays black or looks like GDI is most     |
-|  often a host without its HideWineVersion entry; PATCHES.md explains the   |
-|  switch.                                                                   |
-+----------------------------------------------------------------------------+
+## What it looks like
 
-+--[ upstream ]--------------------------------------------------------------+
-|  This is a fork of wine-mirror/wine, not a replacement for it, and a       |
-|  private project without affiliation to the Wine project, WineHQ,          |
-|  CodeWeavers or any software vendor. Wine's Clean-Room Guidelines do not   |
-|  accept LLM-generated code; the fork is developed with LLM assistance, so  |
-|  no merge requests go to WineHQ while that rule stands. Several earlier    |
-|  fixes from the fork are part of upstream Wine. UPSTREAM.md lists defects  |
-|  in upstream Wine that the fork fixes and their state upstream.            |
-|  Upstream's own README is kept as README.wine.                             |
-+----------------------------------------------------------------------------+
+<table>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/nuendo15-crone-video.png" width="200" alt="Nuendo 15 with the demo project The Crone and its ProRes clip in the video player">
+</td>
+<td valign="top">
+  <b>Nuendo 15.0.30</b> (DComp + D2D1 + DirectWrite, as Cubase) - the demo project "The Crone" in playback: the video track with its thumbnails, the floating video player with the 10-bit ProRes 422 clip, the loudness curve, Foley tracks with automation lanes and the master meter in the right zone. The video player needs the d2d1 bitmap-format table from this fork; without <code>R10G10B10A2_UNORM</code> in <code>IsDxgiFormatSupported</code> it stays black.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/cubase15-pro-mixconsole.png" width="200" alt="Cubase Pro 15 running on this fork">
+</td>
+<td valign="top">
+  <b>Cubase Pro 15.0.30</b> (DComp + D2D1 + DirectWrite) - the Cubase 14 demo project in playback: the arrangement, the MixConsole in the lower zone with live meters and the MediaBay on the right.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/steinberg-tools-collage.png" width="200" alt="Steinberg Download Assistant, Activation Manager and Library Manager running on this fork">
+</td>
+<td valign="top">
+  <b>Steinberg's own tools</b> - the Download Assistant with Cubase Pro 15.0.30 and its content packages, the Activation Manager 1.9 with activated licences, and the Library Manager with 47 libraries (96.32 GB). Content updates in the Library Manager need the shell32 <code>IFileOperation::DeleteItem</code> implementation from this fork; with the stub a content update never completes.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/serum2-fl-studio.png" width="200" alt="Serum 2 in FL Studio">
+</td>
+<td valign="top">
+  <b>Serum 2</b> (VSTGUI + DirectComposition) in FL Studio 2026 - three wavetable oscillators with their wavetable views, the filter response, the envelope, the Rössler chaos LFO and the arpeggiator all render.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/studio-pro-8-video-splice.png" width="200" alt="Fender Studio Pro 8 with the video player and the Splice panel">
+</td>
+<td valign="top">
+  <b>Fender Studio Pro 8</b> (CCL: DXGI + DirectWrite + DComp) - the demo song in playback: arranger sections and the video track in the song view, the floating video player, the console with live meters and the Splice panel docked on the right. Without the <code>UIAnimationManager2</code> implementation from this fork it does not start at all.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fl-cloud-plugins.png" width="200" alt="FL Cloud plugin store in FL Studio">
+</td>
+<td valign="top">
+  <b>FL Cloud</b> in FL Studio - the plugin store browses with its artwork, products show as installed, and a download runs in place. Installing from it needs the AF_UNIX fixes from this fork.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/eprom-fl-studio.png" width="200" alt="EPROM Memory Rites in FL Studio">
+</td>
+<td valign="top">
+  <b>EPROM - Memory Rites</b> (JUCE 8.0.13) in FL Studio 2026 - the preset header, the macro knobs, the artwork panel and the pad row render through JUCE; the splash and login screen before them go through WebView2.
+</td>
+</tr>
+</table>
 
-+--[ credits ]---------------------------------------------------------------+
-|    * Subpixel text rendering: Cade (@shibco), shibco/ableton-linux pull    |
-|      request 155, reviewed there by @ClickSentinel                         |
-|    * --enable-archs packaging form for Bottles: @jibeape                   |
-+----------------------------------------------------------------------------+
+Every application shown runs from a purchased licence or from the vendor's own demo or
+trial version; no application software is distributed here.
 
-+--[ links ]-----------------------------------------------------------------+
-|  * releases                                                                |
-|      https://github.com/giang17/wine/releases                              |
-|  * patches                                                                 |
-|      https://github.com/giang17/wine/blob/d2d1-dcomp-11.0/PATCHES.md       |
-|  * upstream status                                                         |
-|      https://github.com/giang17/wine/blob/d2d1-dcomp-11.0/UPSTREAM.md      |
-|  * issues                                                                  |
-|      https://github.com/giang17/wine/issues                                |
-|  * fedora copr                                                             |
-|      https://copr.fedorainfracloud.org/coprs/patrickl/wine-staging-dev/    |
-|  * arch pkgbuilds                                                          |
-|      https://github.com/mklnln/wine-d2d1-dcomp                             |
-|  * clean room                                                              |
-|      https://gitlab.winehq.org/wine/wine/-/wikis/Clean-Room-Guidelines     |
-+----------------------------------------------------------------------------+
+## Install
 
-                      -----  giang17/wine  |  GNU LGPL  |  2026  -----
+### Release builds
+
+The [Releases](https://github.com/giang17/wine/releases) page carries a portable build of
+`d2d1-dcomp-11.0` for x86_64 Linux with both PE architectures. Unpack it into any directory
+and run it from there; the distribution's Wine stays untouched.
+
+```bash
+sudo tar -C /opt -xf wine-d2d1-dcomp-<version>-x86_64.tar.xz
+WINEPREFIX=~/.wine-d2d1 /opt/wine-d2d1-dcomp-<version>/bin/wine winecfg
 ```
+
+A build needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, current Fedora and Arch) and the
+libraries the distribution's own Wine package depends on, so installing that package is the
+simplest way to get them. On Arch the audio and media libraries are only optional
+dependencies of `wine`:
+
+```bash
+sudo pacman -S --needed wine alsa-lib libpulse gst-plugins-base-libs \
+    opencl-icd-loader libgphoto2 vulkan-icd-loader
+```
+
+Release builds have no FFmpeg support, so media decoding goes through GStreamer. They
+contain Wine only: no applications, plugins or installers. How to check a download is
+described under [Verifying this fork](#verifying-this-fork).
+
+### Packages by others
+
+- **Fedora 44 and 45:** the COPR repository
+  [patrickl/wine-staging-dev](https://copr.fedorainfracloud.org/coprs/patrickl/wine-staging-dev/)
+  builds the rolling branch with the wine-staging patchsets applied on top. A report from
+  this package should say so.
+- **Arch Linux and CachyOS:** [mklnln/wine-d2d1-dcomp](https://github.com/mklnln/wine-d2d1-dcomp)
+  installs to `/opt/wine-d2d1`. Its source package builds the current `d2d1-dcomp-11.0`, its
+  binary package a fixed release build; compare its date before relying on it.
+
+Both are maintained by their authors, independently of this repository.
+
+### From source
+
+```bash
+git clone https://github.com/giang17/wine.git && cd wine
+git checkout d2d1-dcomp-11.0
+./configure --prefix=/opt/wine-d2d1 --enable-archs=i386,x86_64
+make -j$(nproc)
+sudo make install
+```
+
+Build both architectures, with the `i686-w64-mingw32` and `x86_64-w64-mingw32` cross
+compilers: 32-bit hosts and plugins load `d2d1`, `dcomp` and `dxgi` directly.
+
+## Before the first run
+
+- **`wine.inf` belongs to the install.** It carries the fork's registry defaults, among them
+  the `HideWineVersion` entries that keep JUCE 8.0.13+ plugins on Direct2D instead of their
+  GDI fallback. `make install` and the release builds include it; DLLs copied by hand
+  without it fail silently.
+- **Leave DXVK out of the prefix.** It replaces `dxgi.dll` and `d3d11.dll`, where the fork's
+  composition swapchains live. [PATCHES.md](PATCHES.md) describes the per-application switch
+  for a machine that needs DXVK elsewhere.
+- **On Wayland, keep Wine on Xwayland,** the default while `DISPLAY` is set. The fork's
+  display-driver changes are in `winex11.drv`; `winewayland.drv` is unmodified.
+
+Step-by-step setups: [Steinberg Cubase 15, Nuendo 15 and Dorico 6](documentation/steinberg-setup-guide.md)
+and the [fonts a prefix needs for plugin GUIs](documentation/wine-font-setup-guide.md).
+
+## Which branch
+
+| Branch | Base | For whom |
+|---|---|---|
+| `d2d1-dcomp-11.0` | `wine-11.0` | **Most users.** Stable, maintained, the default branch and the source of the release builds. |
+| `d2d1-dcomp-<version>` | newest WineHQ devel tag | **Rolling-release setups.** Rebased onto each devel tag and release candidate and named after it: `wine-12.0-rc1` gives `d2d1-dcomp-12.0-rc1`. Always take the newest. |
+
+## Verifying this fork
+
+**A release build:** the checksum, and the attestation that the archive was built by
+[`.github/workflows/release.yml`](.github/workflows/release.yml) from the commit the release
+names.
+
+```bash
+sha256sum -c --ignore-missing wine-d2d1-dcomp-<version>.sha256
+gh attestation verify wine-d2d1-dcomp-<version>-x86_64.tar.xz -R giang17/wine
+```
+
+**The source:** the branch descends from the upstream release tag, and the diff against that
+tag is the whole fork. Fetching the tag from upstream fails if the one in this repository
+differs.
+
+```bash
+git fetch https://github.com/wine-mirror/wine.git tag wine-11.0
+git merge-base --is-ancestor wine-11.0 d2d1-dcomp-11.0 && echo "descends from wine-11.0"
+git diff --stat wine-11.0 d2d1-dcomp-11.0
+git diff wine-11.0 d2d1-dcomp-11.0 -- configure.ac .github
+```
+
+The last command shows the files most worth reading in full: the build configuration, where
+a fork could add something that runs before any Wine code does, and the workflows that make
+the release builds. A rolling branch is checked the same way against its own base tag.
+
+## What the fork changes
+
+- **Direct2D:** geometry, clipping, layers, effects and the bitmap paths plugin GUIs use.
+- **DirectComposition:** devices, visual trees, surfaces and composition swapchains,
+  composited inside the process.
+- **DirectWrite:** rendering modes, font fallback, glyph caching and subpixel text.
+- **DXGI, Direct3D 11, WineD3D:** composition swapchains, fences, GL resource reuse.
+- **Windows and input:** layered and composited windows, popups and window-manager
+  interaction in `winex11.drv`, `win32u` and `wineserver`.
+- **Installers and runtime:** msi, signed PowerShell scripts, shell links, crash dumps and
+  the other pieces applications need to install and start.
+
+The applications tested on this fork, with what each one needs:
+[PATCHES.md, Tested Applications](PATCHES.md#tested-applications).
+
+## Reporting problems and contributing
+
+Open an [issue](https://github.com/giang17/wine/issues) with the application and plugin
+framework, the output of `wine --version`, and whether Wine came from a release build, a
+package or an own build. A plugin GUI that stays black or looks like GDI is most often a
+host without its `HideWineVersion` entry; [PATCHES.md](PATCHES.md) explains the switch.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says which problems belong here and which to WineHQ,
+what a useful report contains, and what a pull request needs. Security issues are reported
+privately, as described in [SECURITY.md](SECURITY.md).
+
+## Supporting this fork
+
+This is a single-maintainer project, maintained alongside other work. Since March 2026 it
+has grown to more than 1,200 commits of its own on top of Wine 11.0, each change documented
+with its reason and measurements in [PATCHES.md](PATCHES.md), and the whole stack is rebased
+onto every WineHQ devel tag. Issues are answered as time allows.
+
+If the fork works for you, a star on this repository helps: it shows how many people use the
+work and makes it easier to find for others with the same problem. A short issue saying
+that an application works is welcome as well, and
+[GitHub Sponsors](https://github.com/sponsors/giang17) supports the time that goes into it.
+
+## Relationship to upstream Wine
+
+This is a fork of [wine-mirror/wine](https://github.com/wine-mirror/wine), not a replacement
+for it, and a private project without affiliation to the Wine project, WineHQ, CodeWeavers
+or any software vendor. Wine's
+[Clean-Room Guidelines](https://gitlab.winehq.org/wine/wine/-/wikis/Clean-Room-Guidelines)
+do not accept LLM-generated code; the fork is developed with LLM assistance, so no merge
+requests go to WineHQ while that rule stands. Several earlier fixes from the fork are part
+of upstream Wine. [UPSTREAM.md](UPSTREAM.md) lists defects in upstream Wine that the fork
+fixes and their state upstream. Upstream's own README is kept as [README.wine](README.wine).
+
+## Credits
+
+- Subpixel text rendering: Cade ([@shibco](https://github.com/shibco)),
+  `shibco/ableton-linux` pull request 155, reviewed there by @ClickSentinel
+- `--enable-archs` packaging form for Bottles: @jibeape
+
+## License
+
+GNU LGPL, the same as Wine. See [LICENSE](LICENSE).
