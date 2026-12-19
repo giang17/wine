@@ -2386,7 +2386,8 @@ UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y )
     NtGdiSelectFont( hdc, get_menu_font(FALSE));
     calc_menu_bar_size( hdc, pos, width, menu, hwnd );
     NtUserReleaseDC( hwnd, hdc );
-    return menu->Height;
+    /* the items plus the line below the bar */
+    return menu->Height ? menu->Height + 1 : 0;
 }
 
 static void draw_popup_arrow( HDC hdc, RECT rect, UINT arrow_width, UINT arrow_height )
