@@ -114,10 +114,18 @@ on the rolling branch, Power BI Desktop.
   <b>EPROM - Memory Rites</b> (JUCE 8.0.13) in FL Studio 2026 - the preset header, the macro knobs, the artwork panel and the pad row render through JUCE; the splash and login screen before them go through WebView2.
 </td>
 </tr>
+<tr>
+<td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/vatsys-melbourne-tcu.png" width="200" alt="vatSys air-traffic-control radar client with the main map, a Melbourne TCU map window, the ground view of Melbourne Airport and strip bays">
+</td>
+<td valign="top">
+  <b>vatSys 1.4.20</b> (.NET Framework 4.8 + SharpDX Direct2D), an air-traffic-control radar client for VATSIM, in a simulator scenario with about 30 aircraft: the main map, a map window for Melbourne TCU, the ground view of Melbourne Airport and three strip bays. Labels and waypoint symbols of the maps need the <code>FillOpacityMask()</code> implementation from this fork; with the stub the map had no text and no symbols at all. Frame from a screencast by <a href="https://github.com/Sppgd">@Sppgd</a> (<a href="https://github.com/giang17/wine/issues/46">giang17/wine issue 46</a>).
+</td>
+</tr>
 </table>
 
-Every application shown runs from a purchased licence or from the vendor's own demo or
-trial version; no application software is distributed here.
+Every application shown runs from a purchased licence, from the vendor's own demo or trial
+version, or, like vatSys, from a free download; no application software is distributed here.
 
 ## Install
 
