@@ -5,8 +5,8 @@ matching WineHQ bug report where one exists and the state of upstream Wine.
 The list covers fixes that were checked against upstream; it is not complete.
 PATCHES.md describes every change of the fork.
 
-As of 2026-12-12: branch `d2d1-dcomp-11.0` at `8a361a3bc72`, upstream master
-at `wine-12.0-rc2`.
+As of 2026-12-19: branch `d2d1-dcomp-11.0` at `50c169b9685`, upstream master
+at `wine-12.0-rc3`.
 
 None of the fork's own fixes is submitted to WineHQ: Wine's Clean-Room
 Guidelines do not accept LLM-generated code, and this fork is developed with
@@ -23,6 +23,8 @@ information for users of the fork, not a request to take the code upstream.
 | mf | The audio renderer never reports a completed scrub | `1cd7e8c5883` (backport of `324a7da836e`) | - | Wine 11.5, `324a7da836e` |
 | d2d1 | Rounded rectangle `Simplify()` places the corner arcs wrongly | `a6976602e20` | - | Wine 11.23, `7de470a0b98` |
 | winex11 | The opaque black X background shows while a client window leaves the screen (Ableton Live 12, Learn View) | `aa3b2b8cf5d`; the background itself is gone since `20978dc39c8` (backport of `73f7ca409a9`, with `04348d30122`, backport of `b591edd78a7`) | - | Wine 11.23, `73f7ca409a9` removes the background pixel |
+| include | On i386, `IP_ADAPTER_INFO` is 648 bytes instead of 640 since `time_t` became 64-bit in Wine 11.19 | `028829b7497` | [60999](https://bugs.winehq.org/show_bug.cgi?id=60999) | Wine 12.0-rc3, `6dc61c2dda5` |
+| ntdll | A guard page that begins exactly at the `StackBase` of a thread is handled as stack growth: its first access raises no `STATUS_GUARD_PAGE_VIOLATION` and `Tib.StackLimit` changes | `4f62346c9b9` (backport of `45d4eab6918`) | [60892](https://bugs.winehq.org/show_bug.cgi?id=60892) | Wine 12.0-rc3, `45d4eab6918` |
 
 ## Open upstream
 
@@ -55,7 +57,6 @@ there, or, where it does not or upstream changed the functions involved since
 | ntdll | The personality routine of a C++ frame in a Winelib module (`__gxx_personality_v0`) is called as an exception handler, and the dispatcher faults on its answer | `dc37c197a28` | - |
 | ntdll | On Linux a read-only section view is a writable private mapping; mapped while mlockall(MCL_FUTURE) is in effect (WineASIO) it is filled with copies of its pages and stops following the section, the shared session memory of win32u included | `bd635115748` | - |
 | iphlpapi | `GetAdaptersInfo()` reports an estimated buffer size; Nuendo 15's ADR API network setup fails | `ef6039d796a` | - |
-| include | On i386, `IP_ADAPTER_INFO` is 648 bytes instead of 640 since `time_t` became 64-bit in Wine 11.19 | `028829b7497` | [60999](https://bugs.winehq.org/show_bug.cgi?id=60999) |
 | server | The pointer stays invisible after `ShowCursor(TRUE)` when a null cursor was set while it was hidden (WebView2 sliders) | `bd76fa41cc6` | - |
 | server | A top-level surface flush paints over child windows of another process; single black frames over embedded WebView2 and CEF views | `74639e37b06` | - |
 | server | `AttachThreadInput()` drops the capture and the pending hardware messages; a JUCE button reacts only to every second click | `ba42cb8b820` | - |
