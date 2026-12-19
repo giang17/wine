@@ -62,6 +62,7 @@ AddReg=\
     CurrentVersion,\
     Debugger,\
     JuceHosts,\
+    GlxApps,\
     DirectX,\
     Fonts,\
     LicenseInformation,\
@@ -117,6 +118,7 @@ AddReg=\
     CurrentVersion,\
     Debugger,\
     JuceHosts,\
+    GlxApps,\
     DirectX,\
     LicenseInformation,\
     MCI,\
@@ -412,6 +414,16 @@ HKLM,%CurrentVersionNT%\AeDebug,"Debugger",2,"winedbg --auto %ld %ld"
 HKLM,%CurrentVersionNT%\AeDebug,"Auto",2,"1"
 HKCU,Software\Wine\Debug,"RelayExclude",2,"ntdll.RtlEnterCriticalSection;ntdll.RtlTryEnterCriticalSection;ntdll.RtlLeaveCriticalSection;kernel32.48;kernel32.49;kernel32.94;kernel32.95;kernel32.96;kernel32.97;kernel32.98;kernel32.TlsGetValue;kernel32.TlsSetValue;kernel32.FlsGetValue;kernel32.FlsSetValue;kernel32.SetLastError"
 HKCU,Software\Wine\Debug,"RelayFromExclude",2,"winex11.drv;winemac.drv;user32;gdi32;advapi32;kernel32"
+
+[GlxApps]
+; Through EGL the NVIDIA driver serialises the OpenGL calls that touch an object over
+; all threads of a process (NVIDIA/egl-x11 issue 53); through GLX they wait far less.
+; vatSys draws each map window on a thread of its own with a Direct3D device of its
+; own; with traffic in four map windows all four fall to about 9 frames per second
+; through EGL and stay at 52 to 58 through GLX.  So these applications use GLX
+; (winex11 UseEGL, see PATCHES.md).  Flag 2 keeps a value that is already set, so "Y"
+; brings EGL back.
+HKCU,"Software\Wine\AppDefaults\vatSys.exe\X11 Driver","UseEGL",2,"N"
 
 [JuceHosts]
 ; JUCE 8.0.13+ picks its renderer with GetProcAddress(ntdll, "wine_get_version") and
