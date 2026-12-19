@@ -163,8 +163,13 @@ described under [Verifying this fork](#verifying-this-fork).
 - **Arch Linux and CachyOS:** [mklnln/wine-d2d1-dcomp](https://github.com/mklnln/wine-d2d1-dcomp)
   installs to `/opt/wine-d2d1`. Its source package builds the current `d2d1-dcomp-11.0`, its
   binary package a fixed release build; compare its date before relying on it.
+- **Flatpak:** [Cabinet](https://github.com/Mark12870/cabinet) installs Windows plugins into
+  one Wine prefix per vendor and runs the prefixes whose plugins need this fork on a pinned
+  build of `d2d1-dcomp-11.0` with patches of its own
+  ([Mark12870/wine-d2d1-dcomp](https://github.com/Mark12870/wine-d2d1-dcomp)). A report from
+  Cabinet should say so.
 
-Both are maintained by their authors, independently of this repository.
+All three are maintained by their authors, independently of this repository.
 
 ### From source
 
