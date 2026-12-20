@@ -3114,6 +3114,35 @@ This is the recommended branch. What it changes, by subsystem:
   under the foreign parent blocks and attaches on both. The editor at 0,0 that
   giang17/wine issue 23 reports is the parent-relative origin of a window that was
   un-parented again, the position Windows gives it too
+- **wineserver, win32u**: a thread keeps the foreground when its thread input is attached
+  to another thread's or detached from it. The foreground input of a desktop is not a
+  reference: when the foreground thread was attached to another thread
+  (`AttachThreadInput()`, or a `WS_CHILD` window created in a window of that thread), its
+  queue moved to the other input, its own input was destroyed, and the desktop had no
+  foreground input any more; when it was detached again, the active window moved to its
+  new input and the foreground stayed with the old one. `GetForegroundWindow()` returned
+  NULL while the thread still had its active window and the X focus, and nothing set it
+  again until the window manager activated the window anew. The foreground now follows the
+  queue when the active window it takes along becomes the active window of the new input.
+  Measured with the reproduction from giang17/wine issue 49 (five variants, one visible
+  window): after attach + detach and after the cross-thread child window the foreground
+  was NULL, on the fork as on wine-stable 11.0 and vanilla wine-12.0-rc2, and stays the
+  window now, as on Windows 10 in all five; with the attach alone a server trace showed 27
+  foreground queries without a foreground input until the desktop thread of winex11 set
+  it again, none now. In a sequence of nine attach, activate and detach steps with hidden
+  windows of two more threads, 5 steps differed from Windows 10 before and 2 do now: in
+  those, `SetFocus()` in a thread that has no active window takes the foreground from
+  another thread, where Windows leaves it. With the foreground kept, a deactivation sent
+  for a foreground switch can reach a thread after it attached to the thread that took the
+  foreground; the handler of that internal message no longer deactivates the active window
+  when it is the foreground window (`user32:input` failed with 6 failures in
+  `test_attach_input` without this, and has none in 4 runs with it; `user32:win` and
+  `user32:msg` fail in the same lines as before). The report ties the state to Ableton
+  Live 12 on Xwayland: Live re-centres the pointer while a knob is dragged, Xwayland
+  ignores a pointer warp while the cursor is visible, and Live leaves the cursor visible
+  while the session has no foreground window, so the knob runs across its range on a few
+  pixels of mouse travel (4 of 4 drags in that state, 0 of 88 with a foreground window,
+  according to the report)
 - **wineserver**: the list of the siblings from a given window (`NtUserBuildHwndList()`,
   behind `EnumChildWindows()`) and `FindWindowEx()` from a given child stop at a window that
   is not linked into its parent's z-order. Destroying a window from another thread first
