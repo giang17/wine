@@ -2074,6 +2074,26 @@ This is the recommended branch. What it changes, by subsystem:
   `get_scratch_buffer()` once and hung at the first frame once; after, DXVK 4 of 5 runs of 300
   frames and wined3d 3 of 3 runs of 100 frames completed (the remaining DXVK run was at frame 200
   when the 180 s limit hit, no error).
+- **d2d1**: a bitmap larger than the device's texture limit is stored at a reduced size instead of
+  failing. On Mesa, which limits textures to 16384 pixels, `CreateBitmap()` and
+  `CreateBitmapFromWicBitmap()` returned `E_INVALIDARG` for such a bitmap: the 2x filmstrips of
+  Plugin Alliance plug-ins built on VSTGUI (226x22826 for THE OVEN, 418x18200, 400x16800,
+  144x18228, report by ptfarina) were never created, VSTGUI makes no second attempt, and knobs,
+  meters and LEDs stayed blank. When the texture of the full size cannot be created, a drawable
+  bitmap (`D2D1_BITMAP_OPTIONS_NONE`, 8 bits per channel) now goes into a texture reduced to the
+  limit of the feature level along each axis that exceeds it (halved while that fails too), its
+  data averaged down; `GetPixelSize()` keeps the full size, and drawing samples with normalised
+  coordinates, so the bitmap is drawn at its full size at the resolution of the texture (226x16384
+  for 226x22826).
+  `CopyFromMemory()` averages into the part of the texture the pixels fall on; `CopyFromBitmap()`
+  from or to such a bitmap and its use as input of an effect that reads it back on the CPU return
+  `E_NOTIMPL`. Target and CPU-readable bitmaps fail as before, and a device that holds the full
+  size keeps it (NVIDIA, 32768). What Windows does on a GPU with a limit of 16384 is not
+  measured; the reference VM has only software devices. With `draw.exe`
+  (`projects/d2d1-large-bitmap-767`, llvmpipe on `:99`) strips of 226x22826 and 20000x64 with one
+  colour per frame, created in each of the three ways and filled whole or frame by frame, draw
+  every checked frame in its colour; before, all of them failed with `E_INVALIDARG`. The d2d1 test
+  fails on the same lines before and after (issue 767)
 - **d2d1**: `ID2D1HwndRenderTarget::Resize()` on a multi-threaded factory holds the factory
   lock for the whole call. A resize takes the target off the device context, resizes the swap
   chain (or, on the GDI present path, creates a new bitmap) and sets the new target; the lock
