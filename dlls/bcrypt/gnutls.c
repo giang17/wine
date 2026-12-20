@@ -2882,6 +2882,164 @@ static NTSTATUS pubkey_set_rsa_oaep_params( gnutls_pubkey_t key, gnutls_digest_a
     return STATUS_SUCCESS;
 }
 
+/* Numbers of n 32-bit limbs, least significant limb first, for the raw RSA operation below. */
+static void bn_from_bytes( UINT32 *r, unsigned int n, const UCHAR *src, ULONG len )
+{
+    ULONG i;
+
+    memset( r, 0, n * sizeof(*r) );
+    for (i = 0; i < len; i++) r[i / 4] |= (UINT32)src[len - 1 - i] << (8 * (i % 4));
+}
+
+static void bn_to_bytes( UCHAR *dst, ULONG len, const UINT32 *a, unsigned int n )
+{
+    ULONG i;
+
+    for (i = 0; i < len; i++) dst[len - 1 - i] = i / 4 < n ? a[i / 4] >> (8 * (i % 4)) : 0;
+}
+
+static int bn_cmp( const UINT32 *a, const UINT32 *b, unsigned int n )
+{
+    while (n--) if (a[n] != b[n]) return a[n] < b[n] ? -1 : 1;
+    return 0;
+}
+
+static void bn_sub( UINT32 *a, const UINT32 *b, unsigned int n )
+{
+    UINT64 borrow = 0;
+    unsigned int i;
+
+    for (i = 0; i < n; i++)
+    {
+        UINT64 d = (UINT64)a[i] - b[i] - borrow;
+        a[i] = (UINT32)d;
+        borrow = (d >> 32) & 1;
+    }
+}
+
+/* r = a * b / 2^(32n) mod m, for a, b < m and m odd (Montgomery multiplication, CIOS); t holds n + 2 limbs. */
+static void bn_mont_mul( UINT32 *r, const UINT32 *a, const UINT32 *b, const UINT32 *m, UINT32 m_inv,
+                         unsigned int n, UINT32 *t )
+{
+    unsigned int i, j;
+    UINT64 c;
+    UINT32 u;
+
+    memset( t, 0, (n + 2) * sizeof(*t) );
+    for (i = 0; i < n; i++)
+    {
+        c = 0;
+        for (j = 0; j < n; j++)
+        {
+            c += (UINT64)a[j] * b[i] + t[j];
+            t[j] = (UINT32)c;
+            c >>= 32;
+        }
+        c += t[n];
+        t[n] = (UINT32)c;
+        t[n + 1] = (UINT32)(c >> 32);
+
+        u = t[0] * m_inv;
+        c = ((UINT64)u * m[0] + t[0]) >> 32;
+        for (j = 1; j < n; j++)
+        {
+            c += (UINT64)u * m[j] + t[j];
+            t[j - 1] = (UINT32)c;
+            c >>= 32;
+        }
+        c += t[n];
+        t[n - 1] = (UINT32)c;
+        t[n] = t[n + 1] + (UINT32)(c >> 32);
+    }
+    if (t[n] || bn_cmp( t, m, n ) >= 0) bn_sub( t, m, n );
+    memcpy( r, t, n * sizeof(*r) );
+}
+
+/* BCRYPT_PAD_NONE with the public key: output = input ^ e mod m as a number of size bytes, most significant byte
+ * first. gnutls has no raw RSA operation, so the modular exponentiation is done here. The input is a number of
+ * input_len bytes, most significant byte first, that has to be smaller than the modulus. */
+static NTSTATUS rsa_public_raw( gnutls_pubkey_t pubkey, ULONG size, const UCHAR *input, ULONG input_len,
+                                UCHAR *output )
+{
+    unsigned int n = (size + 3) / 4, i, bit, started = 0;
+    UINT32 *buf, *m, *x, *rr, *xm, *acc, *one, *t, m_inv;
+    NTSTATUS status = STATUS_INTERNAL_ERROR;
+    const UCHAR *mod, *exp;
+    gnutls_datum_t dm, de;
+    ULONG mod_len, exp_len;
+    UINT64 carry;
+    int ret;
+
+    if ((ret = pgnutls_pubkey_export_rsa_raw( pubkey, &dm, &de )))
+    {
+        pgnutls_perror( ret );
+        return STATUS_INTERNAL_ERROR;
+    }
+    mod = dm.data; mod_len = dm.size;
+    while (mod_len && !*mod) { mod++; mod_len--; }
+    exp = de.data; exp_len = de.size;
+    while (exp_len && !*exp) { exp++; exp_len--; }
+    while (input_len && !*input) { input++; input_len--; }
+    if (!mod_len || mod_len > size || !(mod[mod_len - 1] & 1) || input_len > size
+        || !(buf = malloc( (7 * n + 2) * sizeof(*buf) )))
+    {
+        free( dm.data ); free( de.data );
+        return STATUS_INTERNAL_ERROR;
+    }
+    m = buf; x = m + n; rr = x + n; xm = rr + n; acc = xm + n; one = acc + n; t = one + n;
+
+    bn_from_bytes( m, n, mod, mod_len );
+    bn_from_bytes( x, n, input, input_len );
+    if (bn_cmp( x, m, n ) >= 0) goto done;
+
+    /* -m^-1 mod 2^32 by Newton's iteration; every step doubles the correct low bits. */
+    m_inv = 1;
+    for (i = 0; i < 5; i++) m_inv *= 2 - m[0] * m_inv;
+    m_inv = -m_inv;
+
+    /* 2^(64n) mod m by doubling 1 that many times. */
+    memset( rr, 0, n * sizeof(*rr) );
+    rr[0] = 1;
+    for (i = 0; i < 64 * n; i++)
+    {
+        unsigned int j;
+
+        carry = 0;
+        for (j = 0; j < n; j++)
+        {
+            carry |= (UINT64)rr[j] << 1;
+            rr[j] = (UINT32)carry;
+            carry >>= 32;
+        }
+        if (carry || bn_cmp( rr, m, n ) >= 0) bn_sub( rr, m, n );
+    }
+
+    memset( one, 0, n * sizeof(*one) );
+    one[0] = 1;
+    bn_mont_mul( xm, x, rr, m, m_inv, n, t );
+    bn_mont_mul( acc, one, rr, m, m_inv, n, t );
+    for (i = 0; i < exp_len; i++)
+    {
+        for (bit = 0x80; bit; bit >>= 1)
+        {
+            if (started) bn_mont_mul( acc, acc, acc, m, m_inv, n, t );
+            if (exp[i] & bit)
+            {
+                bn_mont_mul( acc, acc, xm, m, m_inv, n, t );
+                started = 1;
+            }
+        }
+    }
+    bn_mont_mul( acc, acc, one, m, m_inv, n, t );
+    bn_to_bytes( output, size, acc, n );
+    status = STATUS_SUCCESS;
+
+done:
+    free( buf );
+    free( dm.data ); free( de.data );
+    return status;
+}
+
 static NTSTATUS key_asymmetric_encrypt( void *args )
 {
     const struct key_asymmetric_encrypt_params *params = args;
@@ -2896,6 +3054,17 @@ static NTSTATUS key_asymmetric_encrypt( void *args )
     {
         *params->ret_len = len_from_bitlen( params->key->u.a.bitlen );
         return !params->output ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (params->key->alg_id == ALG_ID_RSA && params->flags == BCRYPT_PAD_NONE)
+    {
+        ULONG size = len_from_bitlen( params->key->u.a.bitlen );
+
+        if (params->input_len % size) return STATUS_INVALID_PARAMETER;
+        if ((status = rsa_public_raw( key_data(params->key)->a.pubkey, size, params->input, params->input_len,
+                                      params->output ))) return status;
+        *params->ret_len = size;
+        return STATUS_SUCCESS;
     }
 
     if (params->key->alg_id == ALG_ID_RSA && params->flags & BCRYPT_PAD_OAEP)

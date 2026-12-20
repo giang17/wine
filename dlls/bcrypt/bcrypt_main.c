@@ -2385,7 +2385,8 @@ NTSTATUS WINAPI BCryptEncrypt( BCRYPT_KEY_HANDLE handle, UCHAR *input, ULONG inp
     }
     else
     {
-        if (flags & BCRYPT_PAD_NONE)
+        /* raw RSA is implemented in key_asymmetric_encrypt() */
+        if ((flags & BCRYPT_PAD_NONE) && (flags != BCRYPT_PAD_NONE || key->alg_id != ALG_ID_RSA))
         {
             FIXME( "flags %#lx not implemented\n", flags );
             return STATUS_NOT_IMPLEMENTED;
