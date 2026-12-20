@@ -2215,7 +2215,17 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
     {
         HWND prev;
 
-        if (!wparam && get_window_thread( NtUserGetForegroundWindow(), NULL ) == GetCurrentThreadId()) return 0;
+        if (!wparam)
+        {
+            HWND foreground = NtUserGetForegroundWindow();
+
+            if (get_window_thread( foreground, NULL ) == GetCurrentThreadId()) return 0;
+            /* the deactivation is stale as well when the thread shares its input with
+             * the thread that took the foreground by now (AttachThreadInput() after the
+             * message was sent): its active window is the foreground window then, and
+             * must stay active */
+            if (foreground && foreground == get_active_window()) return 0;
+        }
         if (!set_active_window( (HWND)wparam, &prev, FALSE, TRUE, lparam )) return 0;
         return (LRESULT)prev;
     }

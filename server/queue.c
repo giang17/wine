@@ -410,13 +410,32 @@ static void assign_thread_input( struct msg_queue *queue, struct thread_input *n
 {
     struct thread_input *old_input = queue->input;
     user_handle_t new_focus = 0, new_active = 0, new_capture = 0;
+    struct desktop *desktop = old_input->desktop;
     struct message *msg, *next;
+    int new_foreground = 0;
 
     if (old_input == new_input) return;
 
     if (window_owned_by_queue( old_input->shared->focus, queue )) new_focus = old_input->shared->focus;
     if (window_owned_by_queue( old_input->shared->active, queue )) new_active = old_input->shared->active;
     if (window_owned_by_queue( old_input->shared->capture, queue )) new_capture = old_input->shared->capture;
+
+    /* keep the foreground with a queue that takes the active window of the
+     * foreground input along.  desktop->foreground_input is not a reference and
+     * stayed with the old input, which has no active window from then on (or is
+     * destroyed with its last queue): GetForegroundWindow() returned NULL while
+     * the thread still had its active window and the X focus, until the window
+     * manager activated the window again.  Only when the window becomes the
+     * active window of the new input: one that has an active window of its own
+     * keeps that, and the foreground is left as it was.  The foreground thread
+     * stays the same, so the cursor clip is kept. */
+    if (new_active && !new_input->shared->active && desktop && new_input->desktop == desktop &&
+        desktop->foreground_input == old_input)
+    {
+        if (new_input->user_time < old_input->user_time) new_input->user_time = old_input->user_time;
+        desktop->foreground_input = new_input;
+        new_foreground = 1;
+    }
 
     SHARED_WRITE_BEGIN( old_input->shared, input_shm_t )
     {
@@ -430,6 +449,11 @@ static void assign_thread_input( struct msg_queue *queue, struct thread_input *n
             if (new_focus) old_shared->focus = 0;
             if (!new_shared->active) new_shared->active = new_active;
             if (new_active) old_shared->active = 0;
+            if (new_foreground)
+            {
+                old_shared->foreground = 0;
+                new_shared->foreground = 1;
+            }
             if (new_capture && !new_shared->capture)
             {
                 new_shared->capture    = new_capture;
