@@ -2175,6 +2175,8 @@ failed:
     return FALSE;
 }
 
+static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, UINT flags );
+
 /**********************************************************************
  *           NtUserSetActiveWindow    (win32u.@)
  */
@@ -2201,6 +2203,20 @@ HWND WINAPI NtUserSetActiveWindow( HWND hwnd )
     }
 
     if (!set_active_window( hwnd, &prev, FALSE, TRUE, 0 )) return 0;
+
+    if (hwnd)
+    {
+        /* the call of the foreground thread confirms the foreground, also when the window is
+         * active already: a thread that took the foreground before does not get it back with
+         * SetFocus() then */
+        SERVER_START_REQ( set_foreground_window )
+        {
+            req->handle = wine_server_user_handle( hwnd );
+            req->flags = SET_FOREGROUND_CONFIRM;
+            wine_server_call( req );
+        }
+        SERVER_END_REQ;
+    }
     return prev;
 }
 
@@ -2244,7 +2260,8 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
         if (call_hooks( WH_CBT, HCBT_SETFOCUS, (WPARAM)hwnd, (LPARAM)previous, 0 )) return 0;
 
         /* activate hwndTop if needed. */
-        if (!(active = get_active_window()) && !set_foreground_window( hwndTop, FALSE, FALSE )) return 0;
+        if (!(active = get_active_window()) &&
+            !set_foreground_window_flags( hwndTop, FALSE, FALSE, SET_FOREGROUND_FOCUS )) return 0;
         if (hwndTop != active)
         {
             if (!set_active_window( hwndTop, NULL, FALSE, FALSE, 0 )) return 0;
@@ -2275,7 +2292,7 @@ BOOL WINAPI NtUserSetForegroundWindow( HWND hwnd )
 /*******************************************************************
  *		set_foreground_window
  */
-BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, UINT flags )
 {
     BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
     DWORD new_thread_id, old_thread_id;
@@ -2288,6 +2305,7 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
     {
         req->handle = wine_server_user_handle( hwnd );
         req->internal = internal;
+        req->flags = flags;
         if ((ret = !wine_server_call_err( req )))
         {
             previous = wine_server_ptr_handle( reply->previous );
@@ -2316,6 +2334,11 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
             ret = set_active_window( hwnd, NULL, mouse, TRUE, old_thread_id );
     }
     return ret;
+}
+
+BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+{
+    return set_foreground_window_flags( hwnd, mouse, internal, 0 );
 }
 
 static struct

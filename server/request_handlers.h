@@ -1756,6 +1756,7 @@ C_ASSERT( offsetof(struct set_key_state_request, async) == 12 );
 C_ASSERT( sizeof(struct set_key_state_request) == 16 );
 C_ASSERT( offsetof(struct set_foreground_window_request, handle) == 12 );
 C_ASSERT( offsetof(struct set_foreground_window_request, internal) == 16 );
+C_ASSERT( offsetof(struct set_foreground_window_request, flags) == 20 );
 C_ASSERT( sizeof(struct set_foreground_window_request) == 24 );
 C_ASSERT( offsetof(struct set_foreground_window_reply, previous) == 8 );
 C_ASSERT( offsetof(struct set_foreground_window_reply, send_msg_old) == 12 );

@@ -4293,7 +4293,7 @@ struct set_foreground_window_request
     struct request_header __header;
     user_handle_t  handle;
     int            internal;
-    char __pad_20[4];
+    unsigned int   flags;
 };
 struct set_foreground_window_reply
 {
@@ -4303,6 +4303,8 @@ struct set_foreground_window_reply
     int            send_msg_new;
     char __pad_20[4];
 };
+#define SET_FOREGROUND_FOCUS    0x01
+#define SET_FOREGROUND_CONFIRM  0x02
 
 
 struct set_focus_window_request
@@ -7162,6 +7164,6 @@ union generic_reply
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 936
+#define SERVER_PROTOCOL_VERSION 937
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

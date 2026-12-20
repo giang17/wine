@@ -3124,11 +3124,14 @@ enum coords_relative
 @REQ(set_foreground_window)
     user_handle_t  handle;        /* handle to the foreground window */
     int            internal;      /* foreground change comes from the host */
+    unsigned int   flags;         /* see below */
 @REPLY
     user_handle_t  previous;      /* handle to the previous foreground window */
     int            send_msg_old;  /* whether we have to send a msg to the old window */
     int            send_msg_new;  /* whether we have to send a msg to the new window */
 @END
+#define SET_FOREGROUND_FOCUS    0x01  /* SetFocus() activates the window, the foreground may stay where it is */
+#define SET_FOREGROUND_CONFIRM  0x02  /* SetActiveWindow(): only confirm the foreground of the calling thread */
 
 /* Set the current thread focus window */
 @REQ(set_focus_window)
