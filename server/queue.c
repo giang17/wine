@@ -798,6 +798,38 @@ static void set_foreground_input( struct desktop *desktop, struct thread_input *
     SHARED_WRITE_END;
 }
 
+/* keep the foreground with a queue that takes the active window of the
+ * foreground input to another thread input.  desktop->foreground_input is not a
+ * reference: when the foreground thread was attached to another thread, its old
+ * input was released and destroyed, which cleared the foreground input, and
+ * when it was detached, the foreground stayed with an input that no longer had
+ * an active window.  Either way GetForegroundWindow() returned NULL while the
+ * thread still had its active window and the X focus, until the window manager
+ * activated the window again.  The foreground thread stays the same, so the
+ * cursor clip is kept. */
+static void move_foreground_input( struct thread_input *old_input, struct thread_input *new_input )
+{
+    struct desktop *desktop = old_input->desktop;
+
+    if (old_input == new_input || !desktop || desktop->foreground_input != old_input) return;
+    if (new_input->desktop != desktop) return;
+
+    if (new_input->user_time < old_input->user_time) new_input->user_time = old_input->user_time;
+    desktop->foreground_input = new_input;
+
+    SHARED_WRITE_BEGIN( old_input->shared, input_shm_t )
+    {
+        input_shm_t *old_shared = shared;
+        SHARED_WRITE_BEGIN( new_input->shared, input_shm_t )
+        {
+            old_shared->foreground = 0;
+            shared->foreground = 1;
+        }
+        SHARED_WRITE_END;
+    }
+    SHARED_WRITE_END;
+}
+
 /* get the hook table for a given thread */
 struct hook_table *get_queue_hooks( struct thread *thread )
 {
@@ -1577,6 +1609,13 @@ int attach_thread_input( struct thread *thread_from, struct thread *thread_to )
         {
             struct msg_queue *queue, *next;
 
+            /* every queue of the old input moves; the foreground goes with them when
+             * their active window became the active window of the new input.  An input
+             * that has an active window of its own keeps that, and the foreground is
+             * left as it was */
+            if (old_input_shm->active && input_shm->active == old_input_shm->active)
+                move_foreground_input( old_input, input );
+
             old_input = (struct thread_input *)grab_object( old_input );
             LIST_FOR_EACH_ENTRY_SAFE( queue, next, &old_input->queues, struct msg_queue, input_entry )
             {
@@ -1647,6 +1686,9 @@ void detach_thread_input( struct thread *thread_from )
                     SHARED_WRITE_END;
                 }
                 SHARED_WRITE_END;
+
+                /* the thread takes the active window along, and the foreground with it */
+                move_foreground_input( old_input, input );
             }
             release_object( thread );
         }
