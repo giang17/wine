@@ -278,6 +278,7 @@ static bool desktop_init( struct object *obj, const void *init_data )
     desktop->global_hooks = NULL;
     desktop->close_timeout = NULL;
     desktop->foreground_input = NULL;
+    desktop->foreground_confirmed = 0;
     desktop->foreground_pid = 0;
     desktop->users = 0;
     desktop->clip_flags = 0;

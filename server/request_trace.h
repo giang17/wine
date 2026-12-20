@@ -2266,6 +2266,7 @@ static void dump_set_foreground_window_request( const struct set_foreground_wind
 {
     fprintf( stderr, " handle=%08x", req->handle );
     fprintf( stderr, ", internal=%d", req->internal );
+    fprintf( stderr, ", flags=%08x", req->flags );
 }
 
 static void dump_set_foreground_window_reply( const struct set_foreground_window_reply *req )

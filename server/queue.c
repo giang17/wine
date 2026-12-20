@@ -146,6 +146,7 @@ struct msg_queue
     struct thread_input   *input;           /* thread input descriptor */
     struct hook_table     *hooks;           /* hook table */
     int                    keystate_lock;   /* owns an input keystate lock */
+    int                    took_foreground; /* thread has taken the foreground, or was given it by the user */
     queue_shm_t           *shared;          /* queue in session shared memory */
 };
 
@@ -289,6 +290,7 @@ static struct msg_queue *create_msg_queue( struct thread *thread, struct thread_
         queue->input           = (struct thread_input *)grab_object( input );
         queue->hooks           = NULL;
         queue->keystate_lock   = 0;
+        queue->took_foreground = 0;
         list_init( &queue->send_result );
         list_init( &queue->callback_result );
         list_init( &queue->pending_timers );
@@ -3903,6 +3905,32 @@ DECL_HANDLER(set_foreground_window)
 
     if (!queue || !(desktop = get_thread_desktop( current, 0 ))) return;
 
+    if (req->flags & SET_FOREGROUND_CONFIRM)
+    {
+        /* SetActiveWindow() of the foreground thread, also for the window that is active already */
+        if (queue->input && queue->input == desktop->foreground_input) desktop->foreground_confirmed = 1;
+        goto done;
+    }
+
+    /* A thread without an active window that calls SetFocus() activates the window, and on
+     * Windows that makes it the foreground window only if the thread has not taken the
+     * foreground before (with SetFocus(), SetForegroundWindow(), by showing a window or
+     * through a click), or if the thread that holds the foreground took it with SetFocus()
+     * too and did not call SetActiveWindow() since.  Otherwise the window becomes the
+     * active window of the thread and the foreground stays where it is.  Measured for the
+     * threads of one process only, so another process is left to the checks below. */
+    if ((req->flags & SET_FOREGROUND_FOCUS) && queue->took_foreground && desktop->foreground_confirmed &&
+        desktop->foreground_input && desktop->foreground_input != queue->input &&
+        desktop->foreground_input->shared->active &&
+        (thread = get_foreground_thread( desktop, 0 )))
+    {
+        int same_process = thread->process == current->process;
+
+        release_object( thread );
+        thread = NULL;
+        if (same_process) goto done;  /* no previous window, no messages: the caller activates it */
+    }
+
     if (!(thread = make_window_foreground( desktop, req->handle, &is_desktop, &set_foreground )) ||
         !thread->queue || !thread->queue->input)
     {
@@ -3925,6 +3953,11 @@ DECL_HANDLER(set_foreground_window)
     reply->send_msg_old = (reply->previous && desktop->foreground_input != queue->input);
     set_foreground_input( desktop, thread->process, req->internal || !is_desktop ? thread->queue->input : NULL );
     reply->send_msg_new = (desktop->foreground_input != queue->input);
+
+    /* a change that comes from the host is the user's, and counts for the thread of the window */
+    desktop->foreground_confirmed = !(req->flags & SET_FOREGROUND_FOCUS);
+    if (req->internal) thread->queue->took_foreground = 1;
+    else queue->took_foreground = 1;
 
 done:
     if (thread) release_object( thread );
