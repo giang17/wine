@@ -1944,6 +1944,19 @@ This is the recommended branch. What it changes, by subsystem:
   foreground. The driver now removes the state once per map when the map did not ask for
   activation or the foreground belongs to the same process, unless `FlashWindowEx()` set it.
   vatSys's strip windows and VSCS came up flashing on every start.
+- **winex11**: a window with an area that is mapped without activation keeps the hint not to
+  focus it (`_NET_WM_USER_TIME` 0), as upstream sets it. The fork leaves the hint out so that FL
+  Studio comes to the front when it starts, and it did so for every managed window with a caption
+  and without an owner while another window of the process held the foreground. KWin then gave such a window
+  the focus: a top-level window that a second thread showed with `SW_SHOWNOACTIVATE` took the
+  foreground from the main window of the process, which keeps it on Windows 10 and in Wine 11.0
+  and 12.0-rc2. The exception now covers only a window without an area, the 0x0
+  `TApplication` window of a Delphi application, mapped while the main form holds the
+  foreground. FL Studio 2026 comes to the front over a window that had the focus as before (on
+  `:99` with kwin_x11), and without the exception it stays behind it. Of the 51 scenarios of
+  `attach3` (calls in four threads against Windows 10) 32 are as on Windows, 27 before; the
+  other 19 first differ in a `SetActiveWindow()` step. `msg.c:5690` of the user32 `msg` test, an
+  overlapped window shown with `SWP_SHOWWINDOW`, failed in every run and passes now (issue 773)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
   set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
