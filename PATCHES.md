@@ -3143,6 +3143,26 @@ This is the recommended branch. What it changes, by subsystem:
   while the session has no foreground window, so the knob runs across its range on a few
   pixels of mouse travel (4 of 4 drags in that state, 0 of 88 with a foreground window,
   according to the report)
+- **wineserver, win32u**: `SetFocus()` in a thread without an active window leaves the
+  foreground with another thread of the process where Windows does. The call activates the
+  top-level window, and Wine made that a foreground switch in every case. Windows 10 decides
+  by two things: whether the thread has taken the foreground before (with `SetFocus()`,
+  `SetForegroundWindow()`, by showing a window, or through a click on one of its windows),
+  and whether the thread that holds the foreground confirmed it (`SetActiveWindow()` of that
+  thread, also for the window that is active already, `SetForegroundWindow()`, a click). A
+  thread that has not taken the foreground yet takes it; a thread that has takes it only
+  from a holder that got it with `SetFocus()` and did not confirm it; otherwise the window
+  becomes the active window of the thread only. The server keeps both states and answers
+  the request of `SetFocus()` accordingly, for the threads of one process, which is what
+  was measured. Measured with 51 scenarios of calls in four threads, each run twice on
+  Windows 10: 10 were as on Windows before and 27 are now; of the others, 17 first differ
+  in a `SetActiveWindow()` step (Wine never takes the foreground there) and 7 at
+  `ShowWindow( SW_SHOWNOACTIVATE )` under kwin_x11. The sequence of nine attach, activate
+  and detach steps from the entry above is as on Windows in all nine now. On the devel
+  branch `user32:input` failed `input.c:5073`, `5074`, `5078` and `5079` (the cyclic part of
+  `test_AttachThreadInput()`, which 11.0 does not have) in 4 of 4 runs since the foreground
+  is kept across `AttachThreadInput()`, and in 0 of 6 now; `user32:win` and `user32:msg`
+  show no failing line that did not fail before, on both branches (issue 771)
 - **wineserver**: the list of the siblings from a given window (`NtUserBuildHwndList()`,
   behind `EnumChildWindows()`) and `FindWindowEx()` from a given child stop at a window that
   is not linked into its parent's z-order. Destroying a window from another thread first
