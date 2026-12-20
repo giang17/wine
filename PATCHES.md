@@ -3672,6 +3672,16 @@ This is the recommended branch. What it changes, by subsystem:
   reproduction of SoundFlow's import match, except the generic ECDSA magic with a curve name, which
   Windows accepts and Wine rejects, upstream as well; .NET does not use that form. `ncrypt_test`
   passes its 453 tests on both architectures. Pro Tools shows the four tutorials (issue 722)
+- **bcrypt**: `BCryptEncrypt()` with `BCRYPT_PAD_NONE` (raw RSA) works with an RSA public key. It
+  returned `STATUS_NOT_IMPLEMENTED`; THE OVEN (Plugin Alliance) checks an RSA signature itself
+  with it (a 2048-bit `RSAPUBLICBLOB`, a 256-byte block, then SHA-256) and showed "Signature
+  integrity check failed with the error code 7" after its activation and on the next start of
+  its editor. gnutls has no raw RSA operation; bcrypt exports modulus and exponent and computes
+  the power itself (Montgomery multiplication). Lengths and status codes as upstream since Wine
+  11.11 (SymCrypt). In the bcrypt test the ten checks of the encryption without padding, todo
+  before, pass on both architectures, and the result equals the Windows ciphertext of the test.
+  THE OVEN activates and opens without the message. Decryption with `BCRYPT_PAD_NONE` is still
+  missing (issue 774)
 - **ws2_32**: `SIO_ADDRESS_LIST_SORT` was undefined and every call got WSAEOPNOTSUPP;
   Chromium issues it for every resolution that returns an IPv6 address and discards the
   result on failure (FL Studio 2026's WebView2 hit it 35 times in 18 minutes). Addresses
