@@ -272,7 +272,8 @@ onto every WineHQ devel tag. Issues are answered as time allows.
 If the fork works for you, a star on this repository helps: it shows how many people use the
 work and makes it easier to find for others with the same problem. A short issue saying
 that an application works is welcome as well, and
-[GitHub Sponsors](https://github.com/sponsors/giang17) supports the time that goes into it.
+[GitHub Sponsors](https://github.com/sponsors/giang17) supports the time and the LLM tokens that go
+into it.
 
 ## Relationship to upstream Wine
 
