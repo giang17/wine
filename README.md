@@ -168,8 +168,12 @@ described under [Verifying this fork](#verifying-this-fork).
   build of `d2d1-dcomp-11.0` with patches of its own
   ([Mark12870/wine-d2d1-dcomp](https://github.com/Mark12870/wine-d2d1-dcomp)). A report from
   Cabinet should say so.
+- **Ableton Live 12, Max 9 and Lightroom Classic:** [Wires](https://wires.sh/), the successor
+  of [shibco/ableton-linux](https://github.com/shibco/ableton-linux), ships a runtime built
+  from a rolling branch (`d2d1-dcomp-11.23` as of December 2026) with patches of its own on
+  top, plus installers for these applications; it is in preview. A report from Wires should say so.
 
-All three are maintained by their authors, independently of this repository.
+All four are maintained by their authors, independently of this repository.
 
 ### From source
 
