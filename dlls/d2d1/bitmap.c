@@ -36,6 +36,78 @@ static CRITICAL_SECTION *d2d_bitmap_cs(const struct d2d_bitmap *bitmap)
     return factory->factory_type == D2D1_FACTORY_TYPE_MULTI_THREADED ? &factory->cs : NULL;
 }
 
+/* Bytes per pixel of the formats a bitmap can be stored at a reduced size in: 8 bits per channel. */
+static unsigned int d2d_bitmap_reduce_bpp(DXGI_FORMAT format)
+{
+    switch (format)
+    {
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            return 4;
+        case DXGI_FORMAT_R8G8_UNORM:
+            return 2;
+        case DXGI_FORMAT_R8_UNORM:
+        case DXGI_FORMAT_A8_UNORM:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Fills dst with the area average of src, channel by channel. Either size may be the larger one along
+ * either axis; every pixel of dst takes the part of src that falls on it. */
+static BOOL d2d_bitmap_resample(const BYTE *src, UINT32 src_pitch, D2D1_SIZE_U src_size,
+        BYTE *dst, UINT32 dst_pitch, D2D1_SIZE_U dst_size, unsigned int bpp)
+{
+    double rx = (double)src_size.width / dst_size.width, ry = (double)src_size.height / dst_size.height;
+    unsigned int x, y, i, j, c, sx0, sx1, sy0, sy1;
+    double x0, x1, y0, y1, w, v;
+    float *row;
+
+    if (!(row = malloc((size_t)src_size.width * bpp * sizeof(*row))))
+        return FALSE;
+
+    for (y = 0; y < dst_size.height; ++y)
+    {
+        y0 = y * ry;
+        y1 = min((y + 1) * ry, (double)src_size.height);
+        sy0 = y0;
+        sy1 = min((unsigned int)ceil(y1), src_size.height);
+        memset(row, 0, (size_t)src_size.width * bpp * sizeof(*row));
+        for (j = sy0; j < sy1; ++j)
+        {
+            const BYTE *s = src + (size_t)j * src_pitch;
+
+            w = (min(y1, j + 1.0) - max(y0, (double)j)) / (y1 - y0);
+            for (i = 0; i < src_size.width * bpp; ++i)
+                row[i] += s[i] * w;
+        }
+
+        for (x = 0; x < dst_size.width; ++x)
+        {
+            BYTE *d = dst + (size_t)y * dst_pitch + (size_t)x * bpp;
+
+            x0 = x * rx;
+            x1 = min((x + 1) * rx, (double)src_size.width);
+            sx0 = x0;
+            sx1 = min((unsigned int)ceil(x1), src_size.width);
+            for (c = 0; c < bpp; ++c)
+            {
+                v = 0.0;
+                for (i = sx0; i < sx1; ++i)
+                    v += row[i * bpp + c] * (min(x1, i + 1.0) - max(x0, (double)i));
+                v = v / (x1 - x0) + 0.5;
+                d[c] = v >= 255.0 ? 255 : (BYTE)v;
+            }
+        }
+    }
+
+    free(row);
+    return TRUE;
+}
+
 static HRESULT d2d_bitmap_unmap(struct d2d_bitmap *bitmap)
 {
     ID3D11DeviceContext *context;
@@ -181,6 +253,12 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromBitmap(ID2D1Bitmap1 *iface,
     TRACE("iface %p, dst_point %s, bitmap %p, src_rect %s.\n", iface,
             debug_d2d_point_2u(dst_point), bitmap, debug_d2d_rect_u(src_rect));
 
+    if (d2d_bitmap_is_reduced(src_bitmap) || d2d_bitmap_is_reduced(dst_bitmap))
+    {
+        FIXME("Copying from or to a bitmap stored at a reduced size is not implemented.\n");
+        return E_NOTIMPL;
+    }
+
     if (src_rect)
     {
         box.left = src_rect->left;
@@ -240,6 +318,53 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromRenderTarget(ID2D1Bitmap1 *i
     return hr;
 }
 
+/* The rectangle of the texture the pixels of dst_rect fall on, rounded outwards, takes the area
+ * average of the data. A partial update can therefore change texture pixels that are shared with
+ * pixels outside dst_rect. */
+static HRESULT d2d_bitmap_copy_from_memory_reduced(struct d2d_bitmap *bitmap, ID3D11DeviceContext *context,
+        const D2D1_RECT_U *dst_rect, const void *src_data, UINT32 pitch)
+{
+    D2D1_SIZE_U pixel = bitmap->pixel_size, texture = bitmap->texture_size, src_size, dst_size;
+    unsigned int bpp = d2d_bitmap_reduce_bpp(bitmap->format.format);
+    D2D1_RECT_U r = {0, 0, pixel.width, pixel.height};
+    UINT32 dst_pitch;
+    D3D11_BOX box;
+    BYTE *data;
+
+    if (!src_data)
+        return E_INVALIDARG;
+    if (dst_rect)
+        r = *dst_rect;
+    r.right = min(r.right, pixel.width);
+    r.bottom = min(r.bottom, pixel.height);
+    if (r.left >= r.right || r.top >= r.bottom)
+        return S_OK;
+
+    box.left = (UINT64)r.left * texture.width / pixel.width;
+    box.right = ((UINT64)r.right * texture.width + pixel.width - 1) / pixel.width;
+    box.top = (UINT64)r.top * texture.height / pixel.height;
+    box.bottom = ((UINT64)r.bottom * texture.height + pixel.height - 1) / pixel.height;
+    box.front = 0;
+    box.back = 1;
+
+    src_size.width = r.right - r.left;
+    src_size.height = r.bottom - r.top;
+    dst_size.width = box.right - box.left;
+    dst_size.height = box.bottom - box.top;
+    dst_pitch = dst_size.width * bpp;
+    if (!(data = malloc((size_t)dst_pitch * dst_size.height)))
+        return E_OUTOFMEMORY;
+    if (!d2d_bitmap_resample(src_data, pitch, src_size, data, dst_pitch, dst_size, bpp))
+    {
+        free(data);
+        return E_OUTOFMEMORY;
+    }
+    ID3D11DeviceContext_UpdateSubresource(context, bitmap->resource, 0, &box, data, dst_pitch, 0);
+    free(data);
+
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromMemory(ID2D1Bitmap1 *iface,
         const D2D1_RECT_U *dst_rect, const void *src_data, UINT32 pitch)
 {
@@ -247,6 +372,7 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromMemory(ID2D1Bitmap1 *iface,
     ID3D11DeviceContext *context;
     CRITICAL_SECTION *cs;
     ID3D11Device *device;
+    HRESULT hr = S_OK;
     D3D11_BOX box;
 
     TRACE("iface %p, dst_rect %s, src_data %p, pitch %u.\n", iface, debug_d2d_rect_u(dst_rect),
@@ -266,12 +392,15 @@ static HRESULT STDMETHODCALLTYPE d2d_bitmap_CopyFromMemory(ID2D1Bitmap1 *iface,
     if (cs) EnterCriticalSection(cs);
     ID3D11Resource_GetDevice(bitmap->resource, &device);
     ID3D11Device_GetImmediateContext(device, &context);
-    ID3D11DeviceContext_UpdateSubresource(context, bitmap->resource, 0, dst_rect ? &box : NULL, src_data, pitch, 0);
+    if (d2d_bitmap_is_reduced(bitmap))
+        hr = d2d_bitmap_copy_from_memory_reduced(bitmap, context, dst_rect, src_data, pitch);
+    else
+        ID3D11DeviceContext_UpdateSubresource(context, bitmap->resource, 0, dst_rect ? &box : NULL, src_data, pitch, 0);
     ID3D11DeviceContext_Release(context);
     ID3D11Device_Release(device);
     if (cs) LeaveCriticalSection(cs);
 
-    return S_OK;
+    return hr;
 }
 
 static void STDMETHODCALLTYPE d2d_bitmap_GetColorContext(ID2D1Bitmap1 *iface, ID2D1ColorContext **context)
@@ -475,6 +604,7 @@ static void d2d_bitmap_init(struct d2d_bitmap *bitmap, struct d2d_device_context
     ID2D1Factory_AddRef(bitmap->factory = context->factory);
     ID3D11Resource_AddRef(bitmap->resource = resource);
     bitmap->pixel_size = size;
+    bitmap->texture_size = size;
     bitmap->format = desc->pixelFormat;
     bitmap->dpi_x = desc->dpiX;
     bitmap->dpi_y = desc->dpiY;
@@ -523,12 +653,86 @@ static BOOL check_bitmap_options(unsigned int options)
     }
 }
 
+/* A drawable bitmap that is larger than the device can hold is stored in a texture that is reduced to
+ * the limit along each axis that exceeds it; the data is averaged down. Drawing samples the texture with
+ * normalised coordinates and shows the bitmap at its full size, at the resolution of the texture.
+ * GL drivers that limit textures to 16384 pixels (Mesa) reject e.g. the 226x22826 filmstrips of
+ * VSTGUI plug-ins with E_INVALIDARG, which left their knobs blank. Only tried after the full size
+ * failed, so a device that holds the full size keeps it. */
+static HRESULT d2d_bitmap_create_reduced_texture(struct d2d_device_context *context,
+        D3D11_TEXTURE2D_DESC *texture_desc, D2D1_SIZE_U size, const void *src_data, UINT32 pitch,
+        const D2D1_BITMAP_PROPERTIES1 *desc, D2D1_SIZE_U *texture_size, ID3D11Texture2D **texture)
+{
+    D3D11_SUBRESOURCE_DATA resource_data;
+    D3D_FEATURE_LEVEL feature_level;
+    HRESULT hr = E_INVALIDARG;
+    unsigned int bpp, limit;
+    D2D1_SIZE_U reduced;
+    BYTE *data = NULL;
+    static LONG once;
+
+    if (desc->bitmapOptions != D2D1_BITMAP_OPTIONS_NONE || !(bpp = d2d_bitmap_reduce_bpp(desc->pixelFormat.format)))
+        return hr;
+
+    feature_level = ID3D11Device1_GetFeatureLevel(context->d3d_device);
+    if (feature_level >= D3D_FEATURE_LEVEL_11_0)
+        limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    else if (feature_level >= D3D_FEATURE_LEVEL_10_0)
+        limit = 8192;
+    else
+        limit = 4096;
+
+    for (; limit >= 2048; limit /= 2)
+    {
+        if (size.width <= limit && size.height <= limit)
+            continue;
+
+        reduced.width = min(size.width, limit);
+        reduced.height = min(size.height, limit);
+        texture_desc->Width = reduced.width;
+        texture_desc->Height = reduced.height;
+        if (src_data)
+        {
+            resource_data.SysMemPitch = reduced.width * bpp;
+            resource_data.SysMemSlicePitch = 0;
+            if (!(data = malloc((size_t)resource_data.SysMemPitch * reduced.height)))
+                return E_OUTOFMEMORY;
+            if (!d2d_bitmap_resample(src_data, pitch, size, data, resource_data.SysMemPitch, reduced, bpp))
+            {
+                free(data);
+                return E_OUTOFMEMORY;
+            }
+            resource_data.pSysMem = data;
+        }
+
+        hr = ID3D11Device1_CreateTexture2D(context->d3d_device, texture_desc, src_data ? &resource_data : NULL, texture);
+        free(data);
+        data = NULL;
+        if (SUCCEEDED(hr))
+        {
+            if (!InterlockedExchange(&once, 1))
+                FIXME("Bitmap of %ux%u pixels exceeds the texture size of the device, stored at %ux%u.\n",
+                        size.width, size.height, reduced.width, reduced.height);
+            else
+                WARN("Bitmap of %ux%u pixels exceeds the texture size of the device, stored at %ux%u.\n",
+                        size.width, size.height, reduced.width, reduced.height);
+            *texture_size = reduced;
+            return hr;
+        }
+        if (hr != E_INVALIDARG)
+            return hr;
+    }
+
+    return hr;
+}
+
 HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, const void *src_data,
         UINT32 pitch, const D2D1_BITMAP_PROPERTIES1 *desc, struct d2d_bitmap **bitmap)
 {
     D3D11_SUBRESOURCE_DATA resource_data;
     D2D1_BITMAP_PROPERTIES1 bitmap_desc;
     D3D11_TEXTURE2D_DESC texture_desc;
+    D2D1_SIZE_U texture_size = size;
     ID3D11Texture2D *texture;
     HRESULT hr;
 
@@ -582,7 +786,9 @@ HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, 
     resource_data.SysMemPitch = pitch;
 
     if (FAILED(hr = ID3D11Device1_CreateTexture2D(context->d3d_device, &texture_desc,
-            src_data ? &resource_data : NULL, &texture)))
+            src_data ? &resource_data : NULL, &texture))
+            && (hr != E_INVALIDARG || FAILED(hr = d2d_bitmap_create_reduced_texture(context, &texture_desc,
+            size, src_data, pitch, desc, &texture_size, &texture))))
     {
         ERR("Failed to create texture, hr %#lx.\n", hr);
         return hr;
@@ -591,6 +797,7 @@ HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, 
     if ((*bitmap = calloc(1, sizeof(**bitmap))))
     {
         d2d_bitmap_init(*bitmap, context, (ID3D11Resource *)texture, size, desc);
+        (*bitmap)->texture_size = texture_size;
         TRACE("Created bitmap %p.\n", *bitmap);
     }
     ID3D11Texture2D_Release(texture);
@@ -680,6 +887,7 @@ HRESULT d2d_bitmap_create_shared(struct d2d_device_context *context, REFIID iid,
         }
 
         d2d_bitmap_init(*bitmap, context, src_impl->resource, src_impl->pixel_size, desc);
+        (*bitmap)->texture_size = src_impl->texture_size;
         TRACE("Created bitmap %p.\n", *bitmap);
 
     failed:

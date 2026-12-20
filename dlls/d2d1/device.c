@@ -11692,6 +11692,13 @@ static HRESULT d2d_effect_readback_bitmap(struct d2d_device_context *context,
     ID3D11Texture2D *src_texture;
     HRESULT hr;
 
+    /* The callers walk pixel_size; the texture of a reduced bitmap is smaller. */
+    if (d2d_bitmap_is_reduced(bitmap))
+    {
+        FIXME("Effect input %p is stored at a reduced size, not implemented.\n", bitmap);
+        return E_NOTIMPL;
+    }
+
     if (FAILED(hr = ID3D11Resource_QueryInterface(bitmap->resource, &IID_ID3D11Texture2D, (void **)&src_texture)))
         return hr;
 

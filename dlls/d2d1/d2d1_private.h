@@ -821,12 +821,22 @@ struct d2d_bitmap
     ID3D11Resource *resource;
     D3D11_MAPPED_SUBRESOURCE mapped_resource;
     D2D1_SIZE_U pixel_size;
+    /* The size of the texture; smaller than pixel_size when the device could not create a texture of
+     * the full size (d2d_bitmap_create_reduced_texture()). Drawing samples the texture with normalised
+     * coordinates and is unaffected; copies of pixels go through d2d_bitmap_is_reduced(). */
+    D2D1_SIZE_U texture_size;
     D2D1_PIXEL_FORMAT format;
     float dpi_x;
     float dpi_y;
     D2D1_BITMAP_OPTIONS options;
     ID2D1ColorContext *color_context;
 };
+
+static inline BOOL d2d_bitmap_is_reduced(const struct d2d_bitmap *bitmap)
+{
+    return bitmap->texture_size.width != bitmap->pixel_size.width
+            || bitmap->texture_size.height != bitmap->pixel_size.height;
+}
 
 BOOL d2d_dxgi_format_supported(DXGI_FORMAT format);
 HRESULT d2d_bitmap_create(struct d2d_device_context *context, D2D1_SIZE_U size, const void *src_data,
