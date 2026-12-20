@@ -2160,20 +2160,20 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
         BOOL allow_focus;
         if (data->hwnd == foreground || data->is_fullscreen) activate = TRUE;
         allow_focus = activate;
-        /* A decorated, ownerless top-level that is not itself the foreground window is
-         * otherwise mapped with _NET_WM_USER_TIME=0 (the freedesktop "do not focus on
-         * map" hint), which strands it behind on the WM stack.  When the foreground
-         * window belongs to the SAME process the application is already in front and
-         * this is just its taskbar/main frame whose visible child holds the foreground
-         * (e.g. FL Studio's 1x1 WS_CAPTION container with a transient content child).
-         * Clear only the "do not focus" hint so the WM may bring the app forward on
-         * startup (issue 52) -- but do NOT set 'activate': that would additionally
-         * request a Win32 activation for the container and fight the foreground content
-         * child, producing a server-side activation ping-pong that hangs the app.
-         * Restricted to managed, non-embedded, ownerless, captioned windows so it never
-         * affects embedded VST3/DComp plugin frames, tool/popup windows, or splash
-         * screens (no WS_CAPTION). */
+        /* A window that is not the foreground window is mapped with _NET_WM_USER_TIME 0,
+         * the freedesktop hint not to focus it on map.  The TApplication window of a Delphi
+         * application is an ownerless WS_CAPTION window of size 0x0 at the centre of the
+         * screen, mapped while the main form of the same process holds the foreground.  With
+         * the hint on it KWin left FL Studio's main form behind the window that had the
+         * focus before the start (issue 52).  Leave out the hint for such a window only: it
+         * has no area, so the window manager cannot take the focus away from anything with
+         * it.  'activate' stays unset; a Win32 activation of the TApplication window fights
+         * the main form and hangs the application.  A window with an area keeps the hint as
+         * in upstream: a second top-level window shown with SW_SHOWNOACTIVATE became the
+         * foreground window under kwin_x11 without it (issue 773), and so did a tooltip
+         * created without WS_POPUP (issue 744). */
         if (!allow_focus && foreground && data->managed && !data->embedded
+                 && IsRectEmpty( &data->rects.window )
                  && (NtUserGetWindowLongW( data->hwnd, GWL_STYLE ) & WS_CAPTION) == WS_CAPTION
                  && !NtUserGetWindowRelative( data->hwnd, GW_OWNER ))
         {
