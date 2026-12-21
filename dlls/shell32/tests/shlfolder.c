@@ -4321,12 +4321,15 @@ static void test_ShellItemBindToHandler(void)
                 ok(hr == S_OK || broken(hr == E_NOINTERFACE) /* pre-Win8 */, "Got 0x%08lx\n", hr);
                 if(SUCCEEDED(hr)) IUnknown_Release(punk);
             }
+        }
 
-            /* BHID_EnumItems */
-            hr = IShellItem_BindToHandler(psi, NULL, &BHID_EnumItems, &IID_IEnumShellItems, (void**)&punk);
-            ok(hr == S_OK || broken(hr == MK_E_NOOBJECT /* XP */), "Got 0x%08lx\n", hr);
-            if(SUCCEEDED(hr)) IUnknown_Release(punk);
+        /* BHID_EnumItems */
+        hr = IShellItem_BindToHandler(psi, NULL, &BHID_EnumItems, &IID_IEnumShellItems, (void**)&punk);
+        ok(hr == S_OK || broken(hr == MK_E_NOOBJECT /* XP */), "Got 0x%08lx\n", hr);
+        if(SUCCEEDED(hr)) IUnknown_Release(punk);
 
+        todo_wine
+        {
             /* BHID_Filter */
             hr = IShellItem_BindToHandler(psi, NULL, &BHID_Filter, &IID_IUnknown, (void**)&punk);
             ok(hr == S_OK || broken(hr == MK_E_NOOBJECT /* XP */), "Got 0x%08lx\n", hr);
