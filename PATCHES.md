@@ -3240,6 +3240,30 @@ This is the recommended branch. What it changes, by subsystem:
   (a click on a layered window) in 4 of 9 runs, as in 2 of 10 runs the day before without
   the change, and in a run with the server trace `input.c:4559` and `4565` failed while
   none of the 20 `SetActiveWindow()` calls of the test took the foreground (issue 772)
+- **wineserver, win32u, explorer**: `AllowSetForegroundWindow()` is implemented, and the owner of
+  a notification icon may take the foreground after a click on the icon. The server refuses
+  `SetForegroundWindow()` to a process that is not in the foreground and whose last input is
+  older than that of the foreground (upstream since Wine 11.0), and `AllowSetForegroundWindow()`
+  was a stub that returned TRUE. A click on a tray icon goes to the shell, so the owner of the
+  icon has no input: the `SetForegroundWindow()` that a tray menu calls before
+  `TrackPopupMenu()` failed with `ERROR_ACCESS_DENIED` from the second or third click on, once
+  another process had input, and an application that checks the result shows no menu (Electron's
+  tray, Splice according to Mosen333/wine, where the failure was found). Now a process that may
+  take the foreground itself passes that on: the threads of the other process count as having had
+  input at that moment, until the foreground has input again; explorer does this for the owner
+  of an icon before it relays a mouse button message. Measured against Windows 10 with a probe of
+  three processes, the clicks coming from a process of their own: the call in the callback
+  succeeds 3 of 3 times with a visible and with a hidden owner window, as on Windows (15 of 15
+  each over five runs); with a callback that does nothing the foreground stays with the shell on
+  both; a background process fails to take the foreground after a click into another window and
+  succeeds once the clicked process has called `AllowSetForegroundWindow()` for it; the function
+  returns FALSE with `ERROR_ACCESS_DENIED` to a process that may not take the foreground and with
+  `ERROR_INVALID_PARAMETER` for a process id that does not exist. With a hidden owner window and
+  explorer's standalone tray window, the foreground was back with that window 300 ms later in 2
+  of 15 clicks (KWin on the test display; not seen with a visible owner). The explorer commit of
+  Mosen333/wine sets the foreground from explorer instead, which also moves it to an owner that
+  does not ask for it. The 51 scenarios of the foreground probe of issue 771 are as on Windows
+  with the change. Not checked with Splice (issue 769)
 - **winex11**: the thread of the foreground window gives the foreground up to the active
   window of the window manager only after `_NET_ACTIVE_WINDOW` changed, not whenever the two
   differ. Every thread tracks the property and its own pending activation request on its own
