@@ -196,6 +196,8 @@ static HRESULT ShellItem_get_shellfolder(struct shell_item *This, IBindCtx *pbc,
     return ret;
 }
 
+static HRESULT create_shellitemarray(IShellItem **items, DWORD count, IShellItemArray **ret);
+
 static HRESULT WINAPI ShellItem_BindToHandler(IShellItem2 *iface, IBindCtx *pbc,
     REFGUID rbhid, REFIID riid, void **ppvOut)
 {
@@ -241,6 +243,7 @@ static HRESULT WINAPI ShellItem_BindToHandler(IShellItem2 *iface, IBindCtx *pbc,
         /* The children of a folder item, as shell items: what file browsers
          * built on IShellItem list a folder with. */
         LPITEMIDLIST *children = NULL, child;
+        IShellItem *none = NULL;
         IShellItemArray *array;
         IEnumIDList *enum_idlist;
         IShellFolder *psf;
@@ -249,7 +252,9 @@ static HRESULT WINAPI ShellItem_BindToHandler(IShellItem2 *iface, IBindCtx *pbc,
         if (FAILED(ret = ShellItem_get_shellfolder(This, pbc, &psf)))
             return ret;
 
-        ret = IShellFolder_EnumObjects(psf, NULL, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &enum_idlist);
+        /* Windows lists hidden items here, whatever the setting of the file manager */
+        ret = IShellFolder_EnumObjects(psf, NULL, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN,
+                                       &enum_idlist);
         if (ret == S_OK)
         {
             while (IEnumIDList_Next(enum_idlist, 1, &child, &fetched) == S_OK && fetched)
@@ -275,7 +280,9 @@ static HRESULT WINAPI ShellItem_BindToHandler(IShellItem2 *iface, IBindCtx *pbc,
 
         if (SUCCEEDED(ret))
         {
-            ret = SHCreateShellItemArray(This->pidl, psf, count, (PCUITEMID_CHILD_ARRAY)children, &array);
+            /* an empty folder gives an enumerator without items, which SHCreateShellItemArray() refuses */
+            if (count) ret = SHCreateShellItemArray(This->pidl, psf, count, (PCUITEMID_CHILD_ARRAY)children, &array);
+            else ret = create_shellitemarray(&none, 0, &array);
             if (SUCCEEDED(ret))
             {
                 IEnumShellItems *enum_items;
