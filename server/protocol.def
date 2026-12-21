@@ -3131,7 +3131,8 @@ enum coords_relative
     int            send_msg_new;  /* whether we have to send a msg to the new window */
 @END
 #define SET_FOREGROUND_FOCUS    0x01  /* SetFocus() activates the window, the foreground may stay where it is */
-#define SET_FOREGROUND_CONFIRM  0x02  /* SetActiveWindow(): only confirm the foreground of the calling thread */
+#define SET_FOREGROUND_CONFIRM  0x02  /* only confirm the foreground of the calling thread */
+#define SET_FOREGROUND_ACTIVE   0x04  /* SetActiveWindow(): confirm the foreground of the calling thread, or take it */
 
 /* Set the current thread focus window */
 @REQ(set_focus_window)

@@ -1317,11 +1317,19 @@ enum
     NtUserGetFullWindowHandle,
     NtUserIsCurrentProcessWindow,
     NtUserIsCurrentThreadWindow,
+    /* last, so that the codes above keep their values */
+    NtUserCallHwnd_SetActiveWindowInternal,
 };
 
 static inline void NtUserActivateOtherWindow( HWND hwnd )
 {
     NtUserCallHwnd( hwnd, NtUserCallHwnd_ActivateOtherWindow );
+}
+
+/* SetActiveWindow() that leaves the foreground where it is */
+static inline HWND NtUserSetActiveWindowInternal( HWND hwnd )
+{
+    return UlongToHandle( NtUserCallHwnd( hwnd, NtUserCallHwnd_SetActiveWindowInternal ));
 }
 
 static inline BOOL NtUserSetForegroundWindowInternal( HWND hwnd )

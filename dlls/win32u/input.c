@@ -2175,16 +2175,19 @@ failed:
     return FALSE;
 }
 
-static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, UINT flags );
+static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, UINT flags, HWND *prev_active );
 
 /**********************************************************************
- *           NtUserSetActiveWindow    (win32u.@)
+ *           set_thread_active_window
+ *
+ * SetActiveWindow(). A call of the application may make the window the foreground window,
+ * a call from inside Wine (take_foreground FALSE) leaves the foreground where it is.
  */
-HWND WINAPI NtUserSetActiveWindow( HWND hwnd )
+HWND set_thread_active_window( HWND hwnd, BOOL take_foreground )
 {
     HWND prev;
 
-    TRACE( "%p\n", hwnd );
+    TRACE( "%p, take_foreground %u\n", hwnd, take_foreground );
 
     if (hwnd)
     {
@@ -2200,6 +2203,16 @@ HWND WINAPI NtUserSetActiveWindow( HWND hwnd )
         style = get_window_long( hwnd, GWL_STYLE );
         if ((style & (WS_POPUP|WS_CHILD)) == WS_CHILD)
             return get_active_window();  /* Windows doesn't seem to return an error here */
+    }
+
+    if (hwnd && take_foreground)
+    {
+        /* the call of the foreground thread confirms the foreground, and the call of another
+         * thread takes it when Windows does: the server decides, and the window becomes the
+         * active window of the thread in either case */
+        prev = get_active_window();
+        if (!set_foreground_window_flags( hwnd, FALSE, FALSE, SET_FOREGROUND_ACTIVE, &prev )) return 0;
+        return prev;
     }
 
     if (!set_active_window( hwnd, &prev, FALSE, TRUE, 0 )) return 0;
@@ -2218,6 +2231,14 @@ HWND WINAPI NtUserSetActiveWindow( HWND hwnd )
         SERVER_END_REQ;
     }
     return prev;
+}
+
+/**********************************************************************
+ *           NtUserSetActiveWindow    (win32u.@)
+ */
+HWND WINAPI NtUserSetActiveWindow( HWND hwnd )
+{
+    return set_thread_active_window( hwnd, TRUE );
 }
 
 /*****************************************************************
@@ -2261,7 +2282,7 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
 
         /* activate hwndTop if needed. */
         if (!(active = get_active_window()) &&
-            !set_foreground_window_flags( hwndTop, FALSE, FALSE, SET_FOREGROUND_FOCUS )) return 0;
+            !set_foreground_window_flags( hwndTop, FALSE, FALSE, SET_FOREGROUND_FOCUS, NULL )) return 0;
         if (hwndTop != active)
         {
             if (!set_active_window( hwndTop, NULL, FALSE, FALSE, 0 )) return 0;
@@ -2292,7 +2313,7 @@ BOOL WINAPI NtUserSetForegroundWindow( HWND hwnd )
 /*******************************************************************
  *		set_foreground_window
  */
-static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, UINT flags )
+static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, UINT flags, HWND *prev_active )
 {
     BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
     DWORD new_thread_id, old_thread_id;
@@ -2331,14 +2352,14 @@ static BOOL set_foreground_window_flags( HWND hwnd, BOOL mouse, BOOL internal, U
             NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd, old_thread_id,
                                0, NtUserSendNotifyMessage, FALSE );
         else  /* new window belongs to us */
-            ret = set_active_window( hwnd, NULL, mouse, TRUE, old_thread_id );
+            ret = set_active_window( hwnd, prev_active, mouse, TRUE, old_thread_id );
     }
     return ret;
 }
 
 BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
 {
-    return set_foreground_window_flags( hwnd, mouse, internal, 0 );
+    return set_foreground_window_flags( hwnd, mouse, internal, 0, NULL );
 }
 
 static struct
