@@ -463,6 +463,7 @@ static BOOL notify_owner( struct icon *icon, UINT msg, LPARAM lparam )
 {
     WPARAM wp = icon->id;
     LPARAM lp = msg;
+    DWORD pid;
 
     if (icon->version >= NOTIFYICON_VERSION_4)
     {
@@ -471,6 +472,10 @@ static BOOL notify_owner( struct icon *icon, UINT msg, LPARAM lparam )
         wp = MAKEWPARAM( pt.x, pt.y );
         lp = MAKELPARAM( msg, icon->id );
     }
+
+    /* The click went to the shell, the owner of the icon had no input.  Windows lets it take the
+     * foreground all the same, for the menu or the window that it opens. */
+    if (msg != WM_MOUSEMOVE && GetWindowThreadProcessId( icon->owner, &pid )) AllowSetForegroundWindow( pid );
 
     TRACE( "relaying 0x%x\n", msg );
     if (!SendNotifyMessageW( icon->owner, icon->callback_message, wp, lp ) &&
