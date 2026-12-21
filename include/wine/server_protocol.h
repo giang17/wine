@@ -4399,6 +4399,18 @@ struct set_foreground_window_reply
 #define SET_FOREGROUND_ACTIVE   0x04
 
 
+
+struct allow_set_foreground_request
+{
+    struct request_header __header;
+    process_id_t   pid;
+};
+struct allow_set_foreground_reply
+{
+    struct reply_header __header;
+};
+
+
 struct set_focus_window_request
 {
     struct request_header __header;
@@ -6529,6 +6541,7 @@ enum request
     REQ_get_key_state,
     REQ_set_key_state,
     REQ_set_foreground_window,
+    REQ_allow_set_foreground,
     REQ_set_focus_window,
     REQ_set_active_window,
     REQ_set_capture_window,
@@ -6846,6 +6859,7 @@ union generic_request
     struct get_key_state_request get_key_state_request;
     struct set_key_state_request set_key_state_request;
     struct set_foreground_window_request set_foreground_window_request;
+    struct allow_set_foreground_request allow_set_foreground_request;
     struct set_focus_window_request set_focus_window_request;
     struct set_active_window_request set_active_window_request;
     struct set_capture_window_request set_capture_window_request;
@@ -7161,6 +7175,7 @@ union generic_reply
     struct get_key_state_reply get_key_state_reply;
     struct set_key_state_reply set_key_state_reply;
     struct set_foreground_window_reply set_foreground_window_reply;
+    struct allow_set_foreground_reply allow_set_foreground_reply;
     struct set_focus_window_reply set_focus_window_reply;
     struct set_active_window_reply set_active_window_reply;
     struct set_capture_window_reply set_capture_window_reply;
@@ -7278,6 +7293,6 @@ union generic_reply
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 997
+#define SERVER_PROTOCOL_VERSION 998
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

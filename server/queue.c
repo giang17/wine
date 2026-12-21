@@ -3895,6 +3895,49 @@ DECL_HANDLER(set_key_state)
 }
 
 
+static int allow_process_foreground( struct process *process, void *arg )
+{
+    struct desktop *desktop = arg;
+    struct thread *thread;
+
+    LIST_FOR_EACH_ENTRY( thread, &process->thread_list, struct thread, proc_entry )
+    {
+        if (!thread->queue || !thread->queue->input || thread->queue->input->desktop != desktop) continue;
+        thread->queue->input->user_time = monotonic_time;
+    }
+    return 0;
+}
+
+/* let another process take the foreground */
+DECL_HANDLER(allow_set_foreground)
+{
+    struct msg_queue *queue = get_current_queue();
+    struct desktop *desktop;
+    struct process *process;
+
+    if (!queue || !(desktop = get_thread_desktop( current, 0 ))) return;
+
+    /* A process passes on what it may do itself: it holds the foreground or had input after the
+     * foreground did, the check of set_foreground_window below.  The other process then counts as
+     * having had input now, which lasts until the foreground has input again.  Windows 10 fails
+     * with ERROR_ACCESS_DENIED for a process that may not take the foreground, whatever the
+     * process id, and with ERROR_INVALID_PARAMETER for a process that does not exist. */
+    if (!is_current_process_foreground( desktop ) && desktop->foreground_input &&
+        (!queue->input || queue->input->user_time < desktop->foreground_input->user_time))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+    }
+    else if (req->pid == ~0u) enum_processes( allow_process_foreground, desktop );
+    else if ((process = get_process_from_id( req->pid )))
+    {
+        allow_process_foreground( process, desktop );
+        release_object( process );
+    }
+    else set_error( STATUS_INVALID_PARAMETER );
+
+    release_object( desktop );
+}
+
 /* set the system foreground window */
 DECL_HANDLER(set_foreground_window)
 {

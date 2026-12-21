@@ -2493,6 +2493,24 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
     return set_foreground_window_flags( hwnd, mouse, internal, 0, NULL );
 }
 
+/*******************************************************************
+ *		allow_set_foreground_window
+ *
+ * AllowSetForegroundWindow(): a process that may take the foreground lets another one take it.
+ */
+BOOL allow_set_foreground_window( DWORD pid )
+{
+    BOOL ret;
+
+    SERVER_START_REQ( allow_set_foreground )
+    {
+        req->pid = pid;
+        ret = !wine_server_call_err( req );
+    }
+    SERVER_END_REQ;
+    return ret;
+}
+
 static struct
 {
     HBITMAP bitmap;
