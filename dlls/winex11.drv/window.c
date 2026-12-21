@@ -2487,12 +2487,25 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
      * foreground then never leaves the null state. */
     old_foreground = NtUserGetForegroundWindow();
     if (!(anchor = old_foreground)) anchor = NtUserGetDesktopWindow();
-    if (!is_virtual_desktop() && NtUserGetWindowThread( anchor, NULL ) == GetCurrentThreadId() &&
-        !window_has_pending_wm_state( anchor, NormalState ) && !window_is_reparenting( anchor ) &&
-        !thread_data->net_active_window_serial)
+    /* A foreground window is given up to the active window of the window manager only when
+     * _NET_ACTIVE_WINDOW has changed since this thread last compared the two.  That they
+     * differ is not enough: a thread attached to the input of this one can make a window of
+     * this thread the foreground window (SetFocus(), SetActiveWindow()), and the activation
+     * request then goes out on the connection of that thread.  This thread has no request
+     * pending, still knows the previous active window, and would take the foreground back
+     * for it before the window manager has answered; the two threads then requested the
+     * activation of the two windows in turn, and either window ended up as the foreground.
+     * With no foreground window there is nothing to keep, and the active window is followed
+     * as it is. */
+    if (is_virtual_desktop() || NtUserGetWindowThread( anchor, NULL ) != GetCurrentThreadId())
+        thread_data->net_active_window_changed = FALSE; /* the thread of the foreground window compares */
+    else if ((thread_data->net_active_window_changed || !old_foreground) &&
+             !window_has_pending_wm_state( anchor, NormalState ) && !window_is_reparenting( anchor ) &&
+             !thread_data->net_active_window_serial)
     {
         Window net_active = thread_data->current_state.net_active_window;
 
+        thread_data->net_active_window_changed = FALSE;
         *foreground = hwnd_from_window( thread_data->display, net_active );
         /* hwnd_from_window() resolves every X window it does not know to the desktop.  For a
          * foreign client that is what the switch means, but the window manager can also still
@@ -2828,6 +2841,9 @@ void net_active_window_notify( unsigned long serial, Window value, Time time )
      * out of sync with X for good.  Post to the desktop window instead: its
      * owner thread passes that check through the same desktop fallback. */
     if (!(foreground = NtUserGetForegroundWindow())) foreground = NtUserGetDesktopWindow();
+    /* the thread of the foreground window compares it with the new active window, see
+     * X11DRV_GetWindowStateUpdates(); what another thread has seen is no reason for it */
+    data->net_active_window_changed = NtUserGetWindowThread( foreground, NULL ) == GetCurrentThreadId();
     NtUserPostMessage( foreground, WM_WINE_WINDOW_STATE_CHANGED, 0, 0 );
 
     /* The window manager may restack before it confirms an activation we asked for (one
