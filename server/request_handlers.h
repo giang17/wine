@@ -200,6 +200,7 @@ DECL_HANDLER(get_last_input_time);
 DECL_HANDLER(get_key_state);
 DECL_HANDLER(set_key_state);
 DECL_HANDLER(set_foreground_window);
+DECL_HANDLER(allow_set_foreground);
 DECL_HANDLER(set_focus_window);
 DECL_HANDLER(set_active_window);
 DECL_HANDLER(set_capture_window);
@@ -513,6 +514,7 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
     (req_handler)req_get_key_state,
     (req_handler)req_set_key_state,
     (req_handler)req_set_foreground_window,
+    (req_handler)req_allow_set_foreground,
     (req_handler)req_set_focus_window,
     (req_handler)req_set_active_window,
     (req_handler)req_set_capture_window,
@@ -1762,6 +1764,8 @@ C_ASSERT( offsetof(struct set_foreground_window_reply, previous) == 8 );
 C_ASSERT( offsetof(struct set_foreground_window_reply, send_msg_old) == 12 );
 C_ASSERT( offsetof(struct set_foreground_window_reply, send_msg_new) == 16 );
 C_ASSERT( sizeof(struct set_foreground_window_reply) == 24 );
+C_ASSERT( offsetof(struct allow_set_foreground_request, pid) == 12 );
+C_ASSERT( sizeof(struct allow_set_foreground_request) == 16 );
 C_ASSERT( offsetof(struct set_focus_window_request, handle) == 12 );
 C_ASSERT( sizeof(struct set_focus_window_request) == 16 );
 C_ASSERT( offsetof(struct set_focus_window_reply, previous) == 8 );

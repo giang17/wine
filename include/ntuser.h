@@ -1133,6 +1133,7 @@ enum
     NtUserCallOneParam_SetThreadDpiAwarenessContext,
     NtUserCallOneParam_D3DKMTOpenAdapterFromGdiDisplayName,
     NtUserCallOneParam_GetAsyncKeyboardState,
+    NtUserCallOneParam_AllowSetForegroundWindow,
     /* temporary exports */
     NtUserGetDeskPattern,
 };

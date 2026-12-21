@@ -3134,6 +3134,12 @@ enum coords_relative
 #define SET_FOREGROUND_CONFIRM  0x02  /* only confirm the foreground of the calling thread */
 #define SET_FOREGROUND_ACTIVE   0x04  /* SetActiveWindow(): confirm the foreground of the calling thread, or take it */
 
+
+/* Let another process take the foreground */
+@REQ(allow_set_foreground)
+    process_id_t   pid;           /* process that may take it, ~0 for all */
+@END
+
 /* Set the current thread focus window */
 @REQ(set_focus_window)
     user_handle_t  handle;        /* handle to the focus window */

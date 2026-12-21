@@ -803,9 +803,7 @@ BOOL WINAPI IsZoomed( HWND hwnd )
  */
 BOOL WINAPI AllowSetForegroundWindow( DWORD procid )
 {
-    /* FIXME: If Win98/2000 style SetForegroundWindow behavior is
-     * implemented, then fix this function. */
-    return TRUE;
+    return NtUserCallOneParam( procid, NtUserCallOneParam_AllowSetForegroundWindow );
 }
 
 
