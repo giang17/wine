@@ -3211,15 +3211,40 @@ This is the recommended branch. What it changes, by subsystem:
   scenarios of the entry above, 32 were as on Windows before and the 19 others first
   differed in a `SetActiveWindow()` step; all 51 are as on Windows in the run of the build
   tree, 50 in the runs of the installed 11.0 and devel builds. The one left, `j-visible`
-  with visible windows of two threads, depends on the window manager (kwin_x11 on Xvfb) in
-  a `SetFocus()` step inside the foreground input: it differs from Windows in 5 of 8 runs
-  without the change and 4 of 8 with it on 11.0, and in 8 of 8 and 7 of 9 on the devel
-  branch. `user32:input`, `user32:win` and `user32:msg` fail in the same lines before and
-  after on 11.0. On the devel branch `user32:win` and `user32:msg` fail in the lines they
-  failed in before; `user32:input` fails `input.c:4559` to `4585` (a click on a layered
-  window) in 4 of 9 runs, as in 2 of 10 runs the day before without the change, and in a
-  run with the server trace `input.c:4559` and `4565` failed while none of the 20
-  `SetActiveWindow()` calls of the test took the foreground (issue 772)
+  with visible windows of two threads, varies from run to run (kwin_x11 on Xvfb) in a
+  `SetFocus()` step inside the foreground input, see the next entry: it differs from
+  Windows in 5 of 8 runs without the change and 4 of 8 with it on 11.0, and in 8 of 8 and
+  7 of 9 on the devel branch. `user32:input`, `user32:win` and `user32:msg` fail in the
+  same lines before and after on 11.0. On the devel branch `user32:win` and `user32:msg`
+  fail in the lines they failed in before; `user32:input` fails `input.c:4559` to `4585`
+  (a click on a layered window) in 4 of 9 runs, as in 2 of 10 runs the day before without
+  the change, and in a run with the server trace `input.c:4559` and `4565` failed while
+  none of the 20 `SetActiveWindow()` calls of the test took the foreground (issue 772)
+- **winex11**: the thread of the foreground window gives the foreground up to the active
+  window of the window manager only after `_NET_ACTIVE_WINDOW` changed, not whenever the two
+  differ. Every thread tracks the property and its own pending activation request on its own
+  X connection. A thread attached to the input of another one can make a window of that
+  thread the foreground window (`SetFocus()`, `SetActiveWindow()`); the request then goes
+  out on the connection of the caller, and the thread that owns the window has none pending.
+  When it handled a state change of the window before the window manager had answered (the
+  `ConfigureNotify` of the raise is enough), it still knew the previous active window, took
+  that for a switch by the window manager and gave the foreground back. The window manager
+  then activated the requested window, the caller followed it, and the two threads requested
+  the two windows in turn; which one ended up as the foreground window depended on the
+  timing. This is what the `j-visible` scenario of the entry above showed (kwin_x11 on
+  Xvfb): in ten traced runs the owning thread took the foreground back in each, the
+  `SetFocus()` step sent 5 to 13 activation requests instead of one, and 4 runs ended with
+  the wrong window. A thread now notes that the property changed while it
+  owned the foreground window and compares only then; with no foreground window the active
+  window is followed as before. `j-visible` differed from Windows 10 in 5 of 8 runs of the
+  build tree before and in none of 16 after, and in none of 8 runs of the installed build;
+  the step sends one request. On the devel branch it differed in 7 of 9 runs before and in
+  none of 8 after. All 51 scenarios are as on Windows in two full runs of the build tree and
+  one each of the installed 11.0 and devel builds. Switching the active window from outside
+  (clicks on the windows of three threads, an activation request without a click, a foreign
+  client and back) moves the foreground the same way in 3 runs before and 6 after on 11.0
+  and in the run on the devel branch, and `user32:input`, `user32:win` and `user32:msg` fail
+  in the same lines before and after on 11.0 (issue 776)
 - **wineserver**: the list of the siblings from a given window (`NtUserBuildHwndList()`,
   behind `EnumChildWindows()`) and `FindWindowEx()` from a given child stop at a window that
   is not linked into its parent's z-order. Destroying a window from another thread first
