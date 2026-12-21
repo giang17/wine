@@ -786,6 +786,18 @@ This is the recommended branch. What it changes, by subsystem:
   `dwrite_test layout` gives the same result before and after on both architectures (105993
   tests, the one known `todo` success); what Windows returns for an empty layout is not
   measured (issue 768)
+- **dwrite: the CJK ranges of the system font fallback** also name Source Han Sans and the CJK
+  families of Windows (Yu Gothic UI, MS UI Gothic and Meiryo UI; Microsoft YaHei UI and SimSun;
+  Microsoft JhengHei UI and PMingLiU; Malgun Gothic and Gulim) after Noto Sans CJK, and a mapping
+  can name up to 16 families instead of four; the entries without a locale, which name the Noto
+  families of all four languages on this branch, name the others after them. On a system without
+  Noto Sans CJK, Japanese,
+  Chinese and Korean text fell back to no font at all and showed boxes although such fonts were
+  installed. Measured in fresh prefixes whose host fonts were DejaVu and Malgun Gothic only:
+  `MapCharacters()` for U+AC00 gave no font before and Malgun Gothic after; with Noto Sans CJK
+  installed the mapping is unchanged. Taken from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL).
+  `dwrite_test analyzer` and `font` without a failure and `layout` with the one known `todo`
+  success, before and after (issue 769)
 - **wintypes**: `RoResolveNamespace()` looks up the `.winmd` files in `system32\WinMetadata`
   (backport of 5542cd8541f and 03d18c456aa from Wine 11.19, with their tests). The stub
   returned `RO_E_METADATA_NAME_NOT_FOUND` for every namespace, and the .NET Framework resolves
@@ -2955,6 +2967,14 @@ This is the recommended branch. What it changes, by subsystem:
   deviation from the Windows capture 4.2 per channel, from a block-centre sample 0.0). user32
   `cursoricon`, with a new test that passes on Windows 10 as well, and comctl32 `imagelist` pass
   (issue 714).
+- **user32 (DPI hosting behaviour of a thread)**: `SetThreadDpiHostingBehavior()` keeps the
+  value for the calling thread and returns the previous one, and `GetThreadDpiHostingBehavior()`
+  returns it; both were stubs that returned `DPI_HOSTING_BEHAVIOR_DEFAULT`. A probe of seven
+  calls (the initial value, set and read back, a second thread, the values 2 and -1) gives what
+  Windows 10 gives, including `DPI_HOSTING_BEHAVIOR_INVALID` with `ERROR_INVALID_PARAMETER` for a
+  value out of range. Windows do not record the behaviour they were created with
+  (`GetWindowDpiHostingBehavior()` is still a stub). Taken from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL).
+  `user32_test sysparams` fails in the same 8 lines before and after (issue 769)
 - **comctl32 (tracking tooltips)**: a tracking tooltip disappears when its tool is deleted and when
   the control is deactivated. `TTM_DELTOOL` hid only a tooltip that the mouse had brought up; a
   tracked one stayed on the screen, and as its tool was gone, `TTM_TRACKACTIVATE(FALSE)` did not
@@ -3665,6 +3685,34 @@ This is the recommended branch. What it changes, by subsystem:
   accepts because the server checks no right on it when it opens the token (todo). The helper still
   exits right after an install, now at the next step of its install notification: the WinRT class
   `Windows.Data.Xml.Dom.XmlDocument` does not exist in Wine, upstream neither (issue 724)
+- **kernel32: `CreateThread()` is a function of its own** instead of an import thunk into
+  kernelbase. The 64-bit thunk is the hot-patch prefix followed by a rip-relative `jmp`; a hooking
+  library that copies the first instructions of a function to a trampoline without relocating
+  them copies that jump, and the copy jumps through whatever lies at the same distance from the
+  trampoline. According to the source of the change the copy protection of the Soundtoys 5
+  plug-ins hooks `CreateThread()` this way and FL Studio crashed loading a project with them;
+  that is not checked here (not installed). A probe that copies the whole instructions covering
+  the first 12 bytes of the entry and calls the copy faults with `c0000005` before and gets a
+  running thread after; 32-bit code is not affected, before or after. The other 783 `-import`
+  exports of kernel32 keep their thunks. Taken from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL).
+  `kernel32_test thread`: 927 tests without a failure, before and after (issue 769)
+- **shell32 (shell items and libraries)**: three things a file browser built on `IShellItem`
+  asks for. `CLSID_ShellLibrary` can be created (`REGDB_E_CLASSNOTREG` before); Wine has no
+  libraries, so `LoadLibraryFromItem()` and `LoadLibraryFromKnownFolder()` fail with
+  `ERROR_FILE_NOT_FOUND` and the other methods are stubs (Windows 10 returns `E_NOTIMPL` for an
+  ordinary folder and `E_NOINTERFACE` for a known folder that is no library).
+  `IShellItem::BindToHandler()` supports `BHID_EnumItems` (`MK_E_NOOBJECT` before) and returns an
+  `IEnumShellItems` over the children of a folder, hidden items included, and an enumerator
+  without items for an empty folder, as Windows 10 does for a test folder of four entries and an
+  empty one. `IShellItem2::GetBool(PKEY_Volume_IsRoot)` answers (`E_NOTIMPL` before) with the
+  values of Windows 10 for a drive root, a folder and a file. According to the source of the
+  change the editor of TX16Wx did not open ("Frame not initialized") and its browser showed
+  every folder empty; that is not checked here (not installed). A prefix created before this
+  change gets the class with its next prefix update (`wineboot -u`). The three commits are taken
+  from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL); the empty folder
+  and the hidden items are a correction on top. `shell32_test shlfolder` (2332 tests) and
+  `shellole` (260 tests) without a failure; the `BHID_EnumItems` check there left its
+  `todo_wine` (issue 769)
 - **msxml3**: the WinRT class `Windows.Data.Xml.Dom.XmlDocument` did not exist. The cloud helper of
   UA Connect 1.11.2 builds its install notification from one outside its try block and ended with an
   uncaught `winrt::hresult_class_not_registered` after every plugin install. The class is now a wrapper
