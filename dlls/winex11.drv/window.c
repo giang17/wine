@@ -504,8 +504,26 @@ static BOOL is_window_managed( HWND hwnd, UINT swp_flags, BOOL fullscreen )
     if (style & WS_THICKFRAME) return TRUE;
     if (style & WS_POPUP)
     {
-        /* popup with sysmenu == caption are managed */
-        if (style & WS_SYSMENU) return TRUE;
+        /* popup with sysmenu == caption are managed, except tool windows shown without
+         * activation.  JUCE up to 8.0.1 gives every window without a title bar WS_SYSMENU and
+         * shows it with SW_SHOWNA; its popup menus and tooltips are tool windows.  Managed, a
+         * window manager with focus-follows-mouse focuses the menu the pointer enters and then
+         * the window the pointer leaves it for; JUCE closes a menu once the focus is on a
+         * window that is not its own, so a plug-in menu in a host frame closed as soon as the
+         * pointer moved over it and back (wine-dev issue 769, after Mosen333/wine
+         * bf709f42fec).  The decision is taken when the window is created and on every
+         * SetWindowPos() before it is shown, and a managed window stays managed: JUCE makes a
+         * menu topmost only after that, so WS_EX_TOPMOST cannot tell a menu from anything else.
+         * Kept managed are the layered, click-through tool windows that are not topmost: the
+         * drop shadows JUCE puts around a main window live as long as that window, and
+         * unmanaged they would stay on every desktop and above every window. */
+        if (style & WS_SYSMENU)
+        {
+            ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE );
+            if (!(ex_style & WS_EX_TOOLWINDOW)) return TRUE;
+            if ((ex_style & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST)) ==
+                (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return TRUE;
+        }
         /* full-screen popup windows are managed */
         if (fullscreen) return TRUE;
     }
