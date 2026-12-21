@@ -3196,6 +3196,30 @@ This is the recommended branch. What it changes, by subsystem:
   `test_AttachThreadInput()`, which 11.0 does not have) in 4 of 4 runs since the foreground
   is kept across `AttachThreadInput()`, and in 0 of 6 now; `user32:win` and `user32:msg`
   show no failing line that did not fail before, on both branches (issue 771)
+- **wineserver, win32u**: `SetActiveWindow()` of a thread that does not hold the foreground
+  takes it where Windows does. Wine changed the active window of the thread and nothing
+  else, so a window never became the foreground window this way. Windows 10 applies the rule
+  of the entry above between the threads of a process: a thread that has not taken the
+  foreground before takes it, a thread that has only from a holder that did not confirm it,
+  and a take by `SetActiveWindow()` confirms the foreground and leaves the thread its right
+  to take it again. The server decides it on the request of `SetActiveWindow()`, for the
+  threads of one process, which is what was measured; the foreground of another process
+  stays where it is, and so it does for the calls from inside Wine (the activation of
+  another window when one is hidden or destroyed, a click on the close button handled by
+  winex11, on the devel branch a restore by the window manager). A visible window that
+  becomes the foreground window this way is activated on the X side as well. Of the 51
+  scenarios of the entry above, 32 were as on Windows before and the 19 others first
+  differed in a `SetActiveWindow()` step; all 51 are as on Windows in the run of the build
+  tree, 50 in the runs of the installed 11.0 and devel builds. The one left, `j-visible`
+  with visible windows of two threads, depends on the window manager (kwin_x11 on Xvfb) in
+  a `SetFocus()` step inside the foreground input: it differs from Windows in 5 of 8 runs
+  without the change and 4 of 8 with it on 11.0, and in 8 of 8 and 7 of 9 on the devel
+  branch. `user32:input`, `user32:win` and `user32:msg` fail in the same lines before and
+  after on 11.0. On the devel branch `user32:win` and `user32:msg` fail in the lines they
+  failed in before; `user32:input` fails `input.c:4559` to `4585` (a click on a layered
+  window) in 4 of 9 runs, as in 2 of 10 runs the day before without the change, and in a
+  run with the server trace `input.c:4559` and `4565` failed while none of the 20
+  `SetActiveWindow()` calls of the test took the foreground (issue 772)
 - **wineserver**: the list of the siblings from a given window (`NtUserBuildHwndList()`,
   behind `EnumChildWindows()`) and `FindWindowEx()` from a given child stop at a window that
   is not linked into its parent's z-order. Destroying a window from another thread first
