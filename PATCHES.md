@@ -1860,6 +1860,27 @@ This is the recommended branch. What it changes, by subsystem:
   menu bar and right-click menus opened, but no item could be clicked, while shortcuts worked
   (issue 629). With the class excluded, menu items work again in REAPER (user check, Plasma
   Wayland)
+- **winex11**: a captionless popup with a system menu that is a tool window and is shown without
+  activation is no longer managed by the window manager, unless it is layered, click-through and
+  not topmost. JUCE up to 8.0.1 gives every window without a title bar `WS_POPUP | WS_SYSMENU`
+  and shows it with `SW_SHOWNA`; its popup menus (ex style `0x80`, topmost only later) and the
+  shadow strips around them were managed because of the system menu. With focus follows mouse
+  KWin focused a menu as the pointer entered it and then the window the pointer left it for, and
+  JUCE closes a menu once the focus is on a window that is not its own: a plug-in menu in a host
+  frame closed as soon as the pointer moved over it and back. Measured with a JUCE 7.0.9 test app
+  that embeds its editor in a plain Win32 frame (`:99`, kwin_x11, focus follows mouse): the menu
+  stays open in 4 of 20 rounds before and 20 of 20 after; with click to focus, and without the
+  frame, 20 of 20 before and after. The shadow strips JUCE keeps around a main window are tool
+  windows with a system menu too (ex style `0x800a0`, layered, click-through, not topmost) and
+  stay managed: Mosen333/wine `134d557f1c2` and `bf709f42fec` (Martin Osenkov), which this change
+  follows, made them override-redirect as well, and Dexed's shadow strips then stayed on screen on
+  another virtual desktop. The decision is taken when the window is created and on every
+  `SetWindowPos()` before it is shown, so `WS_EX_TOPMOST` cannot tell a JUCE menu from a
+  shadow; the shadows around a menu are decided again when their X window is created anew for
+  per-pixel alpha, by then topmost. In a recorded working session (Cubase 15, FL Studio, REAPER,
+  Studio Pro 8, Live 12 and five other applications, 240 windows) the only windows the rule
+  changes are the menus and menu shadows of a JUCE plug-in in FL Studio; Cubase's Audio
+  Performance monitor (issue 431) has no system menu (issue 769)
 - **win32u**: the palette messages of an activation are sent only on a palettized display.
   `set_active_window()` sent `WM_QUERYNEWPALETTE` to every newly active window and, when the
   window answered, broadcast `WM_PALETTEISCHANGING`. Wine's own user32 message tests, which
