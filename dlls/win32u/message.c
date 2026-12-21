@@ -2274,7 +2274,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         switch (LOWORD(state_cmd))
         {
         case SC_RESTORE:
-            if (HIWORD(state_cmd)) NtUserSetActiveWindow( hwnd );
+            if (HIWORD(state_cmd)) set_thread_active_window( hwnd, FALSE );
 
             /* make the win32 window restore to the current host window config */
             set_window_normal_placement( hwnd, window_rect );
