@@ -5268,7 +5268,7 @@ static void activate_other_window( HWND hwnd )
     {
         if (set_foreground_window( hwnd_to, FALSE, FALSE )) return;
     }
-    if (NtUserSetActiveWindow( hwnd_to )) NtUserSetActiveWindow( 0 );
+    if (set_thread_active_window( hwnd_to, FALSE )) set_thread_active_window( 0, FALSE );
 }
 
 /*******************************************************************
@@ -7154,6 +7154,9 @@ ULONG_PTR WINAPI NtUserCallHwnd( HWND hwnd, DWORD code )
     case NtUserCallHwnd_ActivateOtherWindow:
         activate_other_window( hwnd );
         return 0;
+
+    case NtUserCallHwnd_SetActiveWindowInternal:
+        return HandleToUlong( set_thread_active_window( hwnd, FALSE ));
 
     case NtUserCallHwnd_SetForegroundWindowInternal:
         return set_foreground_window( hwnd, FALSE, TRUE );

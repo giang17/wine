@@ -602,7 +602,7 @@ static void handle_wm_protocols( HWND hwnd, XClientMessageEvent *event )
                         break;
                     case MA_ACTIVATE:
                     case 0:
-                        NtUserSetActiveWindow( hwnd );
+                        NtUserSetActiveWindowInternal( hwnd );
                         break;
                     default:
                         WARN( "unknown WM_MOUSEACTIVATE code %ld\n", ma );

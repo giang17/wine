@@ -4396,6 +4396,7 @@ struct set_foreground_window_reply
 };
 #define SET_FOREGROUND_FOCUS    0x01
 #define SET_FOREGROUND_CONFIRM  0x02
+#define SET_FOREGROUND_ACTIVE   0x04
 
 
 struct set_focus_window_request
@@ -7277,6 +7278,6 @@ union generic_reply
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 996
+#define SERVER_PROTOCOL_VERSION 997
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

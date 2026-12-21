@@ -3905,11 +3905,30 @@ DECL_HANDLER(set_foreground_window)
 
     if (!queue || !(desktop = get_thread_desktop( current, 0 ))) return;
 
-    if (req->flags & SET_FOREGROUND_CONFIRM)
+    if (req->flags & (SET_FOREGROUND_CONFIRM | SET_FOREGROUND_ACTIVE))
     {
+        int take;
+
         /* SetActiveWindow() of the foreground thread, also for the window that is active already */
         if (queue->input && queue->input == desktop->foreground_input) desktop->foreground_confirmed = 1;
-        goto done;
+
+        /* From a thread outside the foreground input, Windows makes the window the foreground
+         * window under the rule of SetFocus() below: if the thread has not taken the foreground
+         * before, or if the thread that holds it did not confirm it.  Otherwise, and for a call
+         * from inside Wine, the window only becomes the active window of the thread, which the
+         * caller does.  Measured for the threads of one process only, so the foreground of
+         * another process stays where it is. */
+        if (!(req->flags & SET_FOREGROUND_ACTIVE) || !queue->input) goto done;
+        if (!desktop->foreground_input || desktop->foreground_input == queue->input) goto done;
+        if (queue->took_foreground && desktop->foreground_confirmed) goto done;
+        if (!(thread = get_foreground_thread( desktop, 0 ))) goto done;
+        take = thread->process == current->process;
+        release_object( thread );
+        if (!take || !(thread = get_window_thread( req->handle ))) { thread = NULL; goto done; }
+        take = thread->queue && thread->queue->input == queue->input;
+        release_object( thread );
+        thread = NULL;
+        if (!take) goto done;  /* not a window of the caller: its activation fails */
     }
 
     /* A thread without an active window that calls SetFocus() activates the window, and on
@@ -3934,9 +3953,10 @@ DECL_HANDLER(set_foreground_window)
     if (!(thread = make_window_foreground( desktop, req->handle, &is_desktop, &set_foreground )) ||
         !thread->queue || !thread->queue->input)
     {
-        set_win32_error( ERROR_INVALID_WINDOW_HANDLE );
+        if (!(req->flags & SET_FOREGROUND_ACTIVE)) set_win32_error( ERROR_INVALID_WINDOW_HANDLE );
         goto done;
     }
+    if (is_desktop && (req->flags & SET_FOREGROUND_ACTIVE)) goto done;
 
     if (set_foreground && !req->internal)
     {
@@ -3954,10 +3974,11 @@ DECL_HANDLER(set_foreground_window)
     set_foreground_input( desktop, thread->process, req->internal || !is_desktop ? thread->queue->input : NULL );
     reply->send_msg_new = (desktop->foreground_input != queue->input);
 
-    /* a change that comes from the host is the user's, and counts for the thread of the window */
+    /* a change that comes from the host is the user's, and counts for the thread of the window;
+     * a thread that takes the foreground with SetActiveWindow() may take it again */
     desktop->foreground_confirmed = !(req->flags & SET_FOREGROUND_FOCUS);
     if (req->internal) thread->queue->took_foreground = 1;
-    else queue->took_foreground = 1;
+    else queue->took_foreground = !(req->flags & SET_FOREGROUND_ACTIVE);
 
 done:
     if (thread) release_object( thread );
