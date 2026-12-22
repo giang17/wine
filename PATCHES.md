@@ -3885,6 +3885,21 @@ This is the recommended branch. What it changes, by subsystem:
   these requests switched off with `WINE_NSI_CACHE_MS=0`). With it comes the backport of
   08dbf01aaa3 from Wine 11.8 (Michał Durak): no NULL dereference when `if_nameindex()`
   fails. WineHQ bug 60465 describes the growing list (issue 689)
+- **wbemprox, nsiproxy.sys, propsys**: `root\StandardCimv2` has the class
+  `MSFT_NetAdapter`. The namespace connected but held no class, so the query of wyDay's
+  TurboActivate for the MAC addresses of the hardware adapters returned nothing; its error 28
+  asks to enable the network adapters (reported by vstenv for the Mastering The Mix
+  installer, not run here). All adapters but the loopback are listed. Which of them are
+  hardware comes from `nsiproxy.sys`, which called every interface but the loopback one: on
+  Linux an interface now counts as hardware when it has a device in sysfs
+  (`/sys/class/net/<name>/device`), also in `HardwareInterface` and `ConnectorPresent` of
+  `GetIfTable2()`. Bridges, veth pairs and tunnels get a `ROOT\NET` device ID, which such
+  queries leave out, so that a licence is not bound to a container's interface. On a laptop
+  with three network devices and nine Docker interfaces the query returned 0 adapters before
+  and the three devices after. In a container whose only interface is a veth no adapter
+  counts as hardware. `Win32_UTCTime` exists beside `Win32_LocalTime`, and `propsys` knows
+  twelve more names of Bluetooth and association endpoint properties (types as documented by
+  Microsoft), among them `System.Devices.Aep.CanPair` and `System.Devices.Present`.
 - **sensapi**: `IsNetworkAlive()` returned TRUE and left the last error of an earlier call
   in place. Windows 10 22H2 sets it to 0 on every call with a flags pointer (TRUE with
   `NETWORK_ALIVE_LAN` on a network, FALSE with flags 0 without a network card) and fails a
