@@ -1365,6 +1365,33 @@ static struct region *clip_children( struct window *parent, struct window *last,
 }
 
 
+/* take the visible children of a window out of its update region (in window coordinates), for the
+ * copy of the window bits after a move: what the children have drawn moves along.  The update
+ * region of a window without WS_CLIPCHILDREN covers its children as well, but they have an update
+ * region of their own and are not going to repaint because of the one of the parent; the same goes
+ * for transparent children.  A child that is invalid itself repaints over the copied bits. */
+static void exclude_moved_children( struct window *win, struct region *region )
+{
+    struct region *tmp = create_empty_region();
+    struct window *ptr;
+
+    if (!tmp) return;
+    LIST_FOR_EACH_ENTRY( ptr, &win->children, struct window, entry )
+    {
+        if (!(ptr->style & WS_VISIBLE)) continue;
+        /* the bitmap of a layered child is composed over the surface, it is not in the window bits */
+        if (ptr->paint_flags & PAINT_LAYERED_BITMAP) continue;
+        set_region_rect( tmp, &ptr->visible_rect );
+        if (ptr->win_region && !intersect_window_region( tmp, ptr )) break;
+        offset_region( tmp, win->client_rect.left - win->window_rect.left,
+                       win->client_rect.top - win->window_rect.top );
+        if (!subtract_region( region, region, tmp )) break;
+        if (is_region_empty( region )) break;
+    }
+    free_region( tmp );
+}
+
+
 /* set the region to the client rect clipped by the window rect, in parent-relative coordinates */
 static void set_region_client_rect( struct region *region, struct window *win )
 {
@@ -3477,9 +3504,7 @@ DECL_HANDLER(get_update_region)
             free_region( region );
             return;
         }
-        if ((flags & UPDATE_CLIPCHILDREN) && (win->style & WS_CLIPCHILDREN))
-            clip_children( win, NULL, region, win->client_rect.left - win->window_rect.left,
-                           win->client_rect.top - win->window_rect.top );
+        if (flags & UPDATE_CLIPCHILDREN) exclude_moved_children( win, region );
         map_win_region_to_screen( win, region );
         if (!(data = get_region_data_and_free( region, get_reply_max_size(),
                                                &reply->total_size ))) return;
