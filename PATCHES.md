@@ -3331,6 +3331,14 @@ This is the recommended branch. What it changes, by subsystem:
   drag of 60 px took "Length" of Sweet Audio Scintillate from 1.00 s to "Infinite" in REAPER
   through yabridge. 20 px now change a knob by 10 %, the same as in the Windows build of
   REAPER. The pointer is free again when the button is released (issue 753)
+- **wineserver**: the children of a window without `WS_CLIPCHILDREN` move along when the window
+  is moved while it still has something to repaint. The bits of a moved window are copied except
+  where its update region is; without `WS_CLIPCHILDREN` that region covers the children too, which
+  have nothing to paint themselves, so their old pixels stayed at the new place. In a test
+  program all 46800 pixels of the child were wrong after the move, now none, also with a
+  `WS_EX_TRANSPARENT` child and one with a window region. Windows 10 lets the children repaint
+  instead. FL Studio with Serum, Serum 2, Dexed and a VSTGUI synth did not show the fault. Found
+  and first fixed, in win32u, by Martin Osenkov in Mosen333/wine (issue 769)
 - **wineserver**: `NtUnlockFile()` on a range that is not locked returns
   `STATUS_RANGE_NOT_LOCKED` instead of `STATUS_FILE_LOCK_CONFLICT` (backport of 93939c06591
   from Wine 11.12, Alexandre Julliard). Sweet Audio Scintillate 1.1.1 unlocks a settings file
