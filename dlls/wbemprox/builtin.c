@@ -220,6 +220,30 @@ static const struct column col_logicaldisktopartition[] =
     { L"Antecedent", CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
     { L"Dependent",  CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
 };
+static const struct column col_msft_netadapter[] =
+{
+    { L"ConnectorPresent",            CIM_BOOLEAN },
+    { L"DeviceID",                    CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+    { L"HardwareInterface",           CIM_BOOLEAN },
+    { L"InterfaceDescription",        CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"InterfaceGuid",               CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"InterfaceIndex",              CIM_UINT32 },
+    { L"InterfaceOperationalStatus",  CIM_UINT32 },
+    { L"InterfaceType",               CIM_UINT32 },
+    { L"MediaConnectState",           CIM_UINT32 },
+    { L"MtuSize",                     CIM_UINT32 },
+    { L"Name",                        CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"NdisPhysicalMedium",          CIM_UINT32 },
+    { L"NetLuid",                     CIM_UINT64 },
+    { L"PermanentAddress",            CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"PNPDeviceID",                 CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"ReceiveLinkSpeed",            CIM_UINT64 },
+    { L"Speed",                       CIM_UINT64 },
+    { L"State",                       CIM_UINT32 },
+    { L"TransmitLinkSpeed",           CIM_UINT64 },
+    { L"Virtual",                     CIM_BOOLEAN },
+};
+
 static const struct column col_msft_phys_disk[] =
 {
     { L"AdapterSerialNumber",               CIM_STRING },
@@ -799,6 +823,30 @@ struct record_logicaldisktopartition
     const WCHAR *antecedent;
     const WCHAR *dependent;
 };
+struct record_msft_netadapter
+{
+    int          connector_present;
+    const WCHAR *device_id;
+    int          hardware_interface;
+    const WCHAR *interface_description;
+    const WCHAR *interface_guid;
+    UINT32       interface_index;
+    UINT32       interface_operational_status;
+    UINT32       interface_type;
+    UINT32       media_connect_state;
+    UINT32       mtu_size;
+    const WCHAR *name;
+    UINT32       ndis_physical_medium;
+    UINT64       net_luid;
+    const WCHAR *permanent_address;
+    const WCHAR *pnpdevice_id;
+    UINT64       receive_link_speed;
+    UINT64       speed;
+    UINT32       state;
+    UINT64       transmit_link_speed;
+    int          virtual;
+};
+
 struct record_msft_phys_disk
 {
     const WCHAR  *adapter_serial_number;
@@ -2950,32 +2998,43 @@ static enum fill_status fill_ip4routetable( struct table *table, const struct ex
     return status;
 }
 
-static enum fill_status fill_localtime( struct table *table, const struct expr *cond )
+static enum fill_status fill_currenttime( struct table *table, const struct expr *cond, const SYSTEMTIME *time )
 {
     enum fill_status status = FILL_STATUS_UNFILTERED;
-    SYSTEMTIME time;
     struct record_localtime *rec;
 
     if (!resize_table( table, 1, sizeof(*rec) )) return FILL_STATUS_FAILED;
 
-    GetLocalTime( &time );
-
     rec = (struct record_localtime *)table->data;
-    rec->day          = time.wDay;
-    rec->dayofweek    = time.wDayOfWeek;
-    rec->hour         = time.wHour;
-    rec->milliseconds = time.wMilliseconds;
-    rec->minute       = time.wMinute;
-    rec->month        = time.wMonth;
-    rec->quarter      = (time.wMonth - 1) / 3 + 1;
-    rec->second       = time.wSecond;
-    rec->weekinmonth  = (time.wDay - 1) / 7 + 1;
-    rec->year         = time.wYear;
+    rec->day          = time->wDay;
+    rec->dayofweek    = time->wDayOfWeek;
+    rec->hour         = time->wHour;
+    rec->milliseconds = time->wMilliseconds;
+    rec->minute       = time->wMinute;
+    rec->month        = time->wMonth;
+    rec->quarter      = (time->wMonth - 1) / 3 + 1;
+    rec->second       = time->wSecond;
+    rec->weekinmonth  = (time->wDay - 1) / 7 + 1;
+    rec->year         = time->wYear;
 
     if (match_row( table, 0, cond, &status )) table->num_rows++;
 
     TRACE("created %u rows\n", table->num_rows);
     return status;
+}
+
+static enum fill_status fill_localtime( struct table *table, const struct expr *cond )
+{
+    SYSTEMTIME time;
+    GetLocalTime( &time );
+    return fill_currenttime( table, cond, &time );
+}
+
+static enum fill_status fill_utctime( struct table *table, const struct expr *cond )
+{
+    SYSTEMTIME time;
+    GetSystemTime( &time );
+    return fill_currenttime( table, cond, &time );
 }
 
 static WCHAR *get_volumename( const WCHAR *root )
@@ -3211,6 +3270,8 @@ static IP_ADAPTER_ADDRESSES *get_network_adapters(void)
     return NULL;
 }
 
+#define NETWORKADAPTER_PNP_DEVICE_ID L"PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_02\\3&267A616A&1&18"
+
 static enum fill_status fill_networkadapter( struct table *table, const struct expr *cond )
 {
     WCHAR device_id[11];
@@ -3253,7 +3314,7 @@ static enum fill_status fill_networkadapter( struct table *table, const struct e
         rec->netenabled           = connection_status ? -1 : 0;
         rec->netconnection_status = connection_status;
         rec->physicaladapter      = physical;
-        rec->pnpdevice_id         = L"PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_02\\3&267A616A&1&18";
+        rec->pnpdevice_id         = NETWORKADAPTER_PNP_DEVICE_ID;
         rec->servicename          = wcsdup( aa->FriendlyName );
         rec->speed                = 1000000;
         if (!match_row( table, row, cond, &status ))
@@ -4951,6 +5012,7 @@ static struct table cimv2_builtin_classes[] =
     { L"Win32_Service", C(col_service), 0, 0, NULL, fill_service },
     { L"Win32_SoundDevice", C(col_sounddevice), 0, 0, NULL, fill_sounddevice },
     { L"Win32_SystemEnclosure", C(col_systemenclosure), 0, 0, NULL, fill_systemenclosure },
+    { L"Win32_UTCTime", C(col_localtime), 0, 0, NULL, fill_utctime },
     { L"Win32_VideoController", C(col_videocontroller), 0, 0, NULL, fill_videocontroller },
     { L"Win32_Volume", C(col_volume), 0, 0, NULL, fill_volume },
     { L"Win32_WinSAT", C(col_winsat), D(data_winsat) },
@@ -5033,6 +5095,81 @@ static enum fill_status fill_msft_phys_disk( struct table *table, const struct e
     return status;
 }
 
+static enum fill_status fill_msft_netadapter( struct table *table, const struct expr *cond )
+{
+    enum fill_status status = FILL_STATUS_UNFILTERED;
+    struct record_msft_netadapter *rec;
+    UINT i, row = 0, offset = 0;
+    MIB_IF_TABLE2 *adapters;
+    WCHAR buf[32];
+
+    if (GetIfTable2( &adapters )) return FILL_STATUS_FAILED;
+    if (!resize_table( table, max( adapters->NumEntries, 1 ), sizeof(*rec) ))
+    {
+        FreeMibTable( adapters );
+        return FILL_STATUS_FAILED;
+    }
+
+    for (i = 0; i < adapters->NumEntries; i++)
+    {
+        const MIB_IF_ROW2 *adapter = &adapters->Table[i];
+        const BYTE *addr = adapter->PermanentPhysicalAddress;
+        BOOL hardware = adapter->InterfaceAndOperStatusFlags.HardwareInterface;
+
+        if (adapter->Type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+
+        rec = (struct record_msft_netadapter *)(table->data + offset);
+        rec->connector_present            = adapter->InterfaceAndOperStatusFlags.ConnectorPresent ? -1 : 0;
+        rec->device_id                    = guid_to_str( &adapter->InterfaceGuid );
+        rec->hardware_interface           = hardware ? -1 : 0;
+        rec->interface_description        = wcsdup( adapter->Description );
+        rec->interface_guid               = guid_to_str( &adapter->InterfaceGuid );
+        rec->interface_index              = adapter->InterfaceIndex;
+        rec->interface_operational_status = adapter->OperStatus;
+        rec->interface_type               = adapter->Type;
+        rec->media_connect_state          = adapter->MediaConnectState;
+        rec->mtu_size                     = adapter->Mtu;
+        rec->name                         = wcsdup( adapter->Alias );
+        if (!hardware) rec->ndis_physical_medium = 0; /* Unspecified */
+        else if (adapter->Type == IF_TYPE_IEEE80211) rec->ndis_physical_medium = 9; /* Native 802.11 */
+        else if (adapter->Type == IF_TYPE_ETHERNET_CSMACD) rec->ndis_physical_medium = 14; /* 802.3 */
+        else rec->ndis_physical_medium = 0;
+        rec->net_luid                     = adapter->InterfaceLuid.Value;
+        if (adapter->PhysicalAddressLength == 6)
+        {
+            swprintf( buf, ARRAY_SIZE( buf ), L"%02X%02X%02X%02X%02X%02X",
+                      addr[0], addr[1], addr[2], addr[3], addr[4], addr[5] );
+            rec->permanent_address        = wcsdup( buf );
+        }
+        else rec->permanent_address       = NULL;
+        /* software devices are enumerated by the root enumerator, applications filter on that */
+        swprintf( buf, ARRAY_SIZE( buf ), L"ROOT\\NET\\%04u", adapter->InterfaceIndex );
+        rec->pnpdevice_id                 = wcsdup( hardware ? NETWORKADAPTER_PNP_DEVICE_ID : buf );
+        rec->receive_link_speed           = adapter->ReceiveLinkSpeed;
+        rec->speed                        = adapter->TransmitLinkSpeed;
+        rec->state                        = 2; /* Started */
+        rec->transmit_link_speed          = adapter->TransmitLinkSpeed;
+        rec->virtual                      = hardware ? 0 : -1;
+        if (!match_row( table, row, cond, &status ))
+        {
+            free_row_values( table, row );
+            continue;
+        }
+        offset += sizeof(*rec);
+        row++;
+    }
+    TRACE("created %u rows\n", row);
+    table->num_rows = row;
+
+    FreeMibTable( adapters );
+    return status;
+}
+
+static struct table standardcimv2_builtin_classes[] =
+{
+    { L"MSFT_NetAdapter", C(col_msft_netadapter), 0, 0, NULL, fill_msft_netadapter },
+};
+
 static struct table win_storage_builtin_classes[] =
 {
     { L"MSFT_PhysicalDisk", C(col_msft_phys_disk), 0, 0, NULL, fill_msft_phys_disk },
@@ -5051,7 +5188,7 @@ builtin_namespaces[WBEMPROX_NAMESPACE_LAST] =
 {
     {L"cimv2", cimv2_builtin_classes, ARRAY_SIZE(cimv2_builtin_classes)},
     {L"Microsoft\\Windows\\Storage", win_storage_builtin_classes, ARRAY_SIZE(win_storage_builtin_classes)},
-    {L"StandardCimv2", NULL, 0},
+    {L"StandardCimv2", standardcimv2_builtin_classes, ARRAY_SIZE(standardcimv2_builtin_classes)},
     {L"wmi", wmi_builtin_classes, ARRAY_SIZE(wmi_builtin_classes)},
 };
 
