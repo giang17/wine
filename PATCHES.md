@@ -320,7 +320,14 @@ This is the recommended branch. What it changes, by subsystem:
   200–330 ms each, five brightness levels in an 8 s capture; now one, and the four covered
   targets paint nothing. Nested targets are not ordered here, they are blended into one
   frame as before; targets of other processes are not seen (`WINE_DCOMP_STACK_CLIP=0`
-  turns it off); a composite that finds a swapchain leaf with nothing published is held
+  turns it off). The clip is computed at most every 50 ms, but anew for a `WM_PAINT` of a
+  window it takes something away from: with the position the upper window had before,
+  the delivery that answers the `WM_PAINT` left the area just uncovered out, and nothing
+  delivered it again. A Serum 2 under a second one in FL Studio 2026 kept stripes of the
+  plug-in frame after the upper one was dragged away (106299–122811 of 378304 pixels in
+  five drags, none in seven after). Found by Martin Osenkov (Mosen333/wine
+  `261c3c99e48`), whose rule skips the clip where the server clips the upper window itself
+  and so leaves the case of a `WS_EX_TRANSPARENT` one; a composite that finds a swapchain leaf with nothing published is held
   back for up to 250 ms and the window keeps the frame it shows, as the DWM keeps the last
   composed frame until the next `Commit()` — Chromium replaces its swapchain on every resize
   step, and the old one takes the properties wined3d published on its window with it before
