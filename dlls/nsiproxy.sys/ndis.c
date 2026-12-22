@@ -100,6 +100,7 @@ struct if_entry
     IF_PHYSICAL_ADDRESS if_phys_addr;
     UINT if_index;
     UINT if_type;
+    BOOL if_hardware;
 };
 
 static struct list if_list = LIST_INIT( if_list );
@@ -275,6 +276,22 @@ static WCHAR *strdupAtoW( const char *str )
     return ret;
 }
 
+/* Bridges, veth pairs, tunnels and the like have no device behind them. */
+static BOOL if_is_hardware( const char *name, UINT type )
+{
+#ifdef __linux__
+    char path[64];
+
+    if (type == MIB_IF_TYPE_LOOPBACK) return FALSE;
+    snprintf( path, sizeof(path), "/sys/class/net/%s", name );
+    if (access( path, F_OK )) return TRUE; /* sysfs not available */
+    snprintf( path, sizeof(path), "/sys/class/net/%s/device", name );
+    return !access( path, F_OK );
+#else
+    return type != MIB_IF_TYPE_LOOPBACK;
+#endif
+}
+
 static struct if_entry *add_entry( UINT index, char *name )
 {
     struct if_entry *entry;
@@ -294,6 +311,7 @@ static struct if_entry *add_entry( UINT index, char *name )
     }
 
     if_get_physical( name, &entry->if_type, &entry->if_phys_addr );
+    entry->if_hardware = if_is_hardware( name, entry->if_type );
 
     entry->if_luid.Info.Reserved = 0;
     entry->if_luid.Info.NetLuidIndex = index;
@@ -554,9 +572,9 @@ static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi
         stat->unk = 0;
         stat->conn_type = NET_IF_CONNECTION_DEDICATED;
         memcpy( &stat->if_guid, &entry->if_guid, sizeof(entry->if_guid) );
-        stat->conn_present = entry->if_type != MIB_IF_TYPE_LOOPBACK;
+        stat->conn_present = entry->if_hardware;
         memcpy( &stat->perm_phys_addr, &entry->if_phys_addr, sizeof(entry->if_phys_addr) );
-        stat->flags.hw = entry->if_type != MIB_IF_TYPE_LOOPBACK;
+        stat->flags.hw = entry->if_hardware;
         stat->flags.filter = 0;
         stat->flags.unk = 0;
         stat->media_type = 0;
