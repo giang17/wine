@@ -6172,7 +6172,8 @@ static BOOL dcomp_save_under(void)
  *
  * The paths and rectangles are refreshed at most every DCOMP_STACK_REFRESH_MS,
  * because each foreign ancestor on a path is a server call; a view switch
- * reaches the clip within that time.  WINE_DCOMP_STACK_CLIP=0 turns it off. */
+ * reaches the clip within that time.  A WM_PAINT does not wait for it, see
+ * dcomp_stack_expire().  WINE_DCOMP_STACK_CLIP=0 turns it off. */
 #define DCOMP_STACK_DEPTH 32
 #define DCOMP_STACK_REFRESH_MS 50
 
@@ -6275,6 +6276,26 @@ static void dcomp_stack_refresh(void)
                     t, t->hwnd, u, u->hwnd, wine_dbgstr_rect(&r));
         }
     }
+}
+
+/* The window has to paint: a window above it may have moved away a moment ago,
+ * and a clip computed before that still has the uncovered area cut out.  The
+ * delivery that answers the WM_PAINT would miss that area, the window would be
+ * validated and nothing would deliver it again (wine-dev issue 769: a Serum 2
+ * under another plug-in window of FL Studio that is dragged away).  So let the
+ * next delivery compute the clip anew.  Only a clip that takes something away
+ * can do that harm. */
+static void dcomp_stack_expire(struct dcomp_target *target)
+{
+    RECT box;
+
+    if (!dcomp_stack_clip())
+        return;
+
+    EnterCriticalSection(&dcomp_all_targets_cs);
+    if (target->stack_clip && GetRgnBox(target->stack_clip, &box) > NULLREGION)
+        dcomp_stack_tick = 0;
+    LeaveCriticalSection(&dcomp_all_targets_cs);
 }
 
 /* The DC a delivery writes through: GetDC() of the target window, less the
@@ -8369,6 +8390,8 @@ static LRESULT CALLBACK dcomp_target_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         return 0;
 
     case WM_PAINT:
+        dcomp_stack_expire(target);
+
         /* Rootless tree (issue 88): repaint from the composed tree instead of
          * the original wndproc (which would show the empty/loader content).
          * Content-bearing roots keep the VSTGUI paint path.
