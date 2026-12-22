@@ -4413,6 +4413,16 @@ This is the recommended branch. What it changes, by subsystem:
   their strike for the mono rasterisation only, as before. Remaining difference: Windows
   trims the strike to its ink for the ABC split and the black box (`_` at 18 px: 1/8/1 and
   8x1 against 0/10/0 and 10x18 here)
+- **Web fonts among the host fonts (win32u)**: WOFF and WOFF2 files are left out of the GDI
+  font list. fontconfig lists them, FreeType unpacks them, and win32u registered them under
+  the `Fonts` key like any other host font, but dwrite cannot open them:
+  `IDWriteGdiInterop::CreateFontFaceFromHdc()` failed with `DWRITE_E_FILEFORMAT` for such a
+  face, the call JUCE 8 maps the font GDI picked back with. They are not among the formats
+  Microsoft documents for `AddFontResource()` either. With Debian's `roboto-fontface`
+  package 4 of 3445 faces ("Roboto Cn", from `.woff2` files) got no DirectWrite face, none
+  does now, and the other faces are the same. Values an earlier start left under the
+  `Fonts` key are removed at the first start. A family that the host has only as a web font
+  is no longer offered; fonts an application loads from memory are not checked (issue 763)
 - **GDI+ text metrics from the outline (gdiplus, win32u)**: gdiplus selects its fonts with
   `ANTIALIASED_QUALITY`, and a font selected with that quality keeps the outline's advances
   for `GGO_METRICS` and the measurements built on it where the strike metrics above would
