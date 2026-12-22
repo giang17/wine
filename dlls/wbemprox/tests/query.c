@@ -2460,9 +2460,9 @@ static void test_SystemRestore( IWbemServices *services )
     SysFreeString( class );
 }
 
-static void test_Win32_LocalTime( IWbemServices *services )
+static void test_Win32_CurrentTime( IWbemServices *services, const WCHAR *str )
 {
-    BSTR wql = SysAllocString( L"wql" ), query = SysAllocString( L"SELECT * FROM Win32_LocalTime" );
+    BSTR wql = SysAllocString( L"wql" ), query = SysAllocString( str );
     IEnumWbemClassObject *result;
     IWbemClassObject *obj;
     HRESULT hr;
@@ -2606,6 +2606,87 @@ done:
     IWbemServices_Release( services );
     SysFreeString( path );
     SysFreeString( bios );
+}
+
+static void test_MSFT_NetAdapter( IWbemLocator *locator )
+{
+    BSTR path = SysAllocString( L"ROOT\\StandardCimv2" );
+    BSTR query = SysAllocString( L"SELECT * FROM MSFT_NetAdapter" );
+    BSTR hw_query = SysAllocString( L"SELECT PNPDeviceID FROM MSFT_NetAdapter WHERE NOT PNPDeviceID LIKE \"ROOT\\\\%\"" );
+    BSTR wql = SysAllocString( L"wql" );
+    IEnumWbemClassObject *result;
+    IWbemServices *services;
+    IWbemClassObject *obj;
+    VARIANT val, hw;
+    ULONG count;
+    HRESULT hr;
+
+    hr = IWbemLocator_ConnectServer( locator, path, NULL, NULL, NULL, 0, NULL, NULL, &services );
+    ok( hr == S_OK || broken(hr == WBEM_E_INVALID_NAMESPACE) /* before Win8 */, "got %#lx\n", hr );
+    if (hr != S_OK) goto done;
+
+    hr = IWbemServices_ExecQuery( services, wql, query, 0, NULL, &result );
+    ok( hr == S_OK, "got %#lx\n", hr );
+
+    while (IEnumWbemClassObject_Next( result, 10000, 1, &obj, &count ) == S_OK)
+    {
+        check_property( obj, L"ConnectorPresent", VT_BOOL, CIM_BOOLEAN );
+        check_property( obj, L"DeviceID", VT_BSTR, CIM_STRING );
+        check_property( obj, L"HardwareInterface", VT_BOOL, CIM_BOOLEAN );
+        check_property( obj, L"InterfaceDescription", VT_BSTR, CIM_STRING );
+        check_property( obj, L"InterfaceGuid", VT_BSTR, CIM_STRING );
+        check_property( obj, L"InterfaceIndex", VT_I4, CIM_UINT32 );
+        check_property( obj, L"InterfaceOperationalStatus", VT_I4, CIM_UINT32 );
+        check_property( obj, L"InterfaceType", VT_I4, CIM_UINT32 );
+        check_property( obj, L"MediaConnectState", VT_I4, CIM_UINT32 );
+        check_property_nullable( obj, L"MtuSize", VT_I4, CIM_UINT32 );
+        check_property( obj, L"Name", VT_BSTR, CIM_STRING );
+        check_property( obj, L"NdisPhysicalMedium", VT_I4, CIM_UINT32 );
+        check_property( obj, L"NetLuid", VT_BSTR, CIM_UINT64 );
+        check_property_nullable( obj, L"PermanentAddress", VT_BSTR, CIM_STRING );
+        check_property_nullable( obj, L"PNPDeviceID", VT_BSTR, CIM_STRING );
+        check_property_nullable( obj, L"ReceiveLinkSpeed", VT_BSTR, CIM_UINT64 );
+        check_property_nullable( obj, L"Speed", VT_BSTR, CIM_UINT64 );
+        check_property( obj, L"State", VT_I4, CIM_UINT32 );
+        check_property_nullable( obj, L"TransmitLinkSpeed", VT_BSTR, CIM_UINT64 );
+        check_property( obj, L"Virtual", VT_BOOL, CIM_BOOLEAN );
+
+        hr = IWbemClassObject_Get( obj, L"PermanentAddress", 0, &val, NULL, NULL );
+        ok( hr == S_OK, "got %#lx\n", hr );
+        if (V_VT( &val ) == VT_BSTR)
+            ok( !wcschr( V_BSTR( &val ), ':' ) && !wcschr( V_BSTR( &val ), '-' ), "got %s\n",
+                wine_dbgstr_w( V_BSTR( &val ) ) );
+        VariantClear( &val );
+
+        hr = IWbemClassObject_Get( obj, L"HardwareInterface", 0, &hw, NULL, NULL );
+        ok( hr == S_OK, "got %#lx\n", hr );
+        hr = IWbemClassObject_Get( obj, L"Name", 0, &val, NULL, NULL );
+        ok( hr == S_OK, "got %#lx\n", hr );
+        trace( "%s hardware %d\n", wine_dbgstr_w( V_BSTR( &val ) ), V_BOOL( &hw ) );
+        VariantClear( &val );
+        IWbemClassObject_Release( obj );
+    }
+    IEnumWbemClassObject_Release( result );
+
+    hr = IWbemServices_ExecQuery( services, wql, hw_query, 0, NULL, &result );
+    ok( hr == S_OK, "got %#lx\n", hr );
+    while (IEnumWbemClassObject_Next( result, 10000, 1, &obj, &count ) == S_OK)
+    {
+        hr = IWbemClassObject_Get( obj, L"PNPDeviceID", 0, &val, NULL, NULL );
+        ok( hr == S_OK, "got %#lx\n", hr );
+        if (V_VT( &val ) == VT_BSTR)
+            ok( wcsnicmp( V_BSTR( &val ), L"ROOT\\", 5 ), "got %s\n", wine_dbgstr_w( V_BSTR( &val ) ) );
+        VariantClear( &val );
+        IWbemClassObject_Release( obj );
+    }
+    IEnumWbemClassObject_Release( result );
+    IWbemServices_Release( services );
+
+done:
+    SysFreeString( path );
+    SysFreeString( query );
+    SysFreeString( hw_query );
+    SysFreeString( wql );
 }
 
 static void test_MSFT_PhysicalDisk( IWbemLocator *locator )
@@ -2752,7 +2833,8 @@ START_TEST(query)
     test_Win32_DiskDrive( services );
     test_Win32_DisplayControllerConfiguration( services );
     test_Win32_IP4RouteTable( services );
-    test_Win32_LocalTime( services );
+    test_Win32_CurrentTime( services, L"SELECT * FROM Win32_LocalTime" );
+    test_Win32_CurrentTime( services, L"SELECT * FROM Win32_UTCTime" );
     test_Win32_LogicalDisk( services );
     test_Win32_NetworkAdapter( services );
     test_Win32_NetworkAdapterConfiguration( services );
@@ -2775,6 +2857,7 @@ START_TEST(query)
     test_SystemRestore( services );
     test_empty_namespace( locator );
     test_MSSMBios_RawSMBiosTables( locator );
+    test_MSFT_NetAdapter( locator );
     test_MSFT_PhysicalDisk( locator );
     test_SecurityCenter2( locator );
 
