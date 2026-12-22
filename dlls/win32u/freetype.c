@@ -919,6 +919,17 @@ static struct unix_face *unix_face_create( const char *unix_name, void *data_ptr
            unix_name, face_index, data_ptr, data_size, flags );
 
     if (map_file && (data_ptr = map_font_data( unix_name, &data_size )) == MAP_FAILED) return NULL;
+
+    /* FreeType unpacks web fonts, but they are not among the formats AddFontResource() takes, and
+     * dwrite cannot open them. Host fonts also come back through the Fonts key, so don't only
+     * check for ADDFONT_EXTERNAL_FONT. */
+    if (unix_name && data_size >= 4 && (!memcmp( data_ptr, "wOFF", 4 ) || !memcmp( data_ptr, "wOF2", 4 )))
+    {
+        TRACE( "ignoring web font %s\n", debugstr_a(unix_name) );
+        This = NULL;
+        goto done;
+    }
+
     if (!(This = calloc( 1, sizeof(*This) ))) goto done;
 
     if (opentype_get_ttc_sfnt_v1( data_ptr, data_size, face_index, &face_count, &ttc_sfnt_v1 ) &&
