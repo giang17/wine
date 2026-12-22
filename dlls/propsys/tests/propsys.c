@@ -3102,7 +3102,19 @@ static void test_PropertySystem(void)
         {&PKEY_Devices_ContainerId, L"System.Devices.ContainerId", VT_CLSID},
         {&PKEY_Devices_InterfaceClassGuid, L"System.Devices.InterfaceClassGuid", VT_CLSID, TYPE_E_ELEMENTNOTFOUND /* Win7 */},
         {&PKEY_Devices_HardwareIds, L"System.Devices.HardwareIds", VT_VECTOR | VT_LPWSTR, TYPE_E_ELEMENTNOTFOUND /* Win7 */},
-        {&PKEY_Devices_ClassGuid, L"System.Devices.ClassGuid", VT_CLSID, TYPE_E_ELEMENTNOTFOUND /* <= Win8 */}
+        {&PKEY_Devices_ClassGuid, L"System.Devices.ClassGuid", VT_CLSID, TYPE_E_ELEMENTNOTFOUND /* <= Win8 */},
+        {&PKEY_Devices_Aep_Bluetooth_Le_IsConnectable, L"System.Devices.Aep.Bluetooth.Le.IsConnectable", VT_BOOL, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_CanPair, L"System.Devices.Aep.CanPair", VT_BOOL, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_Category, L"System.Devices.Aep.Category", VT_VECTOR | VT_LPWSTR, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_ContainerId, L"System.Devices.Aep.ContainerId", VT_CLSID, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_IsPresent, L"System.Devices.Aep.IsPresent", VT_BOOL, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_Manufacturer, L"System.Devices.Aep.Manufacturer", VT_LPWSTR, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_ModelId, L"System.Devices.Aep.ModelId", VT_CLSID, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_ModelName, L"System.Devices.Aep.ModelName", VT_LPWSTR, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Aep_SignalStrength, L"System.Devices.Aep.SignalStrength", VT_I4, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_DeviceInterface_Bluetooth_ProductId, L"System.DeviceInterface.Bluetooth.ProductId", VT_UI2, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_DeviceInterface_Bluetooth_VendorId, L"System.DeviceInterface.Bluetooth.VendorId", VT_UI2, TYPE_E_ELEMENTNOTFOUND},
+        {&PKEY_Devices_Present, L"System.Devices.Present", VT_BOOL, TYPE_E_ELEMENTNOTFOUND},
     };
     IPropertySystem *system;
     HRESULT hr;
