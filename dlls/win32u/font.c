@@ -4359,15 +4359,21 @@ static INT font_GetTextFace( PHYSDEV dev, INT count, WCHAR *str )
 static void scale_font_metrics( struct gdi_font *font, TEXTMETRICW *tm )
 {
     double scale_x, scale_y;
+    int height = tm->tmHeight;
+
+    /* The metrics are 0, as on Windows, when the size rounds down to 0 pixels per em: the cell of
+     * a font like Emmentaler-Brace is 24 times as high as its em.  Judge the width by the
+     * requested height then. */
+    if (!height) height = max( 1, abs( font->lf.lfHeight ));
 
     /* Make sure that the font has sane width/height ratio */
-    if (font->aveWidth && (font->aveWidth + tm->tmHeight - 1) / tm->tmHeight > 100)
+    if (font->aveWidth && (font->aveWidth + height - 1) / height > 100)
     {
         WARN( "Ignoring too large font->aveWidth %d\n", font->aveWidth );
         font->aveWidth = 0;
     }
 
-    if (font->aveWidth)
+    if (font->aveWidth && tm->tmHeight)
     {
         scale_x = (double)font->aveWidth;
         scale_x /= (double)font->otm.otmTextMetrics.tmAveCharWidth;
