@@ -670,6 +670,20 @@ static BOOL x11drv_egl_surface_create( struct client_surface *client, int format
         return FALSE;
     }
 
+    /* Single buffered rendering is emulated with the back buffer, which has to keep its contents when
+     * it is presented.  Mesa can preserve it but has no front buffer to copy it back from, NVIDIA has
+     * a front buffer and cannot preserve. */
+    if (!(desc.pfd.dwFlags & PFD_DOUBLEBUFFER))
+    {
+        EGLConfig config = egl_config_for_format( surface->visual_format ? surface->visual_format : format );
+        EGLint type = 0;
+
+        if (funcs->p_eglGetConfigAttrib( egl->display, config, EGL_SURFACE_TYPE, &type ) &&
+            (type & EGL_SWAP_BEHAVIOR_PRESERVED_BIT))
+            gl->base.preserved = funcs->p_eglSurfaceAttrib( egl->display, gl->base.surface, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED );
+        TRACE( "single buffered, preserved %u\n", gl->base.preserved );
+    }
+
     TRACE( "Created drawable %s with client window %lx\n", debugstr_opengl_drawable( &gl->base ), surface->window );
     XFlush( gdi_display );
 

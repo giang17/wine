@@ -619,10 +619,15 @@ static void flush_context( TEB *teb, void (*flush)(void) )
     struct opengl_client_context *client;
     struct opengl_context *ctx = get_current_context( teb, &read, &draw, &client );
     const struct opengl_funcs *funcs = teb->glTable;
+    BOOL copy_back = FALSE;
     UINT flags = 0;
 
     if (flush && ctx && !ctx->draw_fbo && context_draws_front( ctx ) && draw->client) flags |= GL_FLUSH_PRESENT;
-    if ((flags & GL_FLUSH_PRESENT) && draw->buffer_map[0] == GL_BACK_LEFT) flags |= GL_FLUSH_FORCE_SWAP;
+    if ((flags & GL_FLUSH_PRESENT) && draw->buffer_map[0] == GL_BACK_LEFT)
+    {
+        flags |= GL_FLUSH_FORCE_SWAP;
+        copy_back = !draw->preserved;
+    }
 
     if (!ctx || !funcs->p_context_flush( ctx, flush, flags ))
     {
@@ -631,7 +636,7 @@ static void flush_context( TEB *teb, void (*flush)(void) )
     }
     if (flags & GL_FLUSH_PRESENT || (ctx && !ctx->draw->client)) pop_default_fbo_buffers( teb );
 
-    if (flags & GL_FLUSH_FORCE_SWAP)
+    if (copy_back)
     {
         GLenum mask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
         SIZE size = draw->virtual_size;

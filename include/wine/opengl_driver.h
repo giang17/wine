@@ -274,6 +274,7 @@ struct opengl_drawable
     SIZE                                monitor_size;   /* size in raw physical coordinate space */
     BOOL                                doublebuffer;   /* pixel format is double buffered */
     BOOL                                stereo;         /* pixel format is stereo buffered */
+    BOOL                                preserved;      /* back buffer keeps its contents when it is swapped */
     BOOL                                srgb;           /* default framebuffer is SRGB */
     EGLSurface                          surface;        /* surface for EGL based drivers */
     GLuint                              read_fbo;       /* default read FBO name when emulating framebuffer */
