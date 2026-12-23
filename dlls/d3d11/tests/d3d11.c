@@ -31784,6 +31784,54 @@ static void test_multisample_resolve(void)
     release_test_context(&test_context);
 }
 
+static void test_null_resource(void)
+{
+    static const float green[] = {0.0f, 1.0f, 0.0f, 1.0f};
+    struct d3d11_test_context test_context;
+    D3D11_TEXTURE2D_DESC texture_desc;
+    ID3D11DeviceContext *context;
+    ID3D11Texture2D *ms_texture;
+    ID3D11Resource *backbuffer;
+    ID3D11Device *device;
+    HRESULT hr;
+
+    if (!init_test_context(&test_context, NULL))
+        return;
+    context = test_context.immediate_context;
+    device = test_context.device;
+    backbuffer = (ID3D11Resource *)test_context.backbuffer;
+
+    ID3D11Texture2D_GetDesc(test_context.backbuffer, &texture_desc);
+    texture_desc.SampleDesc.Count = 4;
+    texture_desc.SampleDesc.Quality = 0;
+    hr = ID3D11Device_CreateTexture2D(device, &texture_desc, NULL, &ms_texture);
+    ok(hr == S_OK || broken(hr == E_INVALIDARG) /* 4xMSAA not supported. */, "Got unexpected hr %#lx.\n", hr);
+    if (FAILED(hr))
+        ms_texture = NULL;
+
+    ID3D11DeviceContext_ClearRenderTargetView(context, test_context.backbuffer_rtv, green);
+
+    /* Calls with a NULL resource or view are ignored. */
+    ID3D11DeviceContext_ResolveSubresource(context, backbuffer, 0, NULL, 0, texture_desc.Format);
+    ID3D11DeviceContext_ResolveSubresource(context, NULL, 0, (ID3D11Resource *)ms_texture, 0, texture_desc.Format);
+    ID3D11DeviceContext_ResolveSubresource(context, NULL, 0, NULL, 0, texture_desc.Format);
+    ID3D11DeviceContext_CopyResource(context, backbuffer, NULL);
+    ID3D11DeviceContext_CopyResource(context, NULL, backbuffer);
+    ID3D11DeviceContext_CopySubresourceRegion(context, backbuffer, 0, 0, 0, 0, NULL, 0, NULL);
+    ID3D11DeviceContext_CopySubresourceRegion(context, NULL, 0, 0, 0, 0, backbuffer, 0, NULL);
+    ID3D11DeviceContext_GenerateMips(context, NULL);
+    ID3D11DeviceContext_ClearRenderTargetView(context, NULL, green);
+    ID3D11DeviceContext_ClearDepthStencilView(context, NULL, D3D11_CLEAR_DEPTH, 1.0f, 0);
+
+    check_texture_color(test_context.backbuffer, 0xff00ff00, 0);
+    hr = ID3D11Device_GetDeviceRemovedReason(device);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    if (ms_texture)
+        ID3D11Texture2D_Release(ms_texture);
+    release_test_context(&test_context);
+}
+
 static void test_sample_shading(void)
 {
     struct shader
@@ -37846,6 +37894,7 @@ START_TEST(d3d11)
     queue_test(test_unbound_multisample_texture);
     queue_test(test_multiple_viewports);
     queue_test(test_multisample_resolve);
+    queue_test(test_null_resource);
     queue_test(test_sample_shading);
     queue_test(test_sample_mask);
     queue_test(test_depth_clip);
