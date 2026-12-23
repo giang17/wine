@@ -141,6 +141,8 @@ MAKE_FUNCPTR(FcPatternGetBool);
 MAKE_FUNCPTR(FcPatternGetInteger);
 MAKE_FUNCPTR(FcPatternGetString);
 MAKE_FUNCPTR(FcConfigGetFontDirs);
+MAKE_FUNCPTR(FcConfigGetConfigDirs);
+MAKE_FUNCPTR(FcConfigGetConfigFiles);
 MAKE_FUNCPTR(FcConfigGetCurrent);
 MAKE_FUNCPTR(FcCacheCopySet);
 MAKE_FUNCPTR(FcCacheNumSubdir);
@@ -1167,6 +1169,7 @@ static BOOL ReadFontDir(const char *dirname, BOOL external_fonts)
 #ifdef SONAME_LIBFONTCONFIG
 
 static BOOL fontconfig_enabled;
+static pthread_once_t fontconfig_once = PTHREAD_ONCE_INIT;
 static FcPattern *pattern_serif;
 static FcPattern *pattern_fixed;
 static FcPattern *pattern_sans;
@@ -1296,6 +1299,8 @@ static void init_fontconfig(void)
     LOAD_FUNCPTR(FcStrSetDestroy);
     LOAD_FUNCPTR(FcStrSetMember);
 #undef LOAD_FUNCPTR
+    pFcConfigGetConfigDirs = dlsym( fc_handle, "FcConfigGetConfigDirs" );
+    pFcConfigGetConfigFiles = dlsym( fc_handle, "FcConfigGetConfigFiles" );
 
     if (pFcInit())
     {
@@ -1333,6 +1338,7 @@ static void fontconfig_add_fonts_from_dir_list( FcConfig *config, FcStrList *dir
         if (pFcStrSetMember( done_set, dir )) continue;
 
         TRACE( "adding fonts from %s\n", dir );
+        add_font_list_dependency( (const char *)dir );
         if (!(cache = pFcDirCacheRead( dir, FcFalse, config ))) continue;
 
         if (!(font_set = pFcCacheCopySet( cache ))) goto done;
@@ -1362,6 +1368,32 @@ done:
     if (cache) pFcDirCacheUnload( cache );
 }
 
+/* what else decides which fonts fontconfig knows: its configuration, and directories that may appear later */
+static void add_fontconfig_dependencies( FcConfig *config )
+{
+    char path[PATH_MAX], *end;
+    const FcChar8 *name;
+    FcStrList *list;
+
+    if (pFcConfigGetConfigDirs && (list = pFcConfigGetConfigDirs( config )))
+    {
+        while ((name = pFcStrListNext( list ))) add_font_list_dependency( (const char *)name );
+        pFcStrListDone( list );
+    }
+    if (pFcConfigGetConfigFiles && (list = pFcConfigGetConfigFiles( config )))
+    {
+        while ((name = pFcStrListNext( list )))
+        {
+            add_font_list_dependency( (const char *)name );
+            snprintf( path, sizeof(path), "%s", (const char *)name );
+            if (!(end = strrchr( path, '/' )) || end == path) continue;
+            *end = 0;
+            add_font_list_dependency( path );
+        }
+        pFcStrListDone( list );
+    }
+}
+
 static void load_fontconfig_fonts( void )
 {
     FcStrList *dir_list = NULL;
@@ -1370,6 +1402,7 @@ static void load_fontconfig_fonts( void )
 
     if (!fontconfig_enabled) return;
     if (!(config = pFcConfigGetCurrent())) goto done;
+    add_fontconfig_dependencies( config );
     if (!(done_set = pFcStrSetCreate())) goto done;
     if (!(dir_list = pFcConfigGetFontDirs( config ))) goto done;
 
@@ -1993,6 +2026,9 @@ static BOOL fontconfig_enum_family_fallbacks( UINT pitch_and_family, int index,
     FcPattern *pat;
     char *str;
     DWORD len;
+
+    pthread_once( &fontconfig_once, init_fontconfig );
+    if (!fontconfig_enabled) return FALSE;
 
     if ((pitch_and_family & FIXED_PITCH) || (pitch_and_family & 0xf0) == FF_MODERN) pat = create_family_pattern( "monospace", &pattern_fixed );
     else if ((pitch_and_family & 0xf0) == FF_ROMAN) pat = create_family_pattern( "serif", &pattern_serif );
@@ -3916,9 +3952,26 @@ static UINT freetype_get_kerning_pairs( struct gdi_font *font, KERNINGPAIR **pai
     return count;
 }
 
+/* fontconfig is only started when something is asked of it: that takes several milliseconds, and a process
+ * that takes over the font list of another one does not need it */
+static UINT freetype_get_default_aa_flags(void)
+{
+#ifdef SONAME_LIBFONTCONFIG
+    pthread_once( &fontconfig_once, init_fontconfig );
+#endif
+    return default_aa_flags;
+}
+
+static void freetype_set_default_aa_flags( UINT flags )
+{
+    default_aa_flags = flags;
+}
+
 static const struct font_backend_funcs font_funcs =
 {
     freetype_load_fonts,
+    freetype_get_default_aa_flags,
+    freetype_set_default_aa_flags,
     fontconfig_enum_family_fallbacks,
     freetype_add_font,
     freetype_add_mem_font,
@@ -3939,9 +3992,6 @@ static const struct font_backend_funcs font_funcs =
 const struct font_backend_funcs *init_freetype_lib(void)
 {
     if (!init_freetype()) return NULL;
-#ifdef SONAME_LIBFONTCONFIG
-    init_fontconfig();
-#endif
     NtQueryDefaultLocale( FALSE, &system_lcid );
     return &font_funcs;
 }

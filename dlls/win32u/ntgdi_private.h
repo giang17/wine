@@ -325,6 +325,8 @@ struct gdi_font
 struct font_backend_funcs
 {
     void  (*load_fonts)(void);
+    UINT  (*get_default_aa_flags)(void);
+    void  (*set_default_aa_flags)( UINT flags );
     BOOL  (*enum_family_fallbacks)( UINT pitch_and_family, int index, WCHAR buffer[LF_FACESIZE] );
     INT   (*add_font)( const WCHAR *file, UINT flags );
     INT   (*add_mem_font)( void *ptr, SIZE_T size, UINT flags );
@@ -351,6 +353,7 @@ extern int add_gdi_face( const WCHAR *family_name, const WCHAR *second_name,
                          DWORD ntmflags, DWORD weight, DWORD version, DWORD flags,
                          const struct bitmap_font_size *size );
 extern UINT font_init(void);
+extern void add_font_list_dependency( const char *unix_path );
 extern const struct font_backend_funcs *init_freetype_lib(void);
 
 /* opentype.c */
