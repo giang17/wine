@@ -733,6 +733,7 @@ struct x11drv_win_data
     BOOL          unmaximize_retry;    /* _NET_WM_STATE_MAXIMIZED was cleared at our request, the first config the window manager sends on its own may be answered once */
     BOOL          wm_fullscreen;       /* _NET_WM_STATE_FULLSCREEN was set by the window manager on its own, not at our request */
     BOOL          wm_iconic;           /* IconicState was set by the window manager on its own, not at our request */
+    BOOL        wm_restored;    /* restored by the window manager, the Win32 window is still minimized */
     BOOL          wm_hidden;           /* the window manager has set _NET_WM_STATE_HIDDEN */
     unsigned long fullscreen_dropped_serial; /* serial of a dropped _NET_WM_STATE request that asked for fullscreen */
     Window        map_predecessor;     /* owned WS_EX_APPWINDOW: X window of the win32 predecessor when the map was requested */

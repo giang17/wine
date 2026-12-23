@@ -2267,6 +2267,15 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
             /* fallthrough */
         default:
             send_message( hwnd, WM_SYSCOMMAND, state_cmd, 0 );
+            /* A disabled window ignores the command and stays minimized, as on Windows.  Make the
+             * window manager minimize it again instead of leaving a window on the screen that is
+             * minimized for the application. */
+            if (is_iconic( hwnd ) && !is_window_enabled( hwnd ))
+            {
+                NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER |
+                                    SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_FRAMECHANGED );
+                break;
+            }
             /* A window manager may deliver the maximized state and the geometry it chose for the
              * maximized window in one event batch; the driver then reports a config change together
              * with the state command. SC_MAXIMIZE has placed the window with the win32 idea of the
