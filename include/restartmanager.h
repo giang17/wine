@@ -40,6 +40,23 @@ typedef enum  {
     RmCritical = 1000
 } RM_APP_TYPE;
 
+typedef enum _RM_APP_STATUS {
+    RmStatusUnknown        = 0x0000,
+    RmStatusRunning        = 0x0001,
+    RmStatusStopped        = 0x0002,
+    RmStatusStoppedOther   = 0x0004,
+    RmStatusRestarted      = 0x0008,
+    RmStatusErrorOnStop    = 0x0010,
+    RmStatusErrorOnRestart = 0x0020,
+    RmStatusShutdownMasked = 0x0040,
+    RmStatusRestartMasked  = 0x0080
+} RM_APP_STATUS;
+
+typedef enum _RM_SHUTDOWN_TYPE {
+    RmForceShutdown          = 0x0001,
+    RmShutdownOnlyRegistered = 0x0010
+} RM_SHUTDOWN_TYPE;
+
 typedef enum _RM_REBOOT_REASON {
     RmRebootReasonNone             = 0x0000,
     RmRebootReasonPermissionDenied = 0x0001,
@@ -71,6 +88,15 @@ typedef struct {
 } RM_PROCESS_INFO, *PRM_PROCESS_INFO;
 
 typedef void (CDECL *RM_WRITE_STATUS_CALLBACK)(UINT);
+
+DWORD WINAPI RmAddFilter(DWORD,LPCWSTR,RM_UNIQUE_PROCESS*,LPCWSTR,RM_FILTER_ACTION);
+DWORD WINAPI RmEndSession(DWORD);
+DWORD WINAPI RmGetList(DWORD,UINT*,UINT*,RM_PROCESS_INFO*,DWORD*);
+DWORD WINAPI RmRegisterResources(DWORD,UINT,LPCWSTR*,UINT,RM_UNIQUE_PROCESS*,UINT,LPCWSTR*);
+DWORD WINAPI RmRemoveFilter(DWORD,LPCWSTR,RM_UNIQUE_PROCESS*,LPCWSTR);
+DWORD WINAPI RmRestart(DWORD,DWORD,RM_WRITE_STATUS_CALLBACK);
+DWORD WINAPI RmShutdown(DWORD,ULONG,RM_WRITE_STATUS_CALLBACK);
+DWORD WINAPI RmStartSession(DWORD*,DWORD,WCHAR*);
 
 #ifdef __cplusplus
 }
