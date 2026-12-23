@@ -2078,6 +2078,16 @@ This is the recommended branch. What it changes, by subsystem:
   and `layout` give the same results in a new prefix. A font file that is overwritten in place, without a
   change to its directory, is noticed in the next session only. Nothing is stored on disk;
   `WINE_FONT_LIST_CACHE=0` turns it off (issue 696)
+- **winex11, win32u**: a minimized window that is restored from the task bar is no longer minimized
+  again when the application calls `SetWindowPos()` before it has handled the restore. The window
+  manager had already mapped the window, but `WS_MINIMIZE` was still set, and the position change
+  asked for the iconic state again. A test program that calls it from posted messages
+  (`projects/wm-restore-688`, KWin) stayed minimized in 11 of 11 runs before and is restored in 12 of
+  12 now; the same messages without the call were never affected. A disabled window stays
+  minimized, as on Windows 10 after Alt+Tab and `SC_RESTORE`; its X window is minimized again too,
+  where it was left on the screen before. user32 `input`, `win` and `msg` have no new failure. The
+  report comes from dguedry/vstenv (Cubase 14 took many clicks to restore), not reproduced with
+  Cubase (issue 688)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
   set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
