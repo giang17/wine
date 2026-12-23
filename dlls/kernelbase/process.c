@@ -755,8 +755,34 @@ BOOL WINAPI DECLSPEC_HOTPATCH DuplicateHandle( HANDLE source_process, HANDLE sou
 HRESULT WINAPI /* DECLSPEC_HOTPATCH */ GetApplicationRestartSettings( HANDLE process, WCHAR *cmdline,
                                                                       DWORD *size, DWORD *flags )
 {
-    FIXME( "%p, %p, %p, %p)\n", process, cmdline, size, flags );
-    return E_NOTIMPL;
+    /* written by RegisterApplicationRestart() in kernel32 */
+    const struct
+    {
+        DWORD flags;
+        WCHAR cmdline[RESTART_MAX_CMD_LINE];
+    } *settings;
+    HRESULT hr = S_OK;
+    WCHAR name[40];
+    HANDLE section;
+    DWORD len;
+
+    TRACE( "%p, %p, %p, %p\n", process, cmdline, size, flags );
+
+    if (cmdline && !size) return E_INVALIDARG;
+
+    swprintf( name, ARRAY_SIZE(name), L"Local\\__wine_restart_%08lx", GetProcessId( process ));
+    if (!(section = OpenFileMappingW( FILE_MAP_READ, FALSE, name ))) return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+    settings = MapViewOfFile( section, FILE_MAP_READ, 0, 0, sizeof(*settings) );
+    CloseHandle( section );
+    if (!settings) return HRESULT_FROM_WIN32( GetLastError() );
+
+    len = lstrlenW( settings->cmdline ) + 1;
+    if (flags) *flags = settings->flags;
+    if (cmdline && *size < len) hr = HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
+    else if (cmdline) lstrcpyW( cmdline, settings->cmdline );
+    if (size) *size = len;
+    UnmapViewOfFile( settings );
+    return hr;
 }
 
 
