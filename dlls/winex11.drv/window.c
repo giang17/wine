@@ -2562,7 +2562,7 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
         BOOL follow;
 
         if (!data->state_locks++) TRACE( "Locked window %p/%lx state\n", data->hwnd, data->whole_window );
-        *state_cmd = window_update_client_state( data );
+        if ((*state_cmd = window_update_client_state( data ))) data->wm_restored = FALSE;
         *swp_flags = window_update_client_config( data );
         if (*state_cmd) thread_data->wm_state_update_hwnd = hwnd;
         if (*swp_flags)
@@ -2649,6 +2649,8 @@ void window_wm_state_notify( struct x11drv_win_data *data, unsigned long serial,
     if (!handle_state_change( serial, expect_serial, sizeof(value), &value, desired, pending,
                               current, expected, prefix, received, reason ))
         return;
+    /* the window follows when it handles the WM_WINE_WINDOW_STATE_CHANGED posted for this event */
+    data->wm_restored = data->managed && requested == IconicState && value == NormalState;
     data->current_state.activate = data->pending_state.activate;
     data->reparenting = 0;
     data->unmaximize_retry = FALSE;
@@ -4643,6 +4645,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
     UINT ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ), new_style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
     struct window_rects old_rects;
     BOOL is_managed, was_fullscreen, activate = !(swp_flags & SWP_NOACTIVATE), fullscreen = !!(swp_flags & WINE_SWP_FULLSCREEN);
+    UINT wm_state;
 
     if ((is_managed = is_window_managed( hwnd, swp_flags, fullscreen ))) make_owner_managed( hwnd );
 
@@ -4728,7 +4731,16 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
 
     /* a hidden window keeps no tool window transient for itself */
     if (!(new_style & WS_VISIBLE)) update_zorder_transient( data, NULL );
-    window_set_wm_state( data, get_desired_wm_state( new_style, new_rects ), activate );
+    wm_state = get_desired_wm_state( new_style, new_rects );
+    /* The window manager has restored the window and the window has not handled that yet.  A position
+     * change in between is not a request to minimize it again. */
+    if (wm_state == IconicState && data->wm_restored && !data->wm_state_serial && !(swp_flags & SWP_STATECHANGED))
+        TRACE( "window %p/%lx is being restored by the window manager, not iconifying\n", hwnd, data->whole_window );
+    else
+    {
+        data->wm_restored = FALSE;
+        window_set_wm_state( data, wm_state, activate );
+    }
     if (!data->wm_state_serial && data->pending_state.wm_state != WithdrawnState)
     {
         if (swp_flags & (SWP_FRAMECHANGED | SWP_STATECHANGED)) set_wm_hints( data );
