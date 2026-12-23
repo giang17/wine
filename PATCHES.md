@@ -2047,7 +2047,7 @@ This is the recommended branch. What it changes, by subsystem:
   pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
   10 with ten outline font names, for which 0 gives the metrics of -16, with and without a scaled mapping mode. A
   height that is less than a pixel after scaling no longer selects that default: at a scale of
-  1/10 text with a height from 1 to 9 was 17 pixels high, on Windows it is 2, now 1. Bitmap fonts are
+  1/10 text with a height from 1 to 9 was 16 pixels high, on Windows it is 2, now 1. Bitmap fonts are
   unchanged. gdi32 `font` and `mapping`, gdiplus `font` and `graphics` pass (found with issue 745)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
