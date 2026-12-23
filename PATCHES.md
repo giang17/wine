@@ -1389,7 +1389,7 @@ This is the recommended branch. What it changes, by subsystem:
 - **d3d11**: `ResolveSubresource()`, `CopyResource()` and `GenerateMips()` ignore a NULL resource or
   view instead of dereferencing it, for D3D11 (immediate and deferred context) and D3D10. All 36
   cases of eleven calls with NULL and a control are as on Windows 10, where only `UpdateSubresource()`
-  faults; 15 of them faulted only here before. Guitar Rig 7 resolved from a texture whose
+  faults; 18 of them faulted only here before. Guitar Rig 7 resolved from a texture whose
   creation had failed and ended about 8 seconds after its start on llvmpipe (issue 780)
 - **d3d11**: on feature level 11_0 an 8xMSAA texture is created with 4 samples when the driver has no
   more. The feature level guarantees 8 samples for the common formats, llvmpipe stops at 4, and
