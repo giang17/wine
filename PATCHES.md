@@ -2049,6 +2049,17 @@ This is the recommended branch. What it changes, by subsystem:
   height that is less than a pixel after scaling no longer selects that default: at a scale of
   1/10 text with a height from 1 to 9 was 16 pixels high, on Windows it is 2, now 1. Bitmap fonts are
   unchanged. gdi32 `font` and `mapping`, gdiplus `font` and `graphics` pass (found with issue 745)
+- **win32u**: a process with a user interface starts in 16 ms instead of 57. Each one opened and parsed all
+  fonts of the host and the prefix, about 1500 files here, and started fontconfig for it, 43 ms every
+  time; it counts where an application starts many processes, such as an installer with a helper per
+  file. Now one process records the font list in shared memory and the others take it over, after they
+  have checked that the font directories, the fontconfig configuration, the registry keys, the locale and the
+  environment are the same; otherwise the fonts are parsed as before. The font list is identical with and without
+  it (trace of all faces, and 8918 lines of a program that enumerates every font), 17 kinds
+  of changes to the fonts within a session are noticed, and gdi32 `font`, gdiplus `font` and dwrite `font`
+  and `layout` give the same results in a new prefix. A font file that is overwritten in place, without a
+  change to its directory, is noticed in the next session only. Nothing is stored on disk;
+  `WINE_FONT_LIST_CACHE=0` turns it off (issue 696)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
   set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
