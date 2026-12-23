@@ -4564,6 +4564,17 @@ static struct gdi_font *select_font( LOGFONTW *lf, FMAT2 dcmat, BOOL can_use_bit
     return font;
 }
 
+/* A height of 0 asks for the default size, so one that is given must not become 0 when it is less than a
+ * pixel on the device: text drawn at a small scale would come out many times too large. */
+static LONG scale_font_height( LONG height, double scale )
+{
+    LONG ret = height * scale;
+
+    if (!ret && height) ret = height > 0 ? 1 : -1;
+    return ret;
+}
+
+
 /*************************************************************
  * font_SelectFont
  */
@@ -4596,7 +4607,7 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
             /* try to avoid not necessary glyph transformations */
             if (dcmat.eM21 == 0.0 && dcmat.eM12 == 0.0 && dcmat.eM11 == dcmat.eM22)
             {
-                lf.lfHeight *= fabs(dcmat.eM11);
+                lf.lfHeight = scale_font_height( lf.lfHeight, fabs(dcmat.eM11) );
                 lf.lfWidth *= fabs(dcmat.eM11);
                 dcmat.eM11 = dcmat.eM22 = dcmat.eM11 < 0 ? -1 : 1;
             }
@@ -4611,7 +4622,7 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
             {
                 if (dc->xformWorld2Vport.eM11 * dc->xformWorld2Vport.eM22 < 0)
                     lf.lfOrientation = -lf.lfOrientation;
-                lf.lfHeight *= fabs(dc->xformWorld2Vport.eM22);
+                lf.lfHeight = scale_font_height( lf.lfHeight, fabs(dc->xformWorld2Vport.eM22) );
                 lf.lfWidth *= fabs(dc->xformWorld2Vport.eM22);
             }
         }
