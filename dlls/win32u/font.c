@@ -4508,7 +4508,7 @@ static struct gdi_font *select_font( LOGFONTW *lf, FMAT2 dcmat, BOOL can_use_bit
     TRACE( "Chosen: %s (%s/%p:%u)\n", debugstr_w(face->full_name), debugstr_w(face->file),
            face->data_ptr, face->face_index );
 
-    font->aveWidth = height ? lf->lfWidth : 0;
+    font->aveWidth = height || face->scalable ? lf->lfWidth : 0;
     if (!face->scalable)
     {
         /* Windows uses integer scaling factors for bitmap fonts */
