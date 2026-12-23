@@ -4322,3 +4322,12 @@ enum inproc_sync_type
 @REQ(set_process_dpi_awareness)
     unsigned int   dpi_context; /* process DPI awareness context */
 @END
+
+
+/* Get the processes that use a file, through a handle or a mapping */
+@REQ(get_file_users)
+    obj_handle_t   handle;     /* handle to the file */
+@REPLY
+    data_size_t    count;      /* number of processes */
+    VARARG(pids,uints);        /* ids of the processes */
+@END

@@ -716,3 +716,55 @@ DECL_HANDLER(unlock_file)
         release_object( file );
     }
 }
+
+struct file_users
+{
+    struct file  *file;      /* file object of the query */
+    struct fd    *fd;        /* its file descriptor */
+    unsigned int  count;     /* number of processes found */
+    unsigned int  max;       /* room in the pids array */
+    unsigned int *pids;
+};
+
+static int enum_file_users( struct process *process, void *user )
+{
+    struct file_users *users = user;
+
+    /* the processes of Wine itself are not applications that could be asked to let go of a file */
+    if (process->is_system || !process->running_threads) return 0;
+
+    if (is_file_mapped( process, users->fd ) || has_file_handle( process, users->fd, &users->file->obj ))
+    {
+        if (users->count < users->max) users->pids[users->count] = get_process_id( process );
+        users->count++;
+    }
+    return 0;
+}
+
+/* get the processes that use a file */
+DECL_HANDLER(get_file_users)
+{
+    struct file_users users = { 0 };
+    data_size_t size;
+
+    if (!(users.file = get_file_obj( current->process, req->handle, 0 ))) return;
+    if (!(users.fd = get_obj_fd( &users.file->obj )))
+    {
+        release_object( users.file );
+        return;
+    }
+
+    users.max = get_reply_max_size() / sizeof(*users.pids);
+    if (!is_regular_file_fd( users.fd )) set_error( STATUS_OBJECT_TYPE_MISMATCH );
+    else if (!users.max || (users.pids = mem_alloc( users.max * sizeof(*users.pids) )))
+    {
+        enum_processes( enum_file_users, &users );
+        reply->count = users.count;
+        size = min( users.count, users.max ) * sizeof(*users.pids);
+        if (users.count > users.max) set_error( STATUS_BUFFER_OVERFLOW );
+        if (size) set_reply_data( users.pids, size );
+        free( users.pids );
+    }
+    release_object( users.fd );
+    release_object( users.file );
+}

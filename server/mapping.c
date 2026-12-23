@@ -396,6 +396,16 @@ static int create_temp_file( file_pos_t size )
     return fd;
 }
 
+/* check if a process has a view of a given file */
+int is_file_mapped( struct process *process, struct fd *fd )
+{
+    struct memory_view *view;
+
+    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
+        if (view->fd && is_same_file_fd( view->fd, fd )) return 1;
+    return 0;
+}
+
 /* find a memory view from its base address */
 struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
 {
