@@ -31784,6 +31784,56 @@ static void test_multisample_resolve(void)
     release_test_context(&test_context);
 }
 
+static void test_8x_multisample_texture(void)
+{
+    static const float green[] = {0.0f, 1.0f, 0.0f, 1.0f};
+    static const float red[] = {1.0f, 0.0f, 0.0f, 1.0f};
+    static const UINT qualities[] = {0, D3D11_STANDARD_MULTISAMPLE_PATTERN};
+    static const D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+    struct d3d11_test_context test_context;
+    D3D11_TEXTURE2D_DESC texture_desc, desc;
+    ID3D11DeviceContext *context;
+    ID3D11RenderTargetView *rtv;
+    ID3D11Texture2D *texture;
+    ID3D11Device *device;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!init_test_context(&test_context, &feature_level))
+        return;
+    device = test_context.device;
+    context = test_context.immediate_context;
+
+    /* Feature level 11_0 guarantees 8xMSAA for this format, and applications
+     * rely on it without checking. */
+    for (i = 0; i < ARRAY_SIZE(qualities); ++i)
+    {
+        winetest_push_context("Quality %#x", qualities[i]);
+        ID3D11Texture2D_GetDesc(test_context.backbuffer, &texture_desc);
+        texture_desc.SampleDesc.Count = 8;
+        texture_desc.SampleDesc.Quality = qualities[i];
+        hr = ID3D11Device_CreateTexture2D(device, &texture_desc, NULL, &texture);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID3D11Texture2D_GetDesc(texture, &desc);
+        ok(desc.SampleDesc.Count == 8, "Got unexpected sample count %u.\n", desc.SampleDesc.Count);
+        ok(desc.SampleDesc.Quality == qualities[i], "Got unexpected quality %#x.\n", desc.SampleDesc.Quality);
+
+        hr = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)texture, NULL, &rtv);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID3D11DeviceContext_ClearRenderTargetView(context, test_context.backbuffer_rtv, red);
+        ID3D11DeviceContext_ClearRenderTargetView(context, rtv, green);
+        ID3D11DeviceContext_ResolveSubresource(context, (ID3D11Resource *)test_context.backbuffer, 0,
+                (ID3D11Resource *)texture, 0, texture_desc.Format);
+        check_texture_color(test_context.backbuffer, 0xff00ff00, 0);
+
+        ID3D11RenderTargetView_Release(rtv);
+        ID3D11Texture2D_Release(texture);
+        winetest_pop_context();
+    }
+
+    release_test_context(&test_context);
+}
+
 static void test_null_resource(void)
 {
     static const float green[] = {0.0f, 1.0f, 0.0f, 1.0f};
@@ -37895,6 +37945,7 @@ START_TEST(d3d11)
     queue_test(test_multiple_viewports);
     queue_test(test_multisample_resolve);
     queue_test(test_null_resource);
+    queue_test(test_8x_multisample_texture);
     queue_test(test_sample_shading);
     queue_test(test_sample_mask);
     queue_test(test_depth_clip);

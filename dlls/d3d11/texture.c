@@ -705,9 +705,14 @@ static void STDMETHODCALLTYPE d3d11_texture2d_GetDesc(ID3D11Texture2D *iface, D3
     desc->Width = wined3d_desc.width;
     desc->Height = wined3d_desc.height;
     desc->Format = dxgi_format_from_wined3dformat(wined3d_desc.format);
-    desc->SampleDesc.Count = wined3d_desc.multisample_type == WINED3D_MULTISAMPLE_NONE
-        ? 1 : wined3d_desc.multisample_type;
-    desc->SampleDesc.Quality = wined3d_desc.multisample_quality;
+    /* The wined3d texture may have fewer samples than were asked for, see
+     * d3d_device_get_backing_sample_count(). */
+    if (texture->swapchain)
+    {
+        desc->SampleDesc.Count = wined3d_desc.multisample_type == WINED3D_MULTISAMPLE_NONE
+                ? 1 : wined3d_desc.multisample_type;
+        desc->SampleDesc.Quality = wined3d_desc.multisample_quality;
+    }
 }
 
 static const struct ID3D11Texture2DVtbl d3d11_texture2d_vtbl =
@@ -986,6 +991,28 @@ static BOOL validate_texture2d_desc(const D3D11_TEXTURE2D_DESC *desc, D3D_FEATUR
     return TRUE;
 }
 
+/* Feature level 11_0 guarantees 8xMSAA for the common formats, and applications (Qt 6) create such
+ * textures without asking first. Some OpenGL implementations (llvmpipe) stop at 4 samples, use those
+ * then. CheckMultisampleQualityLevels() reports what is really there. */
+static unsigned int d3d_device_get_backing_sample_count(struct d3d_device *device,
+        enum wined3d_format_id format, unsigned int sample_count)
+{
+    struct wined3d_device_creation_parameters params;
+    struct wined3d_adapter *adapter;
+
+    if (sample_count != 8 || device->state->feature_level < D3D_FEATURE_LEVEL_11_0)
+        return sample_count;
+
+    wined3d_device_get_creation_parameters(device->wined3d_device, &params);
+    adapter = wined3d_get_adapter(wined3d_device_get_wined3d(device->wined3d_device), params.adapter_idx);
+    if (SUCCEEDED(wined3d_check_device_multisample_type(adapter, params.device_type, format, TRUE, 8, NULL))
+            || FAILED(wined3d_check_device_multisample_type(adapter, params.device_type, format, TRUE, 4, NULL)))
+        return sample_count;
+
+    WARN("8xMSAA is not supported for format %#x, using 4 samples.\n", format);
+    return 4;
+}
+
 HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DESC *desc,
         struct wined3d_texture *wined3d_texture, const D3D11_SUBRESOURCE_DATA *data, struct d3d_texture2d **out)
 {
@@ -1027,7 +1054,8 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
 
         wined3d_desc.resource_type = WINED3D_RTYPE_TEXTURE_2D;
         wined3d_desc.format = wined3dformat_from_dxgi_format(desc->Format);
-        wined3d_desc.multisample_type = desc->SampleDesc.Count > 1 ? desc->SampleDesc.Count : WINED3D_MULTISAMPLE_NONE;
+        wined3d_desc.multisample_type = desc->SampleDesc.Count > 1 ? d3d_device_get_backing_sample_count(device,
+                wined3d_desc.format, desc->SampleDesc.Count) : WINED3D_MULTISAMPLE_NONE;
         wined3d_desc.multisample_quality = desc->SampleDesc.Quality;
         wined3d_desc.usage = wined3d_usage_from_d3d11(desc->Usage);
         wined3d_desc.bind_flags = wined3d_bind_flags_from_d3d11(desc->BindFlags, desc->MiscFlags);
