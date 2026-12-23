@@ -3497,6 +3497,16 @@ This is the recommended branch. What it changes, by subsystem:
   0.1 s after the first fill in 5 of 5 runs; Windows 10 22H2 shows it at its one reading
   after 3.5 s in 3 of 3 runs (`scripts/repro-433-layered-target.sh` in the workspace, place
   `childg`; issue 604)
+- **opengl32, winex11**: a window with a single-buffered OpenGL pixel format shows what is drawn. An
+  application that ends its frame with `glFlush()`, as is usual without a second buffer, got an
+  empty window in 11.0, on NVIDIA and on llvmpipe: a new context did not know that it draws to the
+  front buffer (backport of 59c0d332094 from Wine 11.8, and of 6802b32b385 from Wine 11.1, which corrects
+  the copy back, both Rémi Bernon). On Mesa that copy reads a front buffer EGL does not have and erased the
+  picture, so the back buffer is preserved over the swap there (`EGL_BUFFER_PRESERVED`), which
+  Wine 12.0-rc3 needs as well. `projects/gl-single-buffer-755` draws full frames, full frames with
+  `SwapBuffers()` and 24 squares one after the other: all right now on both drivers, before only the
+  one with `SwapBuffers()`. `opengl32_test opengl` has no failure, as before. The report comes from
+  dguedry/vstenv (Flux:: FluxCenter), not tested with it (issue 755)
 - **opengl32 / win32u**: a context that was passed to `wglShareLists()` works when the DC of
   `wglCreateContext()` is gone. Wine 11.0 creates the destination context again on its next
   use; `win32u_wgl_context_reset()` destroyed the driver context first and then looked the
