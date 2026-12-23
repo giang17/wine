@@ -140,6 +140,13 @@ static void debug_print_preparsed( struct hid_preparsed_data *data )
     }
 }
 
+struct hid_usage_range
+{
+    USAGE page;
+    USAGE min;
+    USAGE max;
+};
+
 struct hid_parser_state
 {
     USAGE usage;
@@ -149,10 +156,9 @@ struct hid_parser_state
     USHORT feature_report_byte_length;
     USHORT number_link_collection_nodes;
 
-    USAGE usages_page[256];
-    USAGE usages_min[256];
-    USAGE usages_max[256];
-    DWORD usages_size;
+    struct hid_usage_range *usages; /* the first entry is always allocated */
+    DWORD                   usages_capacity;
+    DWORD                   usages_size;
 
     struct hid_value_caps items;
 
@@ -174,12 +180,22 @@ struct hid_parser_state
     USHORT data_count[3];
 };
 
+static BOOL array_reserve_size( void **array, DWORD *array_size, DWORD index, SIZE_T elem_size )
+{
+    DWORD new_size;
+    void *tmp;
+
+    if (index < *array_size) return TRUE;
+    new_size = max( index + 1, *array_size ? *array_size * 3 / 2 : 32 );
+    if (!(tmp = realloc( *array, new_size * elem_size ))) return FALSE;
+    *array = tmp;
+    *array_size = new_size;
+    return TRUE;
+}
+
 static BOOL array_reserve( struct hid_value_caps **array, DWORD *array_size, DWORD index )
 {
-    if (index < *array_size) return TRUE;
-    if ((*array_size = *array_size ? (*array_size * 3 / 2) : 32) <= index) return FALSE;
-    if (!(*array = realloc( *array, *array_size * sizeof(**array) ))) return FALSE;
-    return TRUE;
+    return array_reserve_size( (void **)array, array_size, index, sizeof(**array) );
 }
 
 static void copy_global_items( struct hid_value_caps *dst, const struct hid_value_caps *src )
@@ -211,9 +227,7 @@ static void reset_local_items( struct hid_parser_state *state )
     memset( &state->items, 0, sizeof(state->items) );
     copy_global_items( &state->items, &tmp );
     copy_collection_items( &state->items, &tmp );
-    memset( &state->usages_page, 0, sizeof(state->usages_page) );
-    memset( &state->usages_min, 0, sizeof(state->usages_min) );
-    memset( &state->usages_max, 0, sizeof(state->usages_max) );
+    memset( state->usages, 0, sizeof(*state->usages) );
     state->usages_size = 0;
 }
 
@@ -247,22 +261,27 @@ static BOOL parse_local_usage( struct hid_parser_state *state, USAGE usage_page,
 {
     if (!usage_page) usage_page = state->items.usage_page;
     if (state->items.flags & HID_VALUE_CAPS_IS_RANGE) state->usages_size = 0;
-    state->usages_page[state->usages_size] = usage_page;
-    state->usages_min[state->usages_size] = usage;
-    state->usages_max[state->usages_size] = usage;
+    if (!array_reserve_size( (void **)&state->usages, &state->usages_capacity, state->usages_size, sizeof(*state->usages) ))
+    {
+        ERR( "HID parser usages stack overflow!\n" );
+        return FALSE;
+    }
+    state->usages[state->usages_size].page = usage_page;
+    state->usages[state->usages_size].min = usage;
+    state->usages[state->usages_size].max = usage;
+    state->usages_size++;
     state->items.usage_min = usage;
     state->items.usage_max = usage;
     state->items.flags &= ~HID_VALUE_CAPS_IS_RANGE;
-    if (state->usages_size++ == 255) ERR( "HID parser usages stack overflow!\n" );
-    return state->usages_size <= 255;
+    return TRUE;
 }
 
 static void parse_local_usage_min( struct hid_parser_state *state, USAGE usage_page, USAGE usage )
 {
     if (!usage_page) usage_page = state->items.usage_page;
-    if (!(state->items.flags & HID_VALUE_CAPS_IS_RANGE)) state->usages_max[0] = 0;
-    state->usages_page[0] = usage_page;
-    state->usages_min[0] = usage;
+    if (!(state->items.flags & HID_VALUE_CAPS_IS_RANGE)) state->usages[0].max = 0;
+    state->usages[0].page = usage_page;
+    state->usages[0].min = usage;
     state->items.usage_min = usage;
     state->items.flags |= HID_VALUE_CAPS_IS_RANGE;
     state->usages_size = 1;
@@ -271,9 +290,9 @@ static void parse_local_usage_min( struct hid_parser_state *state, USAGE usage_p
 static void parse_local_usage_max( struct hid_parser_state *state, USAGE usage_page, USAGE usage )
 {
     if (!usage_page) usage_page = state->items.usage_page;
-    if (!(state->items.flags & HID_VALUE_CAPS_IS_RANGE)) state->usages_min[0] = 0;
-    state->usages_page[0] = usage_page;
-    state->usages_max[0] = usage;
+    if (!(state->items.flags & HID_VALUE_CAPS_IS_RANGE)) state->usages[0].min = 0;
+    state->usages[0].page = usage_page;
+    state->usages[0].max = usage;
     state->items.usage_max = usage;
     state->items.flags |= HID_VALUE_CAPS_IS_RANGE;
     state->usages_size = 1;
@@ -296,8 +315,8 @@ static BOOL parse_new_collection( struct hid_parser_state *state )
     copy_collection_items( state->stack + state->collection_idx, &state->items );
     state->collection_idx++;
 
-    state->items.usage_min = state->usages_min[0];
-    state->items.usage_max = state->usages_max[0];
+    state->items.usage_min = state->usages[0].min;
+    state->items.usage_max = state->usages[0].max;
 
     state->collections[state->number_link_collection_nodes] = state->items;
     state->items.link_collection = state->number_link_collection_nodes;
@@ -337,9 +356,9 @@ static void add_new_value_caps( struct hid_parser_state *state, struct hid_value
     state->items.start_bit = start_bit % 8;
     state->items.total_bits = state->items.report_count * state->items.bit_size;
     state->items.end_byte = (start_bit + state->items.total_bits + 7) / 8;
-    state->items.usage_page = state->usages_page[usages_size - 1 - i];
-    state->items.usage_min = state->usages_min[usages_size - 1 - i];
-    state->items.usage_max = state->usages_max[usages_size - 1 - i];
+    state->items.usage_page = state->usages[usages_size - 1 - i].page;
+    state->items.usage_min = state->usages[usages_size - 1 - i].min;
+    state->items.usage_max = state->usages[usages_size - 1 - i].max;
     if (!state->items.usage_max && !state->items.usage_min) count = -1;
     else count = state->items.usage_max - state->items.usage_min;
     state->items.data_index_min = state->items.data_index_max + 1;
@@ -419,6 +438,7 @@ static void free_parser_state( struct hid_parser_state *state )
 {
     if (state->global_idx) ERR( "%lu unpopped device caps on the stack\n", state->global_idx );
     if (state->collection_idx) ERR( "%lu unpopped device collection on the stack\n", state->collection_idx );
+    free( state->usages );
     free( state->stack );
     free( state->collections );
     free( state->values[HidP_Input] );
@@ -442,6 +462,12 @@ static struct hid_preparsed_data *build_preparsed_data( struct hid_parser_state 
 
     size = caps_size + FIELD_OFFSET(struct hid_preparsed_data, value_caps[0]) +
            state->number_link_collection_nodes * sizeof(struct hid_collection_node);
+    /* PreparsedDataLength and caps_size have 16 bits */
+    if (size > 0xffff)
+    {
+        ERR( "HID preparsed data is too large, %lu bytes\n", size );
+        return NULL;
+    }
     if (!(data = ExAllocatePool( pool_type, size ))) return NULL;
     memset( data, 0, size );
 
@@ -513,6 +539,8 @@ struct hid_preparsed_data *parse_descriptor( BYTE *descriptor, unsigned int leng
     }
 
     if (!(state = calloc( 1, sizeof(*state) ))) return NULL;
+    if (!(state->usages = calloc( 1, sizeof(*state->usages) ))) goto done;
+    state->usages_capacity = 1;
 
     for (ptr = descriptor, end = descriptor + length; ptr != end; ptr += size + 1)
     {
