@@ -523,13 +523,42 @@ BOOL WINAPI CmdBatNotification( BOOL bBatchRunning )
     return FALSE;
 }
 
+/* The registration lives in a named section, so that GetApplicationRestartSettings() can read it from
+ * another process.  It is gone when the process ends.  The layout is known to kernelbase. */
+struct restart_settings
+{
+    DWORD flags;
+    WCHAR cmdline[RESTART_MAX_CMD_LINE];
+};
+
+static HANDLE restart_section;
+
 /***********************************************************************
  *           RegisterApplicationRestart       (KERNEL32.@)
  */
 HRESULT WINAPI RegisterApplicationRestart(PCWSTR pwzCommandLine, DWORD dwFlags)
 {
-    FIXME("(%s,%ld)\n", debugstr_w(pwzCommandLine), dwFlags);
+    struct restart_settings *settings;
+    HANDLE section, prev;
+    WCHAR name[40];
 
+    TRACE("(%s,%ld)\n", debugstr_w(pwzCommandLine), dwFlags);
+
+    if (pwzCommandLine && lstrlenW( pwzCommandLine ) >= RESTART_MAX_CMD_LINE) return E_INVALIDARG;
+
+    swprintf( name, ARRAY_SIZE(name), L"Local\\__wine_restart_%08lx", GetCurrentProcessId() );
+    if (!(section = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(*settings), name )))
+        return HRESULT_FROM_WIN32( GetLastError() );
+    if (!(settings = MapViewOfFile( section, FILE_MAP_WRITE, 0, 0, sizeof(*settings) )))
+    {
+        HRESULT hr = HRESULT_FROM_WIN32( GetLastError() );
+        CloseHandle( section );
+        return hr;
+    }
+    settings->flags = dwFlags;
+    lstrcpyW( settings->cmdline, pwzCommandLine ? pwzCommandLine : L"" );
+    UnmapViewOfFile( settings );
+    if ((prev = InterlockedExchangePointer( &restart_section, section ))) CloseHandle( prev );
     return S_OK;
 }
 
@@ -890,8 +919,10 @@ BOOL WINAPI GetProcessDEPPolicy(HANDLE process, LPDWORD flags, PBOOL permanent)
  */
 HRESULT WINAPI UnregisterApplicationRestart(void)
 {
-    FIXME(": stub\n");
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    HANDLE section = InterlockedExchangePointer( &restart_section, NULL );
+
+    TRACE("\n");
+    if (section) CloseHandle( section );
     return S_OK;
 }
 
