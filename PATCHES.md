@@ -1215,6 +1215,18 @@ This is the recommended branch. What it changes, by subsystem:
   On by default; `WINE_ARGB_PIXFMT=0` turns the whole path off without a rebuild. Smoke
   tested across Korg Trinity, EPROM Memory Rites, FL Studio, Fender Studio Pro 8 and
   Ableton Live 12
+- **dwmapi**: `DwmEnableBlurBehindWindow()` makes a window transparent where its pixels are. It
+  returned `E_NOTIMPL`, and Qt 6 calls it for every transparent window it draws with the GPU: such
+  a window came up opaque, so Komplete Kontrol 3.5.5, which draws its menus in a window of the size
+  of the screen, turned the whole screen black behind an open menu. The call now makes
+  the same request as full glass (entry above), and `fEnable` FALSE takes it back; return
+  values for 16 calls with odd arguments are as on Windows 10. Test program with a GDI bitmap, GDI
+  fills and a premultiplied DirectComposition swapchain, with and without `WS_EX_LAYERED`: the call
+  as Qt makes it gives the colours of Windows 10 in 6 of 6 cases and in none before, on
+  llvmpipe and on NVIDIA. What lies behind the window is not blurred, and a call after the window
+  has been painted has no effect unless it is layered and painted with GDI. The view popup of
+  Dorico 6, which makes the call as well, has round corners now; Vienna Assistant and
+  Kontakt 8 are drawn as before (issue 779)
 - **winex11**: an application that leaves the maximized state while keeping its window
   rect no longer ends up at the geometry the window manager remembers from before the
   maximize. With the rect unchanged there was nothing to request, so the window manager's
