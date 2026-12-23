@@ -1386,6 +1386,17 @@ This is the recommended branch. What it changes, by subsystem:
   query fails; it crashed six times at startup until Chromium fell back to a software
   compositor, which is also the configuration the tooltip crash above surfaced in. With the
   interface the first GPU process survives and composites normally.
+- **d3d11**: `ResolveSubresource()`, `CopyResource()` and `GenerateMips()` ignore a NULL resource or
+  view instead of dereferencing it, for D3D11 (immediate and deferred context) and D3D10. All 36
+  cases of eleven calls with NULL and a control are as on Windows 10, where only `UpdateSubresource()`
+  faults; 15 of them faulted only here before. Guitar Rig 7 resolved from a texture whose
+  creation had failed and ended about 8 seconds after its start on llvmpipe (issue 780)
+- **d3d11**: on feature level 11_0 an 8xMSAA texture is created with 4 samples when the driver has no
+  more. The feature level guarantees 8 samples for the common formats, llvmpipe stops at 4, and
+  Qt 6 creates such textures without asking: the window of Guitar Rig 7 stayed black there and
+  is complete now. `GetDesc()` returns 8, `CheckMultisampleQualityLevels()` still reports what the
+  driver has. A driver with 8 samples (NVIDIA) is not affected. The d3d11 and d3d10core tests
+  have the same failures as before on llvmpipe (issue 780)
 - **win32u**: `ShowWindowAsync()` returns TRUE for a window of the calling thread. Wine
   shows such a window directly and returned whether it had been visible before, so a
   hidden window gave FALSE although it was shown; the return value tells whether the
