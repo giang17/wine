@@ -3677,6 +3677,7 @@ static void create_whole_window( struct x11drv_win_data *data )
     {
         TRACE( "window %p asked for DWM glass before creation, using an ARGB visual\n", data->hwnd );
         data->wants_argb = 1;
+        data->dwm_alpha = 1;
         data->vis = argb_visual;
         data->use_alpha = TRUE;
     }
@@ -3837,22 +3838,35 @@ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BO
  * Alpha capability is a property of the WINDOW, not a side effect of the last
  * API call that touched it.  DwmExtendFrameIntoClientArea( margins = -1 ) asks
  * for full glass, which on Windows makes the client area per-pixel alpha
- * capable and combines with an LWA_ALPHA constant opacity.  dwmapi records the
+ * capable and combines with an LWA_ALPHA constant opacity, and so does
+ * DwmEnableBlurBehindWindow(), which Qt 6 calls for its transparent windows
+ * (issue 779).  dwmapi records the
  * request as a window property; pick it up here and remember it in the window
  * data, so a later SetLayeredWindowAttributes cannot drop it again.
  *
  * The transition is one-way on purpose: set_window_visual() destroys and
  * re-creates the X window, which must not happen repeatedly while the window
  * is being dragged.  The bit is cleared in SetWindowStyle when WS_EX_LAYERED
- * changes, which is where layered attributes are reset anyway.
+ * changes, which is where layered attributes are reset anyway, and here once
+ * the application has taken its request to the DWM back.
  */
 void update_window_argb_visual( struct x11drv_win_data *data )
 {
+    if (data->dwm_alpha && !data->ulw_surface && !get_marker_prop( data->hwnd, dwm_glass_prop ))
+    {
+        TRACE( "window %p no longer asks for DWM glass\n", data->hwnd );
+        data->dwm_alpha = 0;
+        data->wants_argb = 0;
+        set_window_visual( data, &default_visual, FALSE );
+        return;
+    }
+
     if (!data->wants_argb)
     {
         if (!get_marker_prop( data->hwnd, dwm_glass_prop )) return;
         TRACE( "window %p requested DWM glass, using an ARGB visual\n", data->hwnd );
         data->wants_argb = 1;
+        data->dwm_alpha = 1;
     }
 
     if (!data->embedded && argb_visual.visualid) set_window_visual( data, &argb_visual, TRUE );
@@ -3902,6 +3916,7 @@ void X11DRV_SetWindowStyle( HWND hwnd, INT offset, STYLESTRUCT *style )
         {
             data->layered = FALSE;
             data->wants_argb = 0;
+            data->dwm_alpha = 0;
             data->ulw_surface = 0;
             set_window_visual( data, &default_visual, FALSE );
             sync_window_opacity( data->display, data->whole_window, 0, 0 );
