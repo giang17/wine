@@ -1997,6 +1997,18 @@ This is the recommended branch. What it changes, by subsystem:
   `attach3` (calls in four threads against Windows 10) 32 are as on Windows, 27 before; the
   other 19 first differ in a `SetActiveWindow()` step. `msg.c:5690` of the user32 `msg` test, an
   overlapped window shown with `SWP_SHOWWINDOW`, failed in every run and passes now (issue 773)
+- **winex11**: a full-screen popup of the application in the foreground that is shown without
+  activation leaves the activation with the main window. `window_set_wm_state()` requested the
+  activation for every full-screen window it mapped, whatever the application asked for, so a menu
+  drawn in a window of the size of the screen deactivated its owner. A popup with an owner, or
+  one with `WS_EX_TOOLWINDOW` or `WS_EX_NOACTIVATE`, is now left out while a window of its process
+  holds the foreground; the ownerless full-screen window of a game is activated as before.
+  Test program with nine cases on `:99` with kwin_x11 against Windows 10: the owner kept the
+  activation in none of the five cases with such a popup before and in all five after, and the popup
+  is on top; the two controls are unchanged, and the two ownerless cases still differ from Windows on
+  purpose. user32 `win`, `input` and `msg` have no new failure. The report comes from
+  dguedry/vstenv (Komplete Kontrol 2.9.6, menus closing at once), not reproduced with it:
+  version 3.5.5 asks for the activation itself (issue 752)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
   set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
