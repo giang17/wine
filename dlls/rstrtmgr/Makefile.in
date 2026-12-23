@@ -1,6 +1,5 @@
 MODULE    = rstrtmgr.dll
-
-EXTRADLLFLAGS = -Wb,--prefer-native
+IMPORTS   = user32 version advapi32
 
 SOURCES = \
 	main.c
