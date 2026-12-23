@@ -18505,6 +18505,52 @@ static void test_multisample_resolve(void)
     release_test_context(&test_context);
 }
 
+static void test_null_resource(void)
+{
+    static const float green[] = {0.0f, 1.0f, 0.0f, 1.0f};
+    struct d3d10core_test_context test_context;
+    D3D10_TEXTURE2D_DESC texture_desc;
+    ID3D10Texture2D *ms_texture;
+    ID3D10Resource *backbuffer;
+    ID3D10Device *device;
+    HRESULT hr;
+
+    if (!init_test_context(&test_context))
+        return;
+    device = test_context.device;
+    backbuffer = (ID3D10Resource *)test_context.backbuffer;
+
+    ID3D10Texture2D_GetDesc(test_context.backbuffer, &texture_desc);
+    texture_desc.SampleDesc.Count = 4;
+    texture_desc.SampleDesc.Quality = 0;
+    hr = ID3D10Device_CreateTexture2D(device, &texture_desc, NULL, &ms_texture);
+    ok(hr == S_OK || broken(hr == E_INVALIDARG) /* 4xMSAA not supported. */, "Got unexpected hr %#lx.\n", hr);
+    if (FAILED(hr))
+        ms_texture = NULL;
+
+    ID3D10Device_ClearRenderTargetView(device, test_context.backbuffer_rtv, green);
+
+    /* Calls with a NULL resource or view are ignored. */
+    ID3D10Device_ResolveSubresource(device, backbuffer, 0, NULL, 0, texture_desc.Format);
+    ID3D10Device_ResolveSubresource(device, NULL, 0, (ID3D10Resource *)ms_texture, 0, texture_desc.Format);
+    ID3D10Device_ResolveSubresource(device, NULL, 0, NULL, 0, texture_desc.Format);
+    ID3D10Device_CopyResource(device, backbuffer, NULL);
+    ID3D10Device_CopyResource(device, NULL, backbuffer);
+    ID3D10Device_CopySubresourceRegion(device, backbuffer, 0, 0, 0, 0, NULL, 0, NULL);
+    ID3D10Device_CopySubresourceRegion(device, NULL, 0, 0, 0, 0, backbuffer, 0, NULL);
+    ID3D10Device_GenerateMips(device, NULL);
+    ID3D10Device_ClearRenderTargetView(device, NULL, green);
+    ID3D10Device_ClearDepthStencilView(device, NULL, D3D10_CLEAR_DEPTH, 1.0f, 0);
+
+    check_texture_color(test_context.backbuffer, 0xff00ff00, 0);
+    hr = ID3D10Device_GetDeviceRemovedReason(device);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    if (ms_texture)
+        ID3D10Texture2D_Release(ms_texture);
+    release_test_context(&test_context);
+}
+
 static void test_sample_mask(void)
 {
     static const DWORD ps_code[] =
@@ -20264,6 +20310,7 @@ START_TEST(d3d10core)
     queue_test(test_unbound_multisample_texture);
     queue_test(test_multiple_viewports);
     queue_test(test_multisample_resolve);
+    queue_test(test_null_resource);
     queue_test(test_sample_mask);
     queue_test(test_depth_clip);
     queue_test(test_staging_buffers);
