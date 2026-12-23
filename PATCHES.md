@@ -2027,6 +2027,21 @@ This is the recommended branch. What it changes, by subsystem:
   as high as its em, at an `lfHeight` from 1 to 11. Windows 10 returns the height 0 too; height, ascent and
   descent are the same in 108 of 108 combinations of height and width. The comctl32 `status` test,
   which asks for every installed font in small sizes, ended there and passes now (issue 745)
+- **rstrtmgr**: the Restart Manager works. All its functions were stubs that returned success, so an installer
+  was told that nobody uses its files, and an update of a program whose DLL another process had
+  loaded ended with "DeleteFile failed; code 5": the updater of FL Cloud Plugins while FL Studio runs.
+  `RmGetList()` names the processes that have a file open or loaded, `RmShutdown()` asks them with
+  `WM_QUERYENDSESSION`, `WM_ENDSESSION` and `WM_CLOSE` and gives them 30 s, `RmRestart()` starts the ones that called
+  `RegisterApplicationRestart()`, which keeps its command line now. Measured against Windows 10: of
+  15 cases with a process that uses a file, all but one have the same return values, list entries and
+  messages (a console program ends with exit code 0 instead of 0xC000013A), from 32-bit and
+  64-bit callers; of a process with eight kinds of windows the same ones are asked and closed. That updater
+  (Inno Setup 6.7.1) shows the page with the application, closes it, replaces the DLL and restarts it as
+  on Windows. FL Studio itself refuses to be closed that way, because hidden helper windows of it answer
+  0; Windows asks hidden windows too. The updater then says so instead of failing on the file. Wine's own
+  processes and services are never listed; services and `RmAddFilter()` are not supported (issue 677)
+- **ntdll, wineserver**: `NtQueryInformationFile()` answers `FileProcessIdsUsingFileInformation`, the processes
+  that have a handle to a file or a view of it (issue 677)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
   set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
