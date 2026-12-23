@@ -2021,6 +2021,12 @@ This is the recommended branch. What it changes, by subsystem:
   purpose. user32 `win`, `input` and `msg` have no new failure. The report comes from
   dguedry/vstenv (Komplete Kontrol 2.9.6, menus closing at once), not reproduced with it:
   version 3.5.5 asks for the activation itself (issue 752)
+- **win32u**: `GetTextMetrics()` no longer ends the process for a font whose size rounds down to 0
+  pixels per em when it is created with a width of its own. The check for a too large width
+  divided by the text height, which is 0 for Emmentaler-Brace, a music notation font with a cell 24 times
+  as high as its em, at an `lfHeight` from 1 to 11. Windows 10 returns the height 0 too; height, ascent and
+  descent are the same in 108 of 108 combinations of height and width. The comctl32 `status` test,
+  which asks for every installed font in small sizes, ended there and passes now (issue 745)
 - **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
   windows they render to no longer changes the caller's last error. In a process that never
   set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
