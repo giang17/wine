@@ -3572,6 +3572,17 @@ static void dump_set_process_dpi_awareness_request( const struct set_process_dpi
     fprintf( stderr, " dpi_context=%08x", req->dpi_context );
 }
 
+static void dump_get_file_users_request( const struct get_file_users_request *req )
+{
+    fprintf( stderr, " handle=%04x", req->handle );
+}
+
+static void dump_get_file_users_reply( const struct get_file_users_reply *req )
+{
+    fprintf( stderr, " count=%u", req->count );
+    dump_varargs_uints( ", pids=", cur_size );
+}
+
 typedef void (*dump_func)( const void *req );
 
 static const dump_func req_dumpers[REQ_NB_REQUESTS] =
@@ -3887,6 +3898,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
     (dump_func)dump_d3dkmt_sync_signal_request,
     (dump_func)dump_alpc_create_port_request,
     (dump_func)dump_set_process_dpi_awareness_request,
+    (dump_func)dump_get_file_users_request,
 };
 
 static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
@@ -4202,6 +4214,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
     NULL,
     (dump_func)dump_alpc_create_port_reply,
     NULL,
+    (dump_func)dump_get_file_users_reply,
 };
 
 static const char * const req_names[REQ_NB_REQUESTS] =
@@ -4517,6 +4530,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
     "d3dkmt_sync_signal",
     "alpc_create_port",
     "set_process_dpi_awareness",
+    "get_file_users",
 };
 
 static const struct

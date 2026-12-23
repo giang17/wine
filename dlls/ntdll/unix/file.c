@@ -4865,6 +4865,36 @@ static NTSTATUS unix_pipe_peek( int fd, const struct stat *st, void *out_buffer,
 }
 
 
+/* the processes that have a handle to the file or a view of it, without the handle of the query */
+static NTSTATUS get_file_users( HANDLE handle, IO_STATUS_BLOCK *io, void *ptr, ULONG len )
+{
+    FILE_PROCESS_IDS_USING_FILE_INFORMATION *info = ptr;
+    ULONG i, max;
+    UINT *pids = NULL;
+    unsigned int status;
+
+    if (len < sizeof(*info)) return io->Status = STATUS_INFO_LENGTH_MISMATCH;
+    max = (len - offsetof( FILE_PROCESS_IDS_USING_FILE_INFORMATION, ProcessIdList )) / sizeof(ULONG_PTR);
+    if (!(pids = malloc( max * sizeof(*pids) ))) return io->Status = STATUS_NO_MEMORY;
+
+    SERVER_START_REQ( get_file_users )
+    {
+        req->handle = wine_server_obj_handle( handle );
+        wine_server_set_reply( req, pids, max * sizeof(*pids) );
+        status = wine_server_call( req );
+        if (!status || status == STATUS_BUFFER_OVERFLOW)
+        {
+            info->NumberOfProcessIdsInList = min( reply->count, max );
+            for (i = 0; i < info->NumberOfProcessIdsInList; i++) info->ProcessIdList[i] = pids[i];
+            io->Information = offsetof( FILE_PROCESS_IDS_USING_FILE_INFORMATION, ProcessIdList[i] );
+        }
+    }
+    SERVER_END_REQ;
+    free( pids );
+    return io->Status = status;
+}
+
+
 /******************************************************************************
  *              NtQueryInformationFile   (NTDLL.@)
  */
@@ -4969,6 +4999,8 @@ NTSTATUS WINAPI NtQueryInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
         return server_get_file_info( handle, io, ptr, len, class );
     if (class <= 0 || class >= FileMaximumInformation)
         return io->Status = STATUS_INVALID_INFO_CLASS;
+    if (class == FileProcessIdsUsingFileInformation)
+        return get_file_users( handle, io, ptr, len );
     if (!info_sizes[class])
         return server_get_file_info( handle, io, ptr, len, class );
     if (len < info_sizes[class])

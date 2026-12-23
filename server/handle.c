@@ -33,6 +33,7 @@
 #include "winternl.h"
 
 #include "handle.h"
+#include "file.h"
 #include "process.h"
 #include "thread.h"
 #include "security.h"
@@ -874,6 +875,28 @@ DECL_HANDLER(get_system_handles)
         info.handle = handle;
         enum_processes( enum_handles, &info );
     }
+}
+
+/* check if a process has a handle to a given file, other than to the ignored object */
+int has_file_handle( struct process *process, struct fd *fd, const struct object *ignore )
+{
+    struct handle_table *table = process->handles;
+    unsigned int error = get_error();
+    struct handle_entry *entry;
+    struct fd *obj_fd;
+    int i, ret = 0;
+
+    if (!table) return 0;
+
+    for (i = 0, entry = table->entries; i <= table->last && !ret; i++, entry++)
+    {
+        if (!entry->ptr || entry->ptr == ignore) continue;
+        if (!(obj_fd = get_obj_fd( entry->ptr ))) continue;
+        ret = is_same_file_fd( obj_fd, fd );
+        release_object( obj_fd );
+    }
+    set_error( error );  /* get_fd() fails for most object types */
+    return ret;
 }
 
 struct enum_process_handles_info

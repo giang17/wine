@@ -318,6 +318,7 @@ DECL_HANDLER(d3dkmt_sync_wait);
 DECL_HANDLER(d3dkmt_sync_signal);
 DECL_HANDLER(alpc_create_port);
 DECL_HANDLER(set_process_dpi_awareness);
+DECL_HANDLER(get_file_users);
 
 typedef void (*req_handler)( const void *req, void *reply );
 static const req_handler req_handlers[REQ_NB_REQUESTS] =
@@ -633,6 +634,7 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
     (req_handler)req_d3dkmt_sync_signal,
     (req_handler)req_alpc_create_port,
     (req_handler)req_set_process_dpi_awareness,
+    (req_handler)req_get_file_users,
 };
 
 C_ASSERT( sizeof(abstime_t) == 8 );
@@ -2421,3 +2423,7 @@ C_ASSERT( offsetof(struct alpc_create_port_reply, handle) == 8 );
 C_ASSERT( sizeof(struct alpc_create_port_reply) == 16 );
 C_ASSERT( offsetof(struct set_process_dpi_awareness_request, dpi_context) == 12 );
 C_ASSERT( sizeof(struct set_process_dpi_awareness_request) == 16 );
+C_ASSERT( offsetof(struct get_file_users_request, handle) == 12 );
+C_ASSERT( sizeof(struct get_file_users_request) == 16 );
+C_ASSERT( offsetof(struct get_file_users_reply, count) == 8 );
+C_ASSERT( sizeof(struct get_file_users_reply) == 16 );

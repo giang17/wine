@@ -633,6 +633,27 @@ NTSTATUS WINAPI wow64_NtQueryInformationFile( UINT *args )
     IO_STATUS_BLOCK io;
     NTSTATUS status;
 
+    if (class == FileProcessIdsUsingFileInformation)
+    {
+        struct { ULONG count; ULONG pids[1]; } *info32 = info;
+        FILE_PROCESS_IDS_USING_FILE_INFORMATION *info64;
+        ULONG i, max;
+
+        if (len < sizeof(*info32)) return STATUS_INFO_LENGTH_MISMATCH;
+        max = (len - sizeof(ULONG)) / sizeof(ULONG);
+        len = offsetof( FILE_PROCESS_IDS_USING_FILE_INFORMATION, ProcessIdList[max] );
+        info64 = Wow64AllocateTemp( len );
+        status = NtQueryInformationFile( handle, iosb_32to64( &io, io32 ), info64, len, class );
+        if (!status || status == STATUS_BUFFER_OVERFLOW)
+        {
+            info32->count = info64->NumberOfProcessIdsInList;
+            for (i = 0; i < info32->count; i++) info32->pids[i] = info64->ProcessIdList[i];
+            io.Information = (i + 1) * sizeof(ULONG);
+        }
+        put_iosb( io32, &io );
+        return status;
+    }
+
     status = NtQueryInformationFile( handle, iosb_32to64( &io, io32 ), info, len, class );
     put_iosb( io32, &io );
     return status;

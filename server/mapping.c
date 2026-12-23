@@ -400,6 +400,16 @@ static int compare_memory_views( const void *key, const struct rb_entry *entry )
     return 0;
 }
 
+/* check if a process has a view of a given file */
+int is_file_mapped( struct process *process, struct fd *fd )
+{
+    struct memory_view *view;
+
+    RB_FOR_EACH_ENTRY( view, &process->views_tree, struct memory_view, rb_entry )
+        if (view->fd && is_same_file_fd( view->fd, fd )) return 1;
+    return 0;
+}
+
 /* find a memory view from its base address */
 static struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
 {

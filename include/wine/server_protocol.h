@@ -6344,6 +6344,21 @@ struct set_process_dpi_awareness_reply
 };
 
 
+
+struct get_file_users_request
+{
+    struct request_header __header;
+    obj_handle_t   handle;
+};
+struct get_file_users_reply
+{
+    struct reply_header __header;
+    data_size_t    count;
+    /* VARARG(pids,uints); */
+    char __pad_12[4];
+};
+
+
 enum request
 {
     REQ_new_process,
@@ -6657,6 +6672,7 @@ enum request
     REQ_d3dkmt_sync_signal,
     REQ_alpc_create_port,
     REQ_set_process_dpi_awareness,
+    REQ_get_file_users,
     REQ_NB_REQUESTS
 };
 
@@ -6975,6 +6991,7 @@ union generic_request
     struct d3dkmt_sync_signal_request d3dkmt_sync_signal_request;
     struct alpc_create_port_request alpc_create_port_request;
     struct set_process_dpi_awareness_request set_process_dpi_awareness_request;
+    struct get_file_users_request get_file_users_request;
 };
 union generic_reply
 {
@@ -7291,8 +7308,9 @@ union generic_reply
     struct d3dkmt_sync_signal_reply d3dkmt_sync_signal_reply;
     struct alpc_create_port_reply alpc_create_port_reply;
     struct set_process_dpi_awareness_reply set_process_dpi_awareness_reply;
+    struct get_file_users_reply get_file_users_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 998
+#define SERVER_PROTOCOL_VERSION 999
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
