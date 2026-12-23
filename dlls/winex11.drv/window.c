@@ -2115,6 +2115,24 @@ static BOOL window_is_iconic_not_minimized( struct x11drv_win_data *data )
            is_net_supported( x11drv_atom(_NET_WM_STATE_HIDDEN) );
 }
 
+/* A full-screen window is activated when it is mapped even if it was shown without activation, for games
+ * that rely on it.  Not so a popup of the application in the foreground, such as a menu drawn in a window
+ * of the size of the screen: on Windows the main window keeps the activation when the popup is shown with
+ * SW_SHOWNOACTIVATE (issue 752).  Such a popup has an owner or is a tool window; the full-screen window of
+ * a game is neither. */
+static BOOL is_noactivate_popup( HWND hwnd, HWND foreground )
+{
+    DWORD pid = 0, fg_pid = 0;
+
+    if ((NtUserGetWindowLongW( hwnd, GWL_STYLE ) & (WS_POPUP | WS_CHILD)) != WS_POPUP) return FALSE;
+    if (!NtUserGetWindowRelative( hwnd, GW_OWNER ) &&
+        !(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return FALSE;
+    if (!foreground) return FALSE;
+    NtUserGetWindowThread( hwnd, &pid );
+    NtUserGetWindowThread( foreground, &fg_pid );
+    return pid && pid == fg_pid;
+}
+
 static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
 {
     UINT old_state = data->pending_state.wm_state;
@@ -2176,7 +2194,8 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
     {
         /* try forcing activation if the window is supposed to be foreground or if it is fullscreen */
         BOOL allow_focus;
-        if (data->hwnd == foreground || data->is_fullscreen) activate = TRUE;
+        if (data->hwnd == foreground || (data->is_fullscreen && !is_noactivate_popup( data->hwnd, foreground )))
+            activate = TRUE;
         allow_focus = activate;
         /* A window that is not the foreground window is mapped with _NET_WM_USER_TIME 0,
          * the freedesktop hint not to focus it on map.  The TApplication window of a Delphi
