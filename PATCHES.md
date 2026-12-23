@@ -1399,6 +1399,15 @@ This is the recommended branch. What it changes, by subsystem:
   is complete now. `GetDesc()` returns 8, `CheckMultisampleQualityLevels()` still reports what the
   driver has. A driver with 8 samples (NVIDIA) is not affected. The d3d11 and d3d10core tests
   have the same failures as before on llvmpipe (issue 780)
+- **hidparse.sys**: a HID device whose report descriptor lists 32 or more single usages in the first
+  input, output or feature item is no longer refused. The array for them grew once, to 32
+  entries, and the list of one item ended at 255, so the device did not appear at all. Of 18
+  synthetic descriptors with 1 to 5000 usages (`projects/hidparse-limits-684`) 12 were handled
+  wrongly before and none is now: up to 629 usages every value lands in its own place, and from 630 on,
+  where the 16-bit size of the preparsed data ends, the descriptor is refused. Before, one with
+  1000 usages in small items was accepted with its size cut off to 38524 bytes. The HID driver
+  test of dinput passes. The report comes from dguedry/vstenv (Komplete Kontrol S88 MK1, 264
+  usages in one item); not tested with the device (issue 684)
 - **win32u**: `ShowWindowAsync()` returns TRUE for a window of the calling thread. Wine
   shows such a window directly and returned whether it had been visible before, so a
   hidden window gave FALSE although it was shown; the return value tells whether the
