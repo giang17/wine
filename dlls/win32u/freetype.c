@@ -1551,8 +1551,6 @@ static int calc_ppem_for_height(FT_Face ft_face, int height)
     pOS2 = pFT_Get_Sfnt_Table(ft_face, ft_sfnt_os2);
     pHori = pFT_Get_Sfnt_Table(ft_face, ft_sfnt_hhea);
 
-    if(height == 0) height = 16;
-
     /* Calc. height of EM square:
      *
      * For +ve lfHeight we have
@@ -2078,9 +2076,12 @@ static BOOL freetype_load_font( struct gdi_font *font )
 
     if (font->scalable)
     {
+        /* the default is an em height of 16 pixels, whatever the mapping mode */
+        int lf_height = font->lf.lfHeight ? font->lf.lfHeight : -16;
+
         /* load the VDMX table if we have one */
-        font->ppem = load_VDMX( font, font->lf.lfHeight );
-        if (font->ppem == 0) font->ppem = calc_ppem_for_height( ft_face, font->lf.lfHeight );
+        font->ppem = load_VDMX( font, lf_height );
+        if (font->ppem == 0) font->ppem = calc_ppem_for_height( ft_face, lf_height );
         TRACE( "height %d => ppem %d\n", font->lf.lfHeight, font->ppem );
         height = font->ppem;
         font->ttc_item_offset = get_ttc_offset( ft_face, font->face_index );
