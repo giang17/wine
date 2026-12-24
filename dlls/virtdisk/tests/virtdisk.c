@@ -134,7 +134,7 @@ static void test_iso_image(void)
     ok(ret == ERROR_INVALID_PARAMETER, "Expected ERROR_INVALID_PARAMETER, got %ld\n", ret);
     ret = pOpenVirtualDisk(&stgtype, name, read_access, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, &param, &handle);
     ok(ret == ERROR_INVALID_PARAMETER, "Expected ERROR_INVALID_PARAMETER, got %ld\n", ret);
-    param.Version = OPEN_VIRTUAL_DISK_VERSION_UNSCPECIFIED;
+    param.Version = OPEN_VIRTUAL_DISK_VERSION_UNSPECIFIED;
     ret = pOpenVirtualDisk(&stgtype, name, read_access, OPEN_VIRTUAL_DISK_FLAG_NONE, &param, &handle);
     ok(ret == ERROR_INVALID_PARAMETER, "Expected ERROR_INVALID_PARAMETER, got %ld\n", ret);
     param.Version = OPEN_VIRTUAL_DISK_VERSION_2;
