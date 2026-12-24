@@ -2088,8 +2088,10 @@ This is the recommended branch. What it changes, by subsystem:
   `OPEN_VIRTUAL_DISK_VERSION_UNSPECIFIED`, Wine 11.17). On the 12.0 branch the device of a CD volume
   opens its Unix device since Wine 11.18, which the user cannot read for a loop device; the device of
   an attached image opens the image file there, and 126 of the 133 lines are as on Windows
-  (`GetFileType()` of the handle of the virtual disk is 1 instead of 0). Not tested with an installation
-  through Native Access (issue 735)
+  (`GetFileType()` of the handle of the virtual disk is 1 instead of 0). The setup of that image, run
+  from the attached drive with `/s`, ends with exit code 100 after 2.1 s and installs the same 392
+  files (64.0 MB) as from the files extracted with 7-Zip; started without the hidden library package it
+  had installed nothing after 301 s. Not tested with an installation through Native Access (issue 735)
 - **win32u**: GDI text of an application that leaves the font height at 0 has the size it has on Windows. The
   default was a cell height of 16 pixels, on Windows it is an em height of 16: Segoe UI came out 16
   pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
