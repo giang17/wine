@@ -1008,7 +1008,30 @@ This is the recommended branch. What it changes, by subsystem:
   `DisplayVersion`, see the wine.inf entry). The five others: a date from
   `Get-CimInstance`, which PowerShell writes in the format of the locale (left out, exit
   code 1), and four calls with a class that does not exist, which `wbemprox` answers with
-  an empty result, so no error is written (issue 717)
+  an empty result, so no error is written (issue 717). A script with parameters, functions
+  or control flow is no longer taken line by line: it is parsed as a whole and carried out
+  by an interpreter if every command, parameter, member and type in it is one the
+  interpreter has, and left to the subset above otherwise. The interpreter binds the
+  arguments behind `-File <script>` to `param()` by position and name, runs functions,
+  `if`/`elseif`/`else`, `while`, `foreach`, `switch`, `try`/`catch`/`finally`, `throw`,
+  `return` and `exit`, follows `$ErrorActionPreference` and `-ErrorAction`, and has the
+  commands installers use on services (`Get-Service` with `.Status`, `.Start()`, `.Stop()`
+  and `.WaitForStatus()`, `New-Service`, `Start-Service`, `Stop-Service`,
+  `Restart-Service`, `Get-CimInstance Win32_Service`, `Invoke-CimMethod` with `Change`),
+  on processes (`Get-Process`, `Stop-Process`, `Wait-Process`, `Start-Process`), on files
+  (`Test-Path`, `New-Item`, `Remove-Item`, `Join-Path`, `Split-Path`) and for programs
+  (`& <exe>` and by name, with `$LASTEXITCODE`, `2>$null` and `| Out-Null`). The Installer
+  Helper of Softube Central 3.1.0 runs `powershell.exe -File service.ps1 stop` before it
+  installs; the subset did not pass the argument on, skipped 45 statements of the 88-line
+  script and returned 1, the helper showed "The Installer Helper could not be stopped
+  (error 1)", and Softube Central was not installed. The setup now completes: `stop`
+  returns 0, `pace-running` 1, the helper installs PACE License Support, and `start <exe>`
+  registers the `SoftubeInstallerDaemon` service and starts it. 73 of 73 calls (script
+  parameters, control flow, error handling, expressions, programs, files, a test service
+  that is created, started, stopped, changed and removed, and Softube's script without a
+  service) match PowerShell 5.1 on Windows 10 22H2 in exit code, in stdout and in whether
+  stderr is empty, 64- and 32-bit; 2 of 73 did before. The 21 and 69 calls of the two
+  references above give the same results as before (issue 695, giang17/wine issue 50)
 - **taskkill**: `/t` takes a process for the parent only if it was not created after the
   child. A process keeps the ID of a parent that has exited, and Wine hands freed IDs out
   again: Waves Central was started by process 0020, which exited, and 0020 later went to
