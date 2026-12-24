@@ -1715,9 +1715,12 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
 /* Paint the non-client area for windows */
 static void nc_paint( HWND hwnd, HRGN clip )
 {
+    /* set by DwmSetWindowAttribute( DWMWA_USE_IMMERSIVE_DARK_MODE ) in dwmapi */
+    static const WCHAR dark_modeW[] =
+        {'_','_','w','i','n','e','_','d','w','m','_','d','a','r','k','_','m','o','d','e',0};
     HDC hdc;
-    RECT rfuzz, rect, clip_rect;
-    BOOL active;
+    RECT rfuzz, rect, clip_rect, window_rect;
+    BOOL active, dark_frame;
     WND *win;
     DWORD style, ex_style;
     WORD flags;
@@ -1759,12 +1762,37 @@ static void nc_paint( HWND hwnd, HRGN clip )
 
     NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_WINDOWFRAME ));
 
-    if (has_static_outer_frame( ex_style ))
-        draw_rect_edge( hdc, &rect, BDR_SUNKENOUTER, BF_RECT | BF_ADJUST, 1 );
-    else if (has_big_frame( style, ex_style ))
-        draw_rect_edge( hdc, &rect, EDGE_RAISED, BF_RECT | BF_ADJUST, 1 );
+    /* A captioned window whose client starts above the caption draws its own title bar, and
+     * get_visible_rect() shows it without a window manager frame.  What its WM_NCCALCSIZE
+     * leaves of the standard frame is the sizing border, which is drawn here.  If the
+     * application asked DWM for a dark frame (DwmSetWindowAttribute, Chromium and Electron do),
+     * the border gets the colour of a dark title bar instead of the light 3D frame, which
+     * stood out on three sides of a dark window (Softube Central). */
+    get_window_rect_rel( hwnd, COORDS_SCREEN, &window_rect, get_thread_dpi() );
+    dark_frame = (style & WS_CAPTION) == WS_CAPTION && !(style & WS_CHILD) &&
+                 rectClient.top - window_rect.top < get_system_metrics( SM_CYCAPTION ) &&
+                 NtUserGetProp( hwnd, dark_modeW );
 
-    draw_nc_frame( hdc, &rect, active, style, ex_style );
+    if (dark_frame)
+    {
+        HBRUSH brush = NtGdiCreateSolidBrush( RGB(32, 32, 32), NULL );
+        RECT frame = {0};
+
+        fill_rect( hdc, &rect, brush );
+        NtGdiDeleteObjectApp( brush );
+        /* the width of the frame on each side; the top of the adjusted rect has the caption too */
+        adjust_window_rect( &frame, style, FALSE, ex_style & ~WS_EX_CLIENTEDGE, get_thread_dpi() );
+        InflateRect( &rect, frame.left, frame.left );
+    }
+    else
+    {
+        if (has_static_outer_frame( ex_style ))
+            draw_rect_edge( hdc, &rect, BDR_SUNKENOUTER, BF_RECT | BF_ADJUST, 1 );
+        else if (has_big_frame( style, ex_style ))
+            draw_rect_edge( hdc, &rect, EDGE_RAISED, BF_RECT | BF_ADJUST, 1 );
+
+        draw_nc_frame( hdc, &rect, active, style, ex_style );
+    }
 
     if ((style & WS_CAPTION) == WS_CAPTION)
     {
