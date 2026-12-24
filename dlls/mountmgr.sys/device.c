@@ -88,6 +88,7 @@ struct disk_device
     char                 *disk_serial; /* disk serial number */
     struct volume        *volume;      /* associated volume */
     BOOL                  virtual_dvd; /* device of an attached disk image */
+    char                 *image_path;  /* unix path of that image */
 };
 
 struct volume
@@ -686,6 +687,7 @@ static NTSTATUS create_disk_device( enum device_type type, struct disk_device **
         device->symlink.Buffer = NULL;
         device->volume         = volume;
         device->virtual_dvd    = FALSE;
+        device->image_path     = NULL;
 
         if (link_format)
         {
@@ -750,6 +752,7 @@ static void delete_disk_device( struct disk_device *device )
     }
     free( device->unix_device );
     free( device->disk_serial );
+    free( device->image_path );
     RtlFreeUnicodeString( &device->name );
     IoDeleteDevice( device->dev_obj );
 }
@@ -1432,7 +1435,7 @@ BOOL is_cd_image( HANDLE image )
 /* create the volume and, unless no_letter, the drive of a disk image that is mounted on mount_point;
  * udi is a name of our own, the device monitor is not told about the device behind the image */
 NTSTATUS add_virtual_dvd( const char *udi, const char *device, const char *mount_point, const GUID *guid,
-                          HANDLE image, BOOL no_letter, STORAGE_DEVICE_NUMBER *devnum )
+                          HANDLE image, const char *image_path, BOOL no_letter, STORAGE_DEVICE_NUMBER *devnum )
 {
     BYTE superblock[SUPERBLOCK_SIZE];
     struct volume *volume;
@@ -1449,6 +1452,9 @@ NTSTATUS add_virtual_dvd( const char *udi, const char *device, const char *mount
     {
         if (!volume->udi || strcmp( udi, volume->udi )) continue;
         volume->device->virtual_dvd = TRUE;
+        /* the device is opened for raw reads, which come from the image for the same reason */
+        free( volume->device->image_path );
+        volume->device->image_path = image_path ? strdup( image_path ) : NULL;
         /* the loop device is not readable for the user, take the file system from the image */
         type = VOLUME_ReadCDSuperblock( image, superblock );
         if (type == FS_ISO9660 || type == FS_UDF)
@@ -2173,7 +2179,7 @@ static NTSTATUS WINAPI disk_create( DEVICE_OBJECT *device, IRP *irp )
     {
         struct cdrom_open_params params =
         {
-            .unix_device = dev->unix_device,
+            .unix_device = dev->image_path ? dev->image_path : dev->unix_device,
             .access = stack->Parameters.Create.SecurityContext->DesiredAccess,
         };
         if (!(status = MOUNTMGR_CALL( cdrom_open, &params )))

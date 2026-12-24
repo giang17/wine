@@ -121,6 +121,32 @@ static NTSTATUS open_image( UNICODE_STRING *path, HANDLE *image, FILE_ID_INFORMA
     return status;
 }
 
+/* the unix path of an open image; the caller frees it */
+static char *get_image_unix_path( HANDLE image )
+{
+    WINE_FILE_UNIX_NAME_INFORMATION *info;
+    ULONG size = 256;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+    char *path = NULL;
+
+    for (;;)
+    {
+        if (!(info = malloc( size ))) return NULL;
+        status = NtQueryInformationFile( image, &io, info, size, WineFileUnixNameInformation );
+        if (status != STATUS_BUFFER_OVERFLOW) break;
+        size = offsetof( WINE_FILE_UNIX_NAME_INFORMATION, Name[info->Length] );
+        free( info );
+    }
+    if (!status && (path = malloc( info->Length + 1 )))
+    {
+        memcpy( path, info->Name, info->Length );
+        path[info->Length] = 0;
+    }
+    free( info );
+    return path;
+}
+
 static NTSTATUS open_virtual_disk( FILE_OBJECT *file, const struct mountmgr_virtual_disk *input, ULONG insize )
 {
     struct virtual_disk *disk;
@@ -163,6 +189,7 @@ static NTSTATUS attach_virtual_disk( struct virtual_disk *disk, const struct mou
     struct detach_image_params detach_params = { loop };
     struct attachment *attachment;
     FILE_ID_INFORMATION id;
+    char *image_path;
     BOOL no_letter;
     NTSTATUS status;
     HANDLE image;
@@ -201,8 +228,11 @@ static NTSTATUS attach_virtual_disk( struct virtual_disk *disk, const struct mou
     no_letter = (input->flags & (ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST)) != 0;
     if (input->flags & ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST) FIXME( "NO_LOCAL_HOST is taken as NO_DRIVE_LETTER\n" );
 
-    if ((status = add_virtual_dvd( attachment->udi, device, mount_point, &guid, image, no_letter,
-                                   &attachment->devnum )))
+    image_path = get_image_unix_path( image );
+    status = add_virtual_dvd( attachment->udi, device, mount_point, &guid, image, image_path, no_letter,
+                              &attachment->devnum );
+    free( image_path );
+    if (status)
     {
         MOUNTMGR_CALL( detach_image, &detach_params );
         NtClose( image );

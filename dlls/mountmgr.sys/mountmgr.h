@@ -100,7 +100,8 @@ extern NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize,
 extern HANDLE device_op_thread;
 extern BOOL is_cd_image( HANDLE image );
 extern NTSTATUS add_virtual_dvd( const char *udi, const char *device, const char *mount_point, const GUID *guid,
-                                 HANDLE image, BOOL no_letter, STORAGE_DEVICE_NUMBER *devnum );
+                                 HANDLE image, const char *image_path, BOOL no_letter,
+                                 STORAGE_DEVICE_NUMBER *devnum );
 extern void remove_virtual_dvd( const char *udi );
 
 /* virtual disk functions */
