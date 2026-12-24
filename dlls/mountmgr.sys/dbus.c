@@ -1056,6 +1056,41 @@ static BOOL udisks2_get_mount_point( const char *path, char *buffer, ULONG size 
     return ret;
 }
 
+/* Let the kernel remove the loop device when it is unmounted, so that it does not stay behind, with the
+ * image open, when it is unmounted by somebody else or when we do not get to delete it. This is done
+ * after the mount: before, the device would go away as soon as the first reader closes it. */
+static void udisks2_set_autoclear( const char *path )
+{
+    static const char *option = "auth.no_user_interaction";
+    DBusConnection *connection = get_image_connection();
+    DBusMessageIter iter, array, entry, variant;
+    DBusMessage *request, *reply;
+    dbus_bool_t value = TRUE;
+    DBusError error;
+
+    if (!(request = p_dbus_message_new_method_call( "org.freedesktop.UDisks2", path,
+                                                    "org.freedesktop.UDisks2.Loop", "SetAutoclear" )))
+        return;
+    p_dbus_message_iter_init_append( request, &iter );
+    p_dbus_message_iter_append_basic( &iter, DBUS_TYPE_BOOLEAN, &value );
+    p_dbus_message_iter_open_container( &iter, DBUS_TYPE_ARRAY, "{sv}", &array );
+    p_dbus_message_iter_open_container( &array, DBUS_TYPE_DICT_ENTRY, NULL, &entry );
+    p_dbus_message_iter_append_basic( &entry, DBUS_TYPE_STRING, &option );
+    p_dbus_message_iter_open_container( &entry, DBUS_TYPE_VARIANT, "b", &variant );
+    p_dbus_message_iter_append_basic( &variant, DBUS_TYPE_BOOLEAN, &value );
+    p_dbus_message_iter_close_container( &entry, &variant );
+    p_dbus_message_iter_close_container( &array, &entry );
+    p_dbus_message_iter_close_container( &iter, &array );
+    p_dbus_error_init( &error );
+    reply = p_dbus_connection_send_with_reply_and_block( connection, request, UDISKS2_CALL_TIMEOUT, &error );
+    p_dbus_message_unref( request );
+    if (reply) p_dbus_message_unref( reply );
+    else WARN( "SetAutoclear of %s failed: %s: %s\n", debugstr_a(path), debugstr_a(error.name),
+               debugstr_a(error.message) );
+    p_dbus_error_free( &error );
+}
+
+/* with autoclear set the loop device is usually gone when this is called */
 static void udisks2_delete_loop( const char *path )
 {
     DBusError error;
@@ -1063,7 +1098,7 @@ static void udisks2_delete_loop( const char *path )
     p_dbus_error_init( &error );
     if (!udisks2_call( path, "org.freedesktop.UDisks2.Loop", "Delete", "auth.no_user_interaction", NULL,
                        NULL, NULL, &error ))
-        WARN( "failed to delete %s: %s\n", debugstr_a(path), error.message );
+        TRACE( "%s was not deleted: %s\n", debugstr_a(path), debugstr_a(error.message) );
     p_dbus_error_free( &error );
 }
 
@@ -1167,6 +1202,7 @@ NTSTATUS attach_image( void *args )
         goto failed;
     }
     p_dbus_error_free( &error );
+    udisks2_set_autoclear( params->loop );
     TRACE( "attached %s device %s on %s\n", debugstr_a(params->loop), debugstr_a(params->device),
            debugstr_a(params->mount_point) );
     return STATUS_SUCCESS;
