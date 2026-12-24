@@ -133,7 +133,30 @@ HRESULT WINAPI DwmInvalidateIconicBitmaps(HWND hwnd)
  */
 HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attribute, DWORD size)
 {
+    static const WCHAR dark_modeW[] = L"__wine_dwm_dark_mode";
     static BOOL once;
+
+    switch (attributenum)
+    {
+    case DWMWA_USE_IMMERSIVE_DARK_MODE:
+    case 19: /* DWMWA_USE_IMMERSIVE_DARK_MODE before Windows 10 2004 */
+    {
+        BOOL dark, was_dark = GetPropW(hwnd, dark_modeW) != NULL;
+
+        if (!attribute || size < sizeof(BOOL)) return E_INVALIDARG;
+        if (!IsWindow(hwnd)) return E_HANDLE;
+        dark = *(const BOOL *)attribute != 0;
+        TRACE("(%p) dark mode %d\n", hwnd, dark);
+
+        /* There is no compositor that draws the frame.  win32u draws what an application
+         * that brings its own title bar leaves of it, and takes the colour from this. */
+        if (dark == was_dark) return S_OK;
+        if (dark) SetPropW(hwnd, dark_modeW, (HANDLE)1);
+        else RemovePropW(hwnd, dark_modeW);
+        RedrawWindow(hwnd, NULL, 0, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
+        return S_OK;
+    }
+    }
 
     if (!once++) FIXME("(%p, %lx, %p, %lx) stub\n", hwnd, attributenum, attribute, size);
 
