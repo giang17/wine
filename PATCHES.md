@@ -2083,8 +2083,13 @@ This is the recommended branch. What it changes, by subsystem:
   `WM_DEVICECHANGE` broadcast for the new drive is sent from the device thread now: a thread that owns a
   window waited 6.1 s in `AttachVirtualDisk()` for its own window. If the D-Bus system bus cannot be
   reached, `AttachVirtualDisk()` returns `ERROR_CALL_NOT_IMPLEMENTED`; VHD images are not supported. The
-  virtdisk tests pass on Windows 10 and in the fork. Not tested with an installation through Native
-  Access (issue 735)
+  virtdisk tests pass on Windows 10 and in the fork. With it come the backports of `b88f5b1a53d` (the
+  bus types after `BusTypeRAID`, Wine 11.2) and `c36a288fb3b` (the name
+  `OPEN_VIRTUAL_DISK_VERSION_UNSPECIFIED`, Wine 11.17). On the 12.0 branch the device of a CD volume
+  opens its Unix device since Wine 11.18, which the user cannot read for a loop device; the device of
+  an attached image opens the image file there, and 126 of the 133 lines are as on Windows
+  (`GetFileType()` of the handle of the virtual disk is 1 instead of 0). Not tested with an installation
+  through Native Access (issue 735)
 - **win32u**: GDI text of an application that leaves the font height at 0 has the size it has on Windows. The
   default was a cell height of 16 pixels, on Windows it is an em height of 16: Segoe UI came out 16
   pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
