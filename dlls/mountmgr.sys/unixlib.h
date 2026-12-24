@@ -151,6 +151,20 @@ struct ioctl_params
     ULONG *info;
 };
 
+struct attach_image_params
+{
+    HANDLE image;         /* file handle of the disk image */
+    char  *loop;          /* buffers for the id of the loop device, its Unix path and the mount point */
+    char  *device;
+    char  *mount_point;
+    ULONG  size;          /* size of each buffer */
+};
+
+struct detach_image_params
+{
+    const char *loop;
+};
+
 enum mountmgr_funcs
 {
     unix_run_loop,
@@ -173,6 +187,8 @@ enum mountmgr_funcs
     unix_write_credential,
     unix_delete_credential,
     unix_enumerate_credentials,
+    unix_attach_image,
+    unix_detach_image,
     unix_funcs_count
 };
 
@@ -191,3 +207,5 @@ extern NTSTATUS read_credential( void *args );
 extern NTSTATUS write_credential( void *args );
 extern NTSTATUS delete_credential( void *args );
 extern NTSTATUS enumerate_credentials( void *args );
+extern NTSTATUS attach_image( void *args );
+extern NTSTATUS detach_image( void *args );

@@ -13,4 +13,5 @@ SOURCES = \
 	device.c \
 	diskarb.c \
 	mountmgr.c \
-	unixlib.c
+	unixlib.c \
+	vdisk.c
