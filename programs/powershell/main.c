@@ -31,6 +31,8 @@
 
 #include "wine/debug.h"
 
+#include "script.h"
+
 WINE_DEFAULT_DEBUG_CHANNEL(powershell);
 
 /* This is not a PowerShell interpreter.  It runs the small subset that
@@ -60,7 +62,12 @@ WINE_DEFAULT_DEBUG_CHANNEL(powershell);
  * registry key, which applications use to identify the machine and the
  * system: "(Get-CimInstance -Class <class>).<property>" and
  * "Get-ItemProperty <key> | Select-Object -ExpandProperty <value>", each in
- * both spellings, with Get-WmiObject and with Get-ItemPropertyValue. */
+ * both spellings, with Get-WmiObject and with Get-ItemPropertyValue.
+ *
+ * A script with parameters, functions, control flow or commands this file
+ * does not have is not taken line by line: parse.c, eval.c and cmdlets.c
+ * carry it out as a whole if they know everything in it (run_interpreter()),
+ * and only what they refuse comes here. */
 
 /* The PowerShell that ships with Windows 10 22H2 (19045.6456). */
 static const LONG ps_version[4] = { 5, 1, 19041, 6456 };
@@ -459,7 +466,7 @@ static BOOL parse_expression( const WCHAR *text, struct value *v )
     return !*p;
 }
 
-static void write_output( const WCHAR *text )
+void write_output( const WCHAR *text )
 {
     HANDLE out = GetStdHandle( STD_OUTPUT_HANDLE );
     DWORD mode, written, len = wcslen( text );
@@ -899,7 +906,7 @@ static enum query_status wmi_property( int argc, WCHAR *argv[], const WCHAR *pro
 
 /* The key behind a path of the registry provider: the drives HKLM: and HKCU:,
  * or a root key by name after "Registry::". */
-static LSTATUS open_registry_path( const WCHAR *path, HKEY *key )
+LSTATUS open_registry_path( const WCHAR *path, HKEY *key )
 {
     static const struct
     {
@@ -1386,7 +1393,7 @@ static WCHAR *read_script( const WCHAR *path )
 int __cdecl wmain(int argc, WCHAR *argv[])
 {
     struct script script = { 0 };
-    int i;
+    int i, code;
 
     WINE_FIXME("stub.\n");
     for (i = 0; i < argc; i++)
@@ -1431,7 +1438,10 @@ int __cdecl wmain(int argc, WCHAR *argv[])
                 run_command( &script, argc - i - 1, argv + i + 1 );
             /* Inline form: the whole script sits in one argument. */
             else
+            {
+                if (run_interpreter( argv[i + 1], NULL, 0, NULL, FALSE, &code )) return code;
                 run_script( &script, argv[i + 1] );
+            }
             return script_result( &script );
         }
         if (!wcsicmp( argv[i], L"-File" ) && i + 1 < argc)
@@ -1439,6 +1449,11 @@ int __cdecl wmain(int argc, WCHAR *argv[])
             WCHAR *text = read_script( argv[i + 1] );
 
             if (!text) return 1;
+            if (run_interpreter( text, argv[i + 1], argc - i - 2, argv + i + 2, TRUE, &code ))
+            {
+                free( text );
+                return code;
+            }
             run_script( &script, text );
             free( text );
             return script_result( &script );
@@ -1459,6 +1474,11 @@ int __cdecl wmain(int argc, WCHAR *argv[])
             {
                 if (j > i) wcscat( text, L" " );
                 wcscat( text, argv[j] );
+            }
+            if (run_interpreter( text, NULL, 0, NULL, FALSE, &code ))
+            {
+                free( text );
+                return code;
             }
             run_script( &script, text );
             free( text );
