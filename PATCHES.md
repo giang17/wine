@@ -2095,7 +2095,11 @@ This is the recommended branch. What it changes, by subsystem:
   files (64.0 MB) as from the files extracted with 7-Zip; started without the hidden library package it
   had installed nothing after 301 s. The loop device has autoclear set once it is mounted, so it goes
   away with the unmount also when Wine ends while an image is attached and the image is unmounted by
-  hand later. Not tested with an installation through Native Access (issue 735)
+  hand later. An installation through Native Access with daemon 1.33.1, of the product that is
+  delivered as `Native_Browser_Preview_Library.iso` (8.5 GB, UDF): the daemon starts the setup on the
+  attached image 88 ms after the download has ended, the setup ends with exit code 100 after 103 s
+  with 116462 files (8.6 GB) installed, and the image is detached; no mount, loop device or drive
+  letter is left (issue 735)
 - **win32u**: GDI text of an application that leaves the font height at 0 has the size it has on Windows. The
   default was a cell height of 16 pixels, on Windows it is an em height of 16: Segoe UI came out 16
   pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
