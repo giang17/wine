@@ -1697,6 +1697,23 @@ This is the recommended branch. What it changes, by subsystem:
   tool windows. The window manager places the maximised undecorated window on the work
   area, so an application frame that `WM_NCCALCSIZE` keeps at the edge is on screen there
   (4 px for `ncfull.c`), where Windows keeps it off screen.
+- **dwmapi / win32u**: the sizing border that a window with its own title bar keeps is
+  drawn dark when the application asked for a dark frame.
+  `DwmSetWindowAttribute( DWMWA_USE_IMMERSIVE_DARK_MODE )` (also the value 19 of older
+  Windows 10 builds) was a stub; it now records the request at the window, and `nc_paint()`
+  fills what is left of the frame of a captioned window whose client starts above the
+  caption with the colour of a dark title bar (`#202020`) instead of the light 3D frame.
+  Softube Central 3.1.0 (Electron) drops its caption in `WM_NCCALCSIZE` and keeps a 4 px
+  sizing border on the left, right and bottom; the window has no window manager frame
+  (see the two entries above), so that border was Wine's classic frame and stood out on
+  three sides of a dark window (`D4D0C8 FFFFFF D4D0C8 D4D0C8` from the left edge), with
+  nothing at the top. Chromium takes the request from the Windows app theme: with
+  `AppsUseLightTheme` = 0 under `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+  Softube Central sets the attribute to 1 and its border is `202020` on all three sides;
+  in a prefix without that value it sets 0 and the border is as before. A test window of
+  that kind (`ncdark.c`): light frame without the attribute, `202020` with it, the light
+  frame again after TRUE and then FALSE; a standard captioned window that sets the
+  attribute keeps its window manager frame (decorations `0x7a`) (issue 786)
 - **winex11**: dragging the caption of a maximised window restores it under the pointer
   and moves it (vatSys ASD title strip, giang17/wine issue 26, issue 547). The driver
   refused `SC_MOVE` for every maximised window and `DefWindowProc`'s own move loop returns
