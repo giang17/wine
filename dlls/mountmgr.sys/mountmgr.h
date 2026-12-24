@@ -97,6 +97,16 @@ extern NTSTATUS add_dos_device( int letter, const char *udi, const char *device,
 extern NTSTATUS remove_dos_device( int letter, const char *udi );
 extern NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize,
                                   IO_STATUS_BLOCK *iosb );
+extern HANDLE device_op_thread;
+extern BOOL is_cd_image( HANDLE image );
+extern NTSTATUS add_virtual_dvd( const char *udi, const char *device, const char *mount_point, const GUID *guid,
+                                 HANDLE image, BOOL no_letter, STORAGE_DEVICE_NUMBER *devnum );
+extern void remove_virtual_dvd( const char *udi );
+
+/* virtual disk functions */
+
+extern NTSTATUS virtual_disk_ioctl( IRP *irp );
+extern void virtual_disk_close( FILE_OBJECT *file );
 
 /* mount point functions */
 

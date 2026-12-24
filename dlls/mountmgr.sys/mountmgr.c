@@ -494,6 +494,12 @@ static NTSTATUS WINAPI mountmgr_ioctl( DEVICE_OBJECT *device, IRP *irp )
             return (irp->IoStatus.Status = STATUS_PENDING);
         status = STATUS_NO_MEMORY;
         break;
+    case IOCTL_MOUNTMGR_OPEN_VIRTUAL_DISK:
+    case IOCTL_MOUNTMGR_ATTACH_VIRTUAL_DISK:
+    case IOCTL_MOUNTMGR_DETACH_VIRTUAL_DISK:
+    case IOCTL_MOUNTMGR_QUERY_VIRTUAL_DISK:
+        if ((status = virtual_disk_ioctl( irp )) == STATUS_PENDING) return status;
+        break;
     case IOCTL_MOUNTMGR_READ_CREDENTIAL:
         if (irpsp->Parameters.DeviceIoControl.InputBufferLength >= sizeof(struct mountmgr_credential))
         {
@@ -552,7 +558,20 @@ static NTSTATUS WINAPI mountmgr_ioctl( DEVICE_OBJECT *device, IRP *irp )
     return status;
 }
 
-static DWORD WINAPI device_op_thread( void *arg )
+/* handler for the last close of a handle to the mount manager device */
+static NTSTATUS WINAPI mountmgr_close( DEVICE_OBJECT *device, IRP *irp )
+{
+    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+
+    if (irpsp->FileObject && irpsp->FileObject->FsContext) virtual_disk_close( irpsp->FileObject );
+    irp->IoStatus.Status = STATUS_SUCCESS;
+    IoCompleteRequest( irp, IO_NO_INCREMENT );
+    return STATUS_SUCCESS;
+}
+
+HANDLE device_op_thread = 0;  /* thread that handles the device changes */
+
+static DWORD WINAPI device_op_thread_proc( void *arg )
 {
     for (;;) SleepEx( INFINITE, TRUE );  /* wait for APCs */
     return 0;
@@ -594,6 +613,7 @@ NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
 
     driver->MajorFunction[IRP_MJ_CREATE] = mountmgr_create;
     driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = mountmgr_ioctl;
+    driver->MajorFunction[IRP_MJ_CLOSE] = mountmgr_close;
 
     if (!(status = IoCreateDevice( driver, 0, &device_mount_point_manager, 0, 0, FALSE, &device )))
         status = IoCreateSymbolicLink( &object_mount_point_manager, &device_mount_point_manager );
@@ -612,7 +632,8 @@ NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
 
     status = IoCreateDriver( &driver_harddisk, disk_driver_entry );
 
-    thread = CreateThread( NULL, 0, device_op_thread, NULL, 0, NULL );
+    thread = CreateThread( NULL, 0, device_op_thread_proc, NULL, 0, NULL );
+    device_op_thread = thread;
     CloseHandle( CreateThread( NULL, 0, run_loop_thread, thread, 0, NULL ));
 
 #ifdef _WIN64

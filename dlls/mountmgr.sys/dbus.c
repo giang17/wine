@@ -28,6 +28,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -41,6 +44,8 @@
 #include "dhcpcsdk.h"
 #include "unixlib.h"
 
+#include "wine/server.h"
+#include "wine/list.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mountmgr);
@@ -68,12 +73,14 @@ WINE_DEFAULT_DEBUG_CHANNEL(mountmgr);
     DO_FUNC(dbus_message_get_type); \
     DO_FUNC(dbus_message_is_signal); \
     DO_FUNC(dbus_message_iter_append_basic); \
+    DO_FUNC(dbus_message_iter_close_container); \
     DO_FUNC(dbus_message_iter_get_arg_type); \
     DO_FUNC(dbus_message_iter_get_basic); \
     DO_FUNC(dbus_message_iter_get_fixed_array); \
     DO_FUNC(dbus_message_iter_init); \
     DO_FUNC(dbus_message_iter_init_append); \
     DO_FUNC(dbus_message_iter_next); \
+    DO_FUNC(dbus_message_iter_open_container); \
     DO_FUNC(dbus_message_iter_recurse); \
     DO_FUNC(dbus_message_new_method_call); \
     DO_FUNC(dbus_message_unref)
@@ -88,6 +95,76 @@ static DBusConnection *connection;
 static inline int starts_with( const char *str, const char *prefix )
 {
     return !strncmp( str, prefix, strlen(prefix) );
+}
+
+/* Loop devices that AttachVirtualDisk() has set up. The volume and the drive of an attached image are
+ * created by the caller, so the device monitor must not add or remove devices for them. That also holds
+ * for the signals that arrive after the image is detached, which may meet a new loop device of the same
+ * name. The mutex is held while a loop device is set up, so that the monitor does not see the device
+ * before it is listed here. */
+struct image_loop
+{
+    struct list entry;
+    BOOL        attached;
+    time_t      detached;  /* when it was detached */
+    char        path[1];   /* UDisks2 object path */
+};
+
+#define IMAGE_LOOP_LINGER 10  /* seconds for which signals about a detached loop device are ignored */
+
+static struct list image_loops = LIST_INIT( image_loops );
+static pthread_mutex_t image_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static time_t monotonic_seconds(void)
+{
+    struct timespec ts;
+
+    clock_gettime( CLOCK_MONOTONIC, &ts );
+    return ts.tv_sec;
+}
+
+/* image_mutex must be held */
+static struct image_loop *find_image_loop( const char *path )
+{
+    struct image_loop *loop, *next, *ret = NULL;
+    time_t now = monotonic_seconds();
+
+    LIST_FOR_EACH_ENTRY_SAFE( loop, next, &image_loops, struct image_loop, entry )
+    {
+        if (!loop->attached && now - loop->detached > IMAGE_LOOP_LINGER)
+        {
+            list_remove( &loop->entry );
+            free( loop );
+        }
+        else if (!strcmp( loop->path, path )) ret = loop;
+    }
+    return ret;
+}
+
+/* whether the device monitor has to leave a device alone */
+static BOOL is_image_loop( const char *path )
+{
+    BOOL ret;
+
+    pthread_mutex_lock( &image_mutex );
+    ret = find_image_loop( path ) != NULL;
+    pthread_mutex_unlock( &image_mutex );
+    return ret;
+}
+
+/* image_mutex must be held */
+static void set_image_loop( const char *path, BOOL attached )
+{
+    struct image_loop *loop = find_image_loop( path );
+
+    if (!loop)
+    {
+        if (!attached || !(loop = malloc( offsetof( struct image_loop, path[strlen( path ) + 1] ) ))) return;
+        strcpy( loop->path, path );
+        list_add_tail( &image_loops, &loop->entry );
+    }
+    loop->attached = attached;
+    loop->detached = monotonic_seconds();
 }
 
 static GUID *parse_uuid( GUID *guid, const char *str )
@@ -478,6 +555,7 @@ static BOOL udisks2_add_devices( const char *changed )
         {
             if (!starts_with( udi, "/org/freedesktop/UDisks2/block_devices/" )) continue;
             if (changed && strcmp( changed, udi )) continue;
+            if (is_image_loop( udi )) continue;
             udisks2_add_device( udi, &dict, &block );
         }
     }
@@ -520,7 +598,7 @@ static DBusHandlerResult udisks_filter( DBusConnection *ctx, DBusMessage *msg, v
     else if (p_dbus_message_is_signal( msg, "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved" ) &&
              p_dbus_message_get_args( msg, &error, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID ))
     {
-        udisks_removed_device( path );
+        if (!is_image_loop( path )) udisks_removed_device( path );
     }
     else if (p_dbus_message_is_signal( msg, "org.freedesktop.DBus.Properties", "PropertiesChanged" ))
     {
@@ -837,11 +915,319 @@ NTSTATUS dhcp_request( void *args )
 }
 #endif
 
+/* Disk images are attached through UDisks2: a read-only loop device for the file, and its file system
+ * mounted where UDisks2 mounts removable media. Both are allowed to the user of an active local session
+ * without a password. The calls block, so they have a connection of their own. */
+
+#define UDISKS2_CALL_TIMEOUT 30000
+
+static DBusConnection *image_connection;
+
+static DBusConnection *get_image_connection(void)
+{
+    if (!image_connection)
+    {
+        DBusError error;
+
+        if (!load_dbus_functions()) return NULL;
+        p_dbus_error_init( &error );
+        if (!(image_connection = p_dbus_bus_get_private( DBUS_BUS_SYSTEM, &error )))
+        {
+            WARN( "failed to get system dbus connection: %s\n", error.message );
+            p_dbus_error_free( &error );
+        }
+    }
+    return image_connection;
+}
+
+/* append a dictionary of options: up to two that are TRUE, and the mount options if any */
+static void udisks2_append_options( DBusMessageIter *iter, const char *option1, const char *option2,
+                                    const char *mount_options )
+{
+    static const char *options_key = "options";
+    const char *options[] = { option1, option2 };
+    DBusMessageIter array, entry, variant;
+    dbus_bool_t value = TRUE;
+    unsigned int i;
+
+    p_dbus_message_iter_open_container( iter, DBUS_TYPE_ARRAY, "{sv}", &array );
+    for (i = 0; i < ARRAY_SIZE(options); i++)
+    {
+        if (!options[i]) continue;
+        p_dbus_message_iter_open_container( &array, DBUS_TYPE_DICT_ENTRY, NULL, &entry );
+        p_dbus_message_iter_append_basic( &entry, DBUS_TYPE_STRING, &options[i] );
+        p_dbus_message_iter_open_container( &entry, DBUS_TYPE_VARIANT, "b", &variant );
+        p_dbus_message_iter_append_basic( &variant, DBUS_TYPE_BOOLEAN, &value );
+        p_dbus_message_iter_close_container( &entry, &variant );
+        p_dbus_message_iter_close_container( &array, &entry );
+    }
+    if (mount_options)
+    {
+        p_dbus_message_iter_open_container( &array, DBUS_TYPE_DICT_ENTRY, NULL, &entry );
+        p_dbus_message_iter_append_basic( &entry, DBUS_TYPE_STRING, &options_key );
+        p_dbus_message_iter_open_container( &entry, DBUS_TYPE_VARIANT, "s", &variant );
+        p_dbus_message_iter_append_basic( &variant, DBUS_TYPE_STRING, &mount_options );
+        p_dbus_message_iter_close_container( &entry, &variant );
+        p_dbus_message_iter_close_container( &array, &entry );
+    }
+    p_dbus_message_iter_close_container( iter, &array );
+}
+
+/* call a UDisks2 method that takes options only; with a reply, the caller frees it */
+static BOOL udisks2_call( const char *path, const char *iface, const char *method, const char *option1,
+                          const char *option2, const char *mount_options, DBusMessage **ret_reply,
+                          DBusError *error )
+{
+    DBusConnection *connection = get_image_connection();
+    DBusMessage *request, *reply;
+    DBusMessageIter iter;
+
+    if (ret_reply) *ret_reply = NULL;
+    if (!(request = p_dbus_message_new_method_call( "org.freedesktop.UDisks2", path, iface, method )))
+        return FALSE;
+    p_dbus_message_iter_init_append( request, &iter );
+    udisks2_append_options( &iter, option1, option2, mount_options );
+    reply = p_dbus_connection_send_with_reply_and_block( connection, request, UDISKS2_CALL_TIMEOUT, error );
+    p_dbus_message_unref( request );
+    if (!reply) return FALSE;
+    if (ret_reply) *ret_reply = reply;
+    else p_dbus_message_unref( reply );
+    return TRUE;
+}
+
+static BOOL copy_reply_string( DBusMessage *reply, int type, char *buffer, ULONG size )
+{
+    DBusMessageIter iter;
+    const char *str = NULL;
+
+    p_dbus_message_iter_init( reply, &iter );
+    if (p_dbus_message_iter_get_arg_type( &iter ) == type) p_dbus_message_iter_get_basic( &iter, &str );
+    if (!str || strlen( str ) >= size) return FALSE;
+    strcpy( buffer, str );
+    return TRUE;
+}
+
+/* the first mount point of a block device, for a file system that something else mounted first */
+static BOOL udisks2_get_mount_point( const char *path, char *buffer, ULONG size )
+{
+    static const char *iface = "org.freedesktop.UDisks2.Filesystem";
+    static const char *property = "MountPoints";
+    DBusConnection *connection = get_image_connection();
+    DBusMessageIter iter, variant, paths, string;
+    DBusMessage *request, *reply;
+    const char *mount_point = NULL;
+    DBusError error;
+    BOOL ret = FALSE;
+
+    if (!(request = p_dbus_message_new_method_call( "org.freedesktop.UDisks2", path,
+                                                    "org.freedesktop.DBus.Properties", "Get" )))
+        return FALSE;
+    p_dbus_message_iter_init_append( request, &iter );
+    p_dbus_message_iter_append_basic( &iter, DBUS_TYPE_STRING, &iface );
+    p_dbus_message_iter_append_basic( &iter, DBUS_TYPE_STRING, &property );
+    p_dbus_error_init( &error );
+    reply = p_dbus_connection_send_with_reply_and_block( connection, request, UDISKS2_CALL_TIMEOUT, &error );
+    p_dbus_message_unref( request );
+    p_dbus_error_free( &error );
+    if (!reply) return FALSE;
+
+    p_dbus_message_iter_init( reply, &iter );
+    if (p_dbus_message_iter_get_arg_type( &iter ) == DBUS_TYPE_VARIANT)
+    {
+        p_dbus_message_iter_recurse( &iter, &variant );
+        if (p_dbus_message_iter_get_arg_type( &variant ) == DBUS_TYPE_ARRAY)
+        {
+            p_dbus_message_iter_recurse( &variant, &paths );
+            if (p_dbus_message_iter_get_arg_type( &paths ) == DBUS_TYPE_ARRAY)
+            {
+                int len;
+
+                p_dbus_message_iter_recurse( &paths, &string );
+                p_dbus_message_iter_get_fixed_array( &string, &mount_point, &len );
+                if (mount_point && len > 0 && len <= size && !mount_point[len - 1])
+                {
+                    memcpy( buffer, mount_point, len );
+                    ret = TRUE;
+                }
+            }
+        }
+    }
+    p_dbus_message_unref( reply );
+    return ret;
+}
+
+static void udisks2_delete_loop( const char *path )
+{
+    DBusError error;
+
+    p_dbus_error_init( &error );
+    if (!udisks2_call( path, "org.freedesktop.UDisks2.Loop", "Delete", "auth.no_user_interaction", NULL,
+                       NULL, NULL, &error ))
+        WARN( "failed to delete %s: %s\n", debugstr_a(path), error.message );
+    p_dbus_error_free( &error );
+}
+
+static NTSTATUS udisks2_error_status( const DBusError *error )
+{
+    if (!error->name) return STATUS_UNSUCCESSFUL;
+    if (starts_with( error->name, "org.freedesktop.UDisks2.Error.NotAuthorized" )) return STATUS_ACCESS_DENIED;
+    if (!strcmp( error->name, "org.freedesktop.DBus.Error.AccessDenied" )) return STATUS_ACCESS_DENIED;
+    /* no UDisks2 on this system */
+    if (!strcmp( error->name, "org.freedesktop.DBus.Error.ServiceUnknown" )) return STATUS_NOT_IMPLEMENTED;
+    if (!strcmp( error->name, "org.freedesktop.DBus.Error.NameHasNoOwner" )) return STATUS_NOT_IMPLEMENTED;
+    return STATUS_UNSUCCESSFUL;
+}
+
+NTSTATUS attach_image( void *args )
+{
+    const struct attach_image_params *params = args;
+    DBusConnection *connection = get_image_connection();
+    DBusMessage *request, *reply;
+    DBusMessageIter iter;
+    /* The installers on the hybrid images of some vendors read files that are marked as hidden, which
+     * Windows lists and the UDF driver of Linux leaves out without this option. UDisks2 allows it for
+     * UDF only. */
+    const char *mount_options = "unhide";
+    DBusError error;
+    NTSTATUS status;
+    const char *name;
+    int fd, retries;
+
+    if (!connection) return STATUS_NOT_IMPLEMENTED;
+    if ((status = wine_server_handle_to_fd( params->image, FILE_READ_DATA, &fd, NULL ))) return status;
+
+    if (!(request = p_dbus_message_new_method_call( "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2/Manager",
+                                                    "org.freedesktop.UDisks2.Manager", "LoopSetup" )))
+    {
+        close( fd );
+        return STATUS_NO_MEMORY;
+    }
+    p_dbus_message_iter_init_append( request, &iter );
+    p_dbus_message_iter_append_basic( &iter, DBUS_TYPE_UNIX_FD, &fd );
+    udisks2_append_options( &iter, "read-only", "auth.no_user_interaction", NULL );
+    p_dbus_error_init( &error );
+    pthread_mutex_lock( &image_mutex );
+    reply = p_dbus_connection_send_with_reply_and_block( connection, request, UDISKS2_CALL_TIMEOUT, &error );
+    p_dbus_message_unref( request );
+    close( fd );
+    if (!reply)
+    {
+        pthread_mutex_unlock( &image_mutex );
+        WARN( "LoopSetup failed: %s: %s\n", debugstr_a(error.name), debugstr_a(error.message) );
+        status = udisks2_error_status( &error );
+        p_dbus_error_free( &error );
+        return status;
+    }
+    if (!copy_reply_string( reply, DBUS_TYPE_OBJECT_PATH, params->loop, params->size ) ||
+        !(name = strrchr( params->loop, '/' )) || strlen( name ) + 5 > params->size)
+    {
+        pthread_mutex_unlock( &image_mutex );
+        p_dbus_message_unref( reply );
+        return STATUS_UNSUCCESSFUL;
+    }
+    set_image_loop( params->loop, TRUE );
+    pthread_mutex_unlock( &image_mutex );
+    p_dbus_message_unref( reply );
+    sprintf( params->device, "/dev%s", name );
+
+    /* the file system of a new loop device shows up a moment after the device */
+    for (retries = 0; ; retries++)
+    {
+        p_dbus_error_free( &error );
+        p_dbus_error_init( &error );
+        if (udisks2_call( params->loop, "org.freedesktop.UDisks2.Filesystem", "Mount", "auth.no_user_interaction",
+                          NULL, mount_options, &reply, &error ))
+        {
+            BOOL ok = copy_reply_string( reply, DBUS_TYPE_STRING, params->mount_point, params->size );
+
+            p_dbus_message_unref( reply );
+            if (ok) break;
+            status = STATUS_UNSUCCESSFUL;
+            goto failed;
+        }
+        if (mount_options && error.name && !strcmp( error.name, "org.freedesktop.UDisks2.Error.OptionNotPermitted" ))
+        {
+            mount_options = NULL;
+            continue;
+        }
+        if (error.name && !strcmp( error.name, "org.freedesktop.UDisks2.Error.AlreadyMounted" ) &&
+            udisks2_get_mount_point( params->loop, params->mount_point, params->size ))
+            break;
+        if (retries < 100 && error.name &&
+            (!strcmp( error.name, "org.freedesktop.DBus.Error.UnknownMethod" ) ||
+             !strcmp( error.name, "org.freedesktop.DBus.Error.UnknownInterface" ) ||
+             !strcmp( error.name, "org.freedesktop.DBus.Error.UnknownObject" )))
+        {
+            usleep( 50000 );
+            continue;
+        }
+        WARN( "Mount of %s failed: %s: %s\n", debugstr_a(params->loop), debugstr_a(error.name),
+              debugstr_a(error.message) );
+        status = udisks2_error_status( &error );
+        goto failed;
+    }
+    p_dbus_error_free( &error );
+    TRACE( "attached %s device %s on %s\n", debugstr_a(params->loop), debugstr_a(params->device),
+           debugstr_a(params->mount_point) );
+    return STATUS_SUCCESS;
+
+failed:
+    p_dbus_error_free( &error );
+    udisks2_delete_loop( params->loop );
+    pthread_mutex_lock( &image_mutex );
+    set_image_loop( params->loop, FALSE );
+    pthread_mutex_unlock( &image_mutex );
+    return status;
+}
+
+NTSTATUS detach_image( void *args )
+{
+    const struct detach_image_params *params = args;
+    DBusError error;
+
+    if (!get_image_connection()) return STATUS_NOT_IMPLEMENTED;
+
+    p_dbus_error_init( &error );
+    if (!udisks2_call( params->loop, "org.freedesktop.UDisks2.Filesystem", "Unmount", "auth.no_user_interaction",
+                       NULL, NULL, NULL, &error ))
+    {
+        /* files that are still open do not keep Windows from detaching */
+        if (error.name && !strcmp( error.name, "org.freedesktop.UDisks2.Error.DeviceBusy" ))
+        {
+            p_dbus_error_free( &error );
+            p_dbus_error_init( &error );
+            if (!udisks2_call( params->loop, "org.freedesktop.UDisks2.Filesystem", "Unmount",
+                               "auth.no_user_interaction", "force", NULL, NULL, &error ))
+                WARN( "forced Unmount of %s failed: %s: %s\n", debugstr_a(params->loop),
+                      debugstr_a(error.name), debugstr_a(error.message) );
+        }
+        else if (!error.name || strcmp( error.name, "org.freedesktop.UDisks2.Error.NotMounted" ))
+            WARN( "Unmount of %s failed: %s: %s\n", debugstr_a(params->loop), debugstr_a(error.name),
+                  debugstr_a(error.message) );
+    }
+    p_dbus_error_free( &error );
+    udisks2_delete_loop( params->loop );
+    pthread_mutex_lock( &image_mutex );
+    set_image_loop( params->loop, FALSE );
+    pthread_mutex_unlock( &image_mutex );
+    return STATUS_SUCCESS;
+}
+
 #else  /* SONAME_LIBDBUS_1 */
 
 void run_dbus_loop(void)
 {
     TRACE( "Skipping, DBUS support not compiled in\n" );
+}
+
+NTSTATUS attach_image( void *args )
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+NTSTATUS detach_image( void *args )
+{
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 #endif  /* SONAME_LIBDBUS_1 */

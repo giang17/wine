@@ -87,6 +87,7 @@ struct disk_device
     char                 *unix_device; /* unix device path */
     char                 *disk_serial; /* disk serial number */
     struct volume        *volume;      /* associated volume */
+    BOOL                  virtual_dvd; /* device of an attached disk image */
 };
 
 struct volume
@@ -135,18 +136,27 @@ static const GUID *get_default_uuid( int letter )
     return &guid;
 }
 
-/* send notification about a change to a given drive */
-static void send_notify( int drive, int code )
+static void CALLBACK notify_apc( ULONG_PTR arg )
 {
     DEV_BROADCAST_VOLUME info;
 
     info.dbcv_size       = sizeof(info);
     info.dbcv_devicetype = DBT_DEVTYP_VOLUME;
     info.dbcv_reserved   = 0;
-    info.dbcv_unitmask   = 1 << drive;
+    info.dbcv_unitmask   = 1 << LOWORD(arg);
     info.dbcv_flags      = DBTF_MEDIA;
     BroadcastSystemMessageW( BSF_FORCEIFHUNG|BSF_QUERY, NULL,
-                             WM_DEVICECHANGE, code, (LPARAM)&info );
+                             WM_DEVICECHANGE, HIWORD(arg), (LPARAM)&info );
+}
+
+/* send notification about a change to a given drive */
+static void send_notify( int drive, int code )
+{
+    /* The broadcast waits for every window, up to seconds for one that does not answer. It is sent from
+     * the thread of the device changes, in their order, so that AttachVirtualDisk() does not wait for the
+     * windows of the very thread that called it. */
+    if (!device_op_thread || !QueueUserAPC( notify_apc, device_op_thread, MAKELONG( drive, code ) ))
+        notify_apc( MAKELONG( drive, code ) );
 }
 
 #define BLOCK_SIZE 2048
@@ -393,7 +403,7 @@ static BOOL UDF_Find_PVD( HANDLE handle, BYTE pvd[] )
 static void VOLUME_GetSuperblockLabel( struct volume *volume, HANDLE handle, const BYTE *superblock )
 {
     const BYTE *label_ptr = NULL;
-    DWORD label_len;
+    DWORD label_len = 0;
     BYTE pvd[BLOCK_SIZE];
 
     switch (volume->fs_type)
@@ -675,6 +685,7 @@ static NTSTATUS create_disk_device( enum device_type type, struct disk_device **
         device->unix_device    = NULL;
         device->symlink.Buffer = NULL;
         device->volume         = volume;
+        device->virtual_dvd    = FALSE;
 
         if (link_format)
         {
@@ -1409,6 +1420,82 @@ NTSTATUS remove_dos_device( int letter, const char *udi )
     return status;
 }
 
+/* check that a file holds an ISO 9660 or UDF file system */
+BOOL is_cd_image( HANDLE image )
+{
+    BYTE superblock[SUPERBLOCK_SIZE];
+    enum fs_type type = VOLUME_ReadCDSuperblock( image, superblock );
+
+    return type == FS_ISO9660 || type == FS_UDF;
+}
+
+/* create the volume and, unless no_letter, the drive of a disk image that is mounted on mount_point;
+ * udi is a name of our own, the device monitor is not told about the device behind the image */
+NTSTATUS add_virtual_dvd( const char *udi, const char *device, const char *mount_point, const GUID *guid,
+                          HANDLE image, BOOL no_letter, STORAGE_DEVICE_NUMBER *devnum )
+{
+    BYTE superblock[SUPERBLOCK_SIZE];
+    struct volume *volume;
+    enum fs_type type;
+    NTSTATUS status;
+
+    if (no_letter) status = add_volume( udi, device, mount_point, DEVICE_CDROM, guid, NULL, NULL, NULL );
+    else status = add_dos_device( -1, udi, device, mount_point, DEVICE_CDROM, guid, NULL, NULL );
+    if (status) return status;
+
+    status = STATUS_NO_SUCH_DEVICE;
+    EnterCriticalSection( &device_section );
+    LIST_FOR_EACH_ENTRY( volume, &volumes_list, struct volume, entry )
+    {
+        if (!volume->udi || strcmp( udi, volume->udi )) continue;
+        volume->device->virtual_dvd = TRUE;
+        /* the loop device is not readable for the user, take the file system from the image */
+        type = VOLUME_ReadCDSuperblock( image, superblock );
+        if (type == FS_ISO9660 || type == FS_UDF)
+        {
+            volume->fs_type = type;
+            volume->label[0] = 0;
+            volume->serial = 0;
+            VOLUME_GetSuperblockLabel( volume, image, superblock );
+            VOLUME_GetSuperblockSerial( volume, image, superblock );
+        }
+        *devnum = volume->device->devnum;
+        status = STATUS_SUCCESS;
+        break;
+    }
+    LeaveCriticalSection( &device_section );
+
+    if (status) remove_virtual_dvd( udi );
+    return status;
+}
+
+/* remove the volume and the drive of a disk image */
+void remove_virtual_dvd( const char *udi )
+{
+    struct dos_drive *drive;
+    int letter = -1;
+
+    EnterCriticalSection( &device_section );
+    LIST_FOR_EACH_ENTRY( drive, &drives_list, struct dos_drive, entry )
+    {
+        if (!drive->volume->udi || strcmp( udi, drive->volume->udi )) continue;
+        letter = drive->drive;
+        break;
+    }
+    LeaveCriticalSection( &device_section );
+
+    if (remove_dos_device( -1, udi )) remove_volume( udi );
+    if (letter != -1)
+    {
+        /* the link to the loop device would keep the letter taken */
+        char dosdev[] = "a::";
+        struct set_dosdev_symlink_params params = { dosdev, NULL };
+
+        dosdev[0] = 'a' + letter;
+        MOUNTMGR_CALL( set_dosdev_symlink, &params );
+    }
+}
+
 static enum mountmgr_fs_type get_mountmgr_fs_type(enum fs_type fs_type)
 {
     switch (fs_type)
@@ -1575,10 +1662,16 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
     {
     case StorageDeviceProperty:
     {
+        /* what Windows 10 reports for an attached ISO image */
+        static const char virtual_dvd_vendor[] = "Msft    ";
+        static const char virtual_dvd_product[] = "Virtual DVD-ROM ";
+        static const char virtual_dvd_revision[] = "1.0 ";
         STORAGE_DEVICE_DESCRIPTOR *descriptor;
         DWORD len = sizeof(*descriptor);
 
-        if (device->disk_serial) len += strlen( device->disk_serial ) + 1;
+        if (device->virtual_dvd)
+            len += sizeof(virtual_dvd_vendor) + sizeof(virtual_dvd_product) + sizeof(virtual_dvd_revision);
+        else if (device->disk_serial) len += strlen( device->disk_serial ) + 1;
 
         if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
             status = STATUS_INVALID_PARAMETER;
@@ -1588,6 +1681,29 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
             descriptor->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
             descriptor->Size = len;
             irp->IoStatus.Information = sizeof(STORAGE_DESCRIPTOR_HEADER);
+            status = STATUS_SUCCESS;
+        }
+        else if (device->virtual_dvd)
+        {
+            char *ptr;
+
+            memset( irp->AssociatedIrp.SystemBuffer, 0, irpsp->Parameters.DeviceIoControl.OutputBufferLength );
+            descriptor = irp->AssociatedIrp.SystemBuffer;
+            descriptor->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
+            descriptor->Size = len;
+            descriptor->DeviceType = SCSI_CDROM_PERIPHERAL;
+            descriptor->RemovableMedia = TRUE;
+            descriptor->BusType = BusTypeFileBackedVirtual;
+            ptr = (char *)(descriptor + 1);
+            descriptor->VendorIdOffset = ptr - (char *)descriptor;
+            memcpy( ptr, virtual_dvd_vendor, sizeof(virtual_dvd_vendor) );
+            ptr += sizeof(virtual_dvd_vendor);
+            descriptor->ProductIdOffset = ptr - (char *)descriptor;
+            memcpy( ptr, virtual_dvd_product, sizeof(virtual_dvd_product) );
+            ptr += sizeof(virtual_dvd_product);
+            descriptor->ProductRevisionOffset = ptr - (char *)descriptor;
+            memcpy( ptr, virtual_dvd_revision, sizeof(virtual_dvd_revision) );
+            irp->IoStatus.Information = len;
             status = STATUS_SUCCESS;
         }
         else

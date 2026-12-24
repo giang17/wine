@@ -137,6 +137,21 @@ struct mountmgr_dhcp_request_params
 
 #define IOCTL_MOUNTMGR_QUERY_SYMBOL_FILE CTL_CODE(MOUNTMGRCONTROLTYPE, 80, METHOD_BUFFERED, FILE_READ_ACCESS)
 
+/* virtual disks: sent on a handle to the mount manager, which becomes the handle of the virtual disk */
+#define IOCTL_MOUNTMGR_OPEN_VIRTUAL_DISK   CTL_CODE(MOUNTMGRCONTROLTYPE, 96, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_MOUNTMGR_ATTACH_VIRTUAL_DISK CTL_CODE(MOUNTMGRCONTROLTYPE, 97, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_MOUNTMGR_DETACH_VIRTUAL_DISK CTL_CODE(MOUNTMGRCONTROLTYPE, 98, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_MOUNTMGR_QUERY_VIRTUAL_DISK  CTL_CODE(MOUNTMGRCONTROLTYPE, 99, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+struct mountmgr_virtual_disk
+{
+    ULONG access;         /* open: VIRTUAL_DISK_ACCESS_* rights of the handle */
+    ULONG flags;          /* attach: ATTACH_VIRTUAL_DISK_FLAG_* */
+    ULONG device_type;    /* query: FILE_DEVICE_* of the attached device */
+    ULONG device_number;  /* query: its number, as in \\.\CDROM<n> */
+    WCHAR path[1];        /* open: full DOS path of the image, null-terminated */
+};
+
 #endif
 
 typedef struct _MOUNTMGR_CREATE_POINT_INPUT
