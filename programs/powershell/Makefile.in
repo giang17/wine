@@ -4,4 +4,7 @@ IMPORTS   = oleaut32 ole32 shell32 advapi32
 EXTRADLLFLAGS = -mconsole -municode
 
 SOURCES = \
-	main.c
+	cmdlets.c \
+	eval.c \
+	main.c \
+	parse.c
