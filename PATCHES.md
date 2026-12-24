@@ -2060,6 +2060,31 @@ This is the recommended branch. What it changes, by subsystem:
   processes and services are never listed; services and `RmAddFilter()` are not supported (issue 677)
 - **ntdll, wineserver**: `NtQueryInformationFile()` answers `FileProcessIdsUsingFileInformation`, the processes
   that have a handle to a file or a view of it (issue 677)
+- **virtdisk, mountmgr.sys**: an ISO image can be attached as a drive. `OpenVirtualDisk()` returned
+  `ERROR_CALL_NOT_IMPLEMENTED`, `AttachVirtualDisk()` and `GetVirtualDiskPhysicalPath()` were stubs.
+  `NTKDaemon.exe` of Native Access mounts the products it downloads as an ISO image with these
+  functions and then looks for the volume whose device has the product name "Virtual DVD-ROM" and the
+  number from `\\.\CDROM<n>`. The image is attached through UDisks2 as a read-only loop device and
+  mounted where removable media go, which the default policy of UDisks2 allows to an active local
+  session without a password; mountmgr creates a CD drive for it that reports the vendor, product and
+  bus type of Windows 10. An attachment ends with `DetachVirtualDisk()` or when its handle is closed,
+  also by the end of the process (gone within 500 ms after a kill), unless it was attached with
+  `ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME`. Measured against Windows 10 22H2
+  (`projects/virtdisk-iso-735`: the call sequence of the daemon, flags, access masks, error codes, two
+  handles on one image): of 133 result lines 127 are the same, 14 were before; a 32-bit caller gives the
+  same lines, and five runs in a row leave no mount, loop device or drive letter behind. The six that
+  differ: Wine reports 221 instead of 110 as the longest file name of a CDFS volume, fewer volume
+  flags and the archive attribute for its files; `ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST` creates a
+  volume without a drive letter where Windows creates none; and Windows keeps an image from being
+  written to or deleted as long as a handle of its virtual disk is open, Wine as long as it is
+  attached. On `Monark.iso` of Native Instruments (UDF 1.50) the drive has the label and all three
+  files of the image; it is mounted with `unhide`, without which the UDF driver of Linux left out the
+  library package, which the image marks as hidden. `AttachVirtualDisk()` takes 63 to 96 ms here. The
+  `WM_DEVICECHANGE` broadcast for the new drive is sent from the device thread now: a thread that owns a
+  window waited 6.1 s in `AttachVirtualDisk()` for its own window. If the D-Bus system bus cannot be
+  reached, `AttachVirtualDisk()` returns `ERROR_CALL_NOT_IMPLEMENTED`; VHD images are not supported. The
+  virtdisk tests pass on Windows 10 and in the fork. Not tested with an installation through Native
+  Access (issue 735)
 - **win32u**: GDI text of an application that leaves the font height at 0 has the size it has on Windows. The
   default was a cell height of 16 pixels, on Windows it is an em height of 16: Segoe UI came out 16
   pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
