@@ -788,8 +788,9 @@ DWORD __cdecl svcctl_ChangeServiceConfigW(
     if (lpDisplayName != NULL)
         new_entry.config.lpDisplayName = (LPWSTR)lpDisplayName;
 
-    err = parse_dependencies((LPCWSTR)lpDependencies, &new_entry);
-    if (err != ERROR_SUCCESS)
+    /* without a list the dependencies stay as they are, an empty one removes them */
+    if (lpDependencies != NULL &&
+        (err = parse_dependencies((LPCWSTR)lpDependencies, &new_entry)) != ERROR_SUCCESS)
     {
         service_unlock(service->service_entry);
         return err;
