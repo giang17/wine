@@ -4142,6 +4142,21 @@ This is the recommended branch. What it changes, by subsystem:
   the constants and structures of the levels 8, 9 and 12 (issue 701). A new service reports a
   preshutdown timeout of 10000 ms like Windows 10 since 1709 instead of the 180000 ms of
   earlier Windows versions (issue 702)
+- **sc**: `sc.exe` prints its results on the standard output and has the `config` command.
+  An error only went to Wine's debug output before, and scripts search for its text: the
+  setup of Avid Cloud Client Services 25.12, which Pro Tools asks for, runs `SC QUERY` for five
+  services, waits for "does not exist" and otherwise tries 30 rounds per service. Its MSI took
+  173 s and takes 2 to 3 s now, and `sc config <service> start= delayed-auto`, which it calls
+  afterwards, takes effect. Lines, exit codes, refused parameters and the state line of a
+  running service follow Windows 10 22H2: 73 of 79 calls match, 1 did before. `create` takes
+  `start= delayed-auto`, a list in `depend=` and `type= interact`, and refuses unknown
+  parameters and values; `queryex` is new. The message itself comes in the language of the
+  system, as on Windows, so the Avid script still waits on a system that is not English. Not
+  there: `qc`, `qdescription`, `qfailure`, a list of all services, a server name, and `tag=`
+  (issue 790)
+- **services**: `ChangeServiceConfig()` without a list of dependencies keeps those the service
+  has. Every other change, such as that of the start type, removed `DependOnService` and
+  `DependOnGroup`; Windows 10 keeps them (issue 790)
 - **services**: when the service manager starts, it waits (up to 5 s) until the named pipes
   that the start triggers of the running auto-start services name exist, before the prefix
   counts as started. Windows starts a service with such a trigger when a client opens the

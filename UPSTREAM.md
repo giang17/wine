@@ -45,6 +45,8 @@ there, or, where it does not or upstream changed the functions involved since
 | d3d11 | `ResolveSubresource()`, `CopyResource()` and `GenerateMips()` dereference a NULL resource or view, which Windows 10 ignores; Guitar Rig 7 crashes at its start on llvmpipe | `4e14bac5ac2` | - |
 | d3d11 | An 8xMSAA texture cannot be created on feature level 11_0 when the driver has only 4 samples (llvmpipe), although the feature level guarantees it; the window of Guitar Rig 7 is black | `d801c0bd735` | - |
 | hidparse.sys | A report descriptor with 32 or more single usages in the first input, output or feature item is refused, and the HID device does not appear; preparsed data above 64 KiB is returned with its size cut off | `c90c048159d` | - |
+| sc | Errors and results go to Wine's debug output instead of the standard output, and `config` is missing; the setup of Avid Cloud Client Services 25.12 stands still for almost three minutes | `40dd297bcfc` | - |
+| services | `ChangeServiceConfig()` without a list of dependencies removes the ones the service has | `471823bf09b` | - |
 | virtdisk | `OpenVirtualDisk()` returns `ERROR_CALL_NOT_IMPLEMENTED`, `AttachVirtualDisk()` and `GetVirtualDiskPhysicalPath()` are stubs; an ISO image cannot be attached as a drive | `9c775434959`, `ec35340eac7` | - |
 | dwrite | The glyph cache dies with its font face, and text layout creates a font face per run; resizing a SynthEdit window for 25 s: 111064 bitmap misses, 209 with the fix | `ad0a071cb29` | - |
 | dwrite | The shared factory keeps only a weak reference to the system font collection, so every fetch rebuilds it (Pianoteq 9 through JUCE) | `924dbe3fdf7` | [56717](https://bugs.winehq.org/show_bug.cgi?id=56717) |
