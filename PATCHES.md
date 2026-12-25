@@ -3915,6 +3915,15 @@ This is the recommended branch. What it changes, by subsystem:
   `564cae8afa3`). A static check of the 971 modules under `Program Files\Avid` and
   `Common Files\Avid` (`scripts/pe-import-check.py`) finds no missing export in such a table
   any more; Pro Tools reaches its dashboard and creates a session (issue 704)
+- **kernelbase**: `GetFileVersionInfo()` reads the version from the file itself again. Since Wine
+  7.17 the file was mapped as an image, and for a native DLL in the system directory that maps
+  Wine's builtin of the same name: the caller got the builtin's version, or none where it has no
+  version resource. Installers decided on it in both directions. The setup of Avid Cloud Client
+  Services 25.12 put `msvcp110`, `msvcr110` and `atl110` of Visual C++ 2012 Update 4 back to
+  11.0.50727, and the 12.0.40664 package left a native `msvcr120.dll` at 12.0.21005 while it
+  updated the DLLs next to it, because the builtin calls itself 12.0.40664. Update 4 stays in
+  place now and all files of the 2013 package are updated. Applications that load the builtin
+  did not notice; it matters where an override selects the native DLL (issue 791)
 - **kernelbase**: `GetApplicationUserModelId()` and `GetApplicationUserModelIdFromToken()` were not
   exported, so a call through `api-ms-win-appmodel-runtime-l1-1-0` ended the process as an
   unimplemented function. The UA Cloud Helper of Universal Audio's UA Connect 1.11.2 calls it after
