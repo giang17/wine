@@ -798,14 +798,17 @@ static int get_button_state(int curnum)
 static void set_button_state(int curnum, XID deviceid)
 {
     struct x11drv_thread_data *data = x11drv_thread_data();
-    XDevice *device;
+    XDevice device = { .device_id = deviceid };  /* the request only takes the id, there is no need to open the device */
     XDeviceState *state;
     XInputClass  *class;
     int loop;
     int rc = 0;
 
-    device = pXOpenDevice(data->display,deviceid);
-    state = pXQueryDeviceState(data->display,device);
+    /* the device may have been removed since it sent the event */
+    X11DRV_expect_error(data->display, Tablet_ErrorHandler, NULL);
+    state = pXQueryDeviceState(data->display, &device);
+    if (X11DRV_check_error() || !state)
+        WARN("Unable to query the state of device %d\n", (int)deviceid);
 
     if (state)
     {
@@ -826,8 +829,8 @@ static void set_button_state(int curnum, XID deviceid)
             }
             class = (XInputClass *) ((char *) class + class->length);
         }
+        pXFreeDeviceState(state);
     }
-    pXFreeDeviceState(state);
     button_state[curnum] = rc;
 }
 
