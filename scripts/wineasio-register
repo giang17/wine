@@ -1,0 +1,40 @@
+#!/bin/sh
+# wineasio-register - register the WineASIO of this Wine in a Wine prefix
+#
+#   wineasio-register [--prefix DIR]    register the ASIO driver, for 64-bit and
+#                                       32-bit programs (default: $WINEPREFIX
+#                                       or ~/.wine)
+#   wineasio-register --uninstall       remove it from the prefix again
+#
+#   --yes       do not ask when the prefix was last used by another Wine and
+#               would be updated to this one
+#   --dry-run   show what would be done and change nothing
+#
+# Once per prefix, as the user who owns it, without sudo. The prefix has to exist.
+# Always uses the Wine next to this script, never the one in PATH.
+# Exit status: 0 done, 1 failed, 2 not registered (no prefix yet, or a prefix of
+# another Wine and no confirmation).
+#
+# For the release builds, which install this file as bin/wineasio-register and the
+# install.sh of the WineASIO package, which does the work, in share/wineasio.
+
+set -eu
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+install=$root/share/wineasio/install.sh
+
+die() { printf 'wineasio-register: %s\n' "$*" >&2; exit 1; }
+
+value=
+for arg in "$@"; do
+    if [ -n "$value" ]; then value=; continue; fi
+    case $arg in
+        --prefix) value=1 ;;
+        --uninstall|--yes|--dry-run) ;;
+        -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
+        --wine) die "--wine is not an option here, this command belongs to the Wine in $root" ;;
+        *) die "unknown option: $arg (see --help)" ;;
+    esac
+done
+[ -x "$install" ] || die "$install not found; only the release builds contain WineASIO"
+
+exec "$install" --register-only --wine "$root" "$@"

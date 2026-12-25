@@ -4,7 +4,8 @@
 # WoW64), packs it as a relocatable tarball, smoke-tests the unpacked copy and, only when
 # asked, publishes it as a GitHub release with a build provenance attestation. It runs only
 # on request (workflow_dispatch): a release is a decision, not a side effect of a push.
-# Nothing in a release is uploaded by hand.
+# Nothing in a release is uploaded by hand. The one part not built here is WineASIO: its
+# files come from the binary package of its own release, pinned by checksum.
 #
 # Actions are pinned to full commit SHAs, the release in the comment (latest releases,
 # checked 14.11.2026). To update: gh api repos/<action>/releases/latest, then
@@ -40,6 +41,12 @@ env:
   BRANCH: d2d1-dcomp-11.0
   # Same PE flags as the development build (CLAUDE.md rule 8b): GCC 14+ makes these errors.
   PE_CFLAGS: -g -O2 -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=implicit-int
+  # The ASIO driver in the tarball: release v<version> of giang17/wineasio. To update, take
+  # the version and both checksums from the SHA256SUMS.txt of the new release; the README
+  # names the version as well.
+  WINEASIO_VERSION: 1.6.6
+  WINEASIO_BINARY_SHA256: c71ec135b60c2a5b80644b0cb82b4c31337f9dadc0b843b44ac5465e945202f3
+  WINEASIO_SOURCE_SHA256: ebf3b4eea2b83e22b0e70ef53f16986d91c7aa50f91dec422dd6ca3a4760b65f
 
 jobs:
   build:
@@ -111,6 +118,24 @@ jobs:
           name="wine-d2d1-dcomp-${version#wine-}"
           { echo "sha=$sha"; echo "version=$version"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
           echo "$name ($sha)"
+
+      # Packed after "make install", but fetched before the build: a wrong checksum or a
+      # failed download then costs a minute and not the whole build.
+      - name: Fetch WineASIO
+        run: |
+          set -eu
+          test -f scripts/wineasio-register \
+            || { echo "::error::this commit has no scripts/wineasio-register, it is older than this workflow"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/wineasio"
+          cd "$RUNNER_TEMP/wineasio"
+          name="wineasio-$WINEASIO_VERSION"
+          for f in "$name-x86_64.tar.xz" "$name.tar.gz"; do
+            curl -fsSL --retry 3 -o "$f" \
+              "https://github.com/giang17/wineasio/releases/download/v$WINEASIO_VERSION/$f"
+          done
+          printf '%s  %s\n' "$WINEASIO_BINARY_SHA256" "$name-x86_64.tar.xz" \
+                             "$WINEASIO_SOURCE_SHA256" "$name.tar.gz" | sha256sum -c -
+          tar -xf "$name-x86_64.tar.xz"
 
       # A lost runner takes the whole log of the job with it, that of completed steps too;
       # what remains is the list of steps with their start and end times. The build is
@@ -219,6 +244,17 @@ jobs:
           find "dist/$NAME/lib/wine/x86_64-windows" -type f -exec x86_64-w64-mingw32-strip --strip-debug {} + 2>/dev/null || true
           find "dist/$NAME/lib/wine/i386-windows" -type f -exec i686-w64-mingw32-strip --strip-debug {} + 2>/dev/null || true
           strip --strip-debug "dist/$NAME/bin/wine" "dist/$NAME/bin/wineserver" "dist/$NAME/bin/wine-preloader" 2>/dev/null || true
+          # WineASIO after the strip step, so its files stay those of its release. Its source
+          # tarball goes along (LGPL). bin/wineasio-register calls its install.sh.
+          asio="$RUNNER_TEMP/wineasio/wineasio-$WINEASIO_VERSION"
+          install -m 644 "$asio-x86_64/lib/wine/x86_64-windows/wineasio64.dll" "dist/$NAME/lib/wine/x86_64-windows/"
+          install -m 644 "$asio-x86_64/lib/wine/i386-windows/wineasio.dll" "dist/$NAME/lib/wine/i386-windows/"
+          install -m 755 "$asio-x86_64/lib/wine/x86_64-unix/wineasio64.so" \
+                         "$asio-x86_64/lib/wine/x86_64-unix/wineasio.so" "dist/$NAME/lib/wine/x86_64-unix/"
+          install -d "dist/$NAME/share/wineasio"
+          install -m 755 "$asio-x86_64/install.sh" "dist/$NAME/share/wineasio/"
+          install -m 644 "$asio-x86_64/VERSION" "$asio-x86_64/COPYING.LIB" "$asio.tar.gz" "dist/$NAME/share/wineasio/"
+          install -m 755 scripts/wineasio-register "dist/$NAME/bin/"
           printf '%s\n' "$SHA" > "dist/$NAME/COMMIT"
           cp COPYING.LIB LICENSE "dist/$NAME/"
           tar -C dist -cJf "$NAME-x86_64.tar.xz" "$NAME"
@@ -251,11 +287,27 @@ jobs:
           xvfb-run -a sh -c '"$1" wineboot -u && "$1" cmd /c ver && "$2" -w' sh "$W" "$R/bin/wineserver"
           # The registry default the fork ships in wine.inf reached the new prefix:
           grep -q 'AppDefaults\\\\reaper.exe' "$WINEPREFIX/user.reg"
+          # WineASIO: the files of its release, unchanged, and its registration in that prefix
+          # with the class and the ASIO entry in the 64-bit and the 32-bit view.
+          asio="$RUNNER_TEMP/wineasio/wineasio-$WINEASIO_VERSION"
+          for f in x86_64-windows/wineasio64.dll x86_64-unix/wineasio64.so \
+                   i386-windows/wineasio.dll x86_64-unix/wineasio.so; do
+            cmp "$asio-x86_64/lib/wine/$f" "$R/lib/wine/$f"
+          done
+          for f in install.sh VERSION COPYING.LIB; do cmp "$asio-x86_64/$f" "$R/share/wineasio/$f"; done
+          cmp "$asio.tar.gz" "$R/share/wineasio/wineasio-$WINEASIO_VERSION.tar.gz"
+          timeout 120 "$R/bin/wineasio-register" --prefix "$WINEPREFIX"
+          for v in 64 32; do
+            timeout 60 "$W" reg query 'HKLM\Software\ASIO\WineASIO' "/reg:$v"
+            timeout 60 "$W" reg query \
+              'HKLM\Software\Classes\CLSID\{48D0C522-BFCC-45CC-8B84-17F25F33E6E8}\InprocServer32' "/reg:$v"
+          done
+          timeout 60 "$R/bin/wineserver" -w
           # What a target system has to provide: direct NEEDED entries and the glibc level.
           for f in "$R"/lib/wine/x86_64-unix/*.so "$R"/bin/wine "$R"/bin/wineserver; do
             objdump -p "$f" | awk '/NEEDED/ {print $2}'
-          # libc/libm are everywhere, ntdll.so and win32u.so are Wine's own.
-          done | { grep -v -x -E 'libc\.so\.6|libm\.so\.6|ntdll\.so|win32u\.so' || true; } | sort -u > "$NAME.needed"
+          # libc/libm and the loader are everywhere, ntdll.so and win32u.so are Wine's own.
+          done | { grep -v -x -E 'libc\.so\.6|libm\.so\.6|ld-linux-x86-64\.so\.2|ntdll\.so|win32u\.so' || true; } | sort -u > "$NAME.needed"
           if grep -E '^lib(av|sw)' "$NAME.needed"; then echo "::error::versioned FFmpeg sonames"; exit 1; fi
           objdump -T "$R"/lib/wine/x86_64-unix/*.so "$R"/bin/wine "$R"/bin/wineserver \
             | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 > "$NAME.glibc"
@@ -273,6 +325,8 @@ jobs:
           {
             echo "Built by the public workflow \`.github/workflows/release.yml\` from commit \`$SHA\` of \`$BRANCH\`."
             echo "\`wine --version\` reports \`$VERSION\`. Nothing in this release is uploaded by hand."
+            echo "The WineASIO files in it are those of the binary package of WineASIO $WINEASIO_VERSION, which the"
+            echo "workflow of its own repository built."
             echo
             echo "**Verify**"
             echo '```'
@@ -285,6 +339,14 @@ jobs:
             echo "sudo tar -C /opt -xf $NAME-x86_64.tar.xz"
             echo "WINEPREFIX=~/.wine-d2d1 /opt/$NAME/bin/wine winecfg"
             echo '```'
+            echo
+            echo "**ASIO driver** (optional, once per Wine prefix)"
+            echo '```'
+            echo "/opt/$NAME/bin/wineasio-register --prefix ~/.wine-d2d1"
+            echo '```'
+            echo "Registers the included [WineASIO $WINEASIO_VERSION](https://github.com/giang17/wineasio/releases/tag/v$WINEASIO_VERSION) for 64-bit and 32-bit programs, in a"
+            echo "prefix that exists already. It serves only programs with ASIO support, connects them to"
+            echo "JACK and needs a running JACK server, jackd or PipeWire's JACK. See the README."
             echo
             echo "Needs x86_64 Linux with $glibc or newer, and the libraries your distribution's own"
             echo "Wine package depends on (installing that package is the simplest way to get them)."
