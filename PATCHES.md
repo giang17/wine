@@ -5055,12 +5055,16 @@ carries the two fallback entries in win32u's own defaults, so the rewrite no lon
 loses them. The fonts themselves still have to be in the prefix, which is this
 script's job.
 
-Three of those steps matter more than they look:
+Four of those steps matter more than they look:
 
 - **MS Core Fonts** are not cosmetic. Some plugins check for font *files* during DLL
   initialisation — FL Studio's "Fruity Delay 3" looks for `C:\windows\Fonts\Arialbd.ttf`
   and Verdana — and crash with an access violation and no usable error message when
   they are missing.
+- **Consolas** is not part of the MS Core Fonts, and iZotope Neutron 3 and 4 crash while
+  opening their window when the prefix has none (giang17/wine issue 51, WineHQ bug 50847).
+  The script puts DejaVu Sans Mono in its place unless a Consolas is registered;
+  `winetricks consolas` installs the genuine font, before or after.
 - **FontLink** is what makes symbol glyphs resolve; without it Serum 2's star
   ratings render as tofu boxes.
 - **The text rendering switches live in the prefix, not in the build.** Enhanced

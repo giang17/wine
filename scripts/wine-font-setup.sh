@@ -21,6 +21,12 @@
 #      path to add_font_resource()), so a renamed file alone leaves "Arial"
 #      unresolvable.  Both are applied when the genuine fonts are not on the host;
 #      --winetricks fetches the real ones instead.
+#
+#      Consolas is handled separately, because it is not one of the MS Core
+#      Fonts and is therefore missing where all of those are present.  When the
+#      prefix has none, DejaVu Sans Mono goes in as Consolas.ttf and under the
+#      value name of Consolas; `winetricks consolas` installs the genuine font and
+#      takes over the value.
 #   2. DejaVu Sans and Noto Sans Symbols2, plus the GDI FontLink entries that
 #      make them the first fallback for symbol glyphs (star ratings, arrows in
 #      Serum 2 show up as tofu boxes otherwise).
@@ -64,7 +70,7 @@
 #   --prefix DIR    Wine prefix to operate on.  Default: $WINEPREFIX, else ~/.wine
 #   --wine BINARY   wine binary to use.  Default: wine
 #   --check         report only, change nothing
-#   --no-mscore     skip the MS Core Fonts part (step 1)
+#   --no-mscore     skip the MS Core Fonts part, Consolas included (step 1)
 #   --winetricks    when the MS Core Fonts are not on the host, install the
 #                   genuine ones with `winetricks -q corefonts` instead of the
 #                   free stand-ins.  This downloads them and accepts the
@@ -149,6 +155,16 @@ MSCORE_FILE_SUBST=(
     "verdanai.ttf|DejaVuSans-Oblique.ttf"
     "verdanaz.ttf|DejaVuSans-BoldOblique.ttf"
 )
+
+# Consolas: the stand-in and the family it belongs to.  Not in the tables above,
+# which are skipped when the host has the genuine MS Core Fonts -- a set that
+# never contained Consolas.  iZotope Neutron 3 and 4 crash while opening their
+# window without it (giang17/wine issue 51, WineHQ bug 50847 comment 9): they go
+# through the values under the Fonts key and then try C:\windows\Fonts\Consolas.ttf.
+# The file gets that name instead of consola.ttf, the one of Windows, so that it
+# answers both lookups.
+CONSOLAS_STANDIN="DejaVuSansMono.ttf"
+CONSOLAS_STANDIN_FAMILY="DejaVu Sans Mono"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -383,6 +399,25 @@ have_mscore=0
 { [ "$have_arial_file" -eq 1 ] || [ "$subst_arial" -eq 1 ]; } && have_mscore=1
 [ "$DO_MSCORE" -eq 1 ] || have_mscore=1   # not asked for, do not report it missing
 
+# Consolas: the value under the Fonts key decides.  win32u also writes one for a
+# genuine Consolas that is only installed on the host, and winetricks one for its
+# own copy; either is left alone.
+consolas_is_standin() {  # <file name>: is this file of the prefix the stand-in?
+    local f; f=$(prefix_font "$1") || return 1
+    fc-scan --format '%{family}\n' "$FONTDIR/$f" 2>/dev/null | grep -qF "$CONSOLAS_STANDIN_FAMILY"
+}
+DO_CONSOLAS=$DO_MSCORE
+consolas_value=$(reg_value "$SYSREG" 'Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts' "Consolas (TrueType)")
+have_consolas=0; [ -n "$consolas_value" ] && have_consolas=1
+if [ "$have_consolas" -eq 0 ]; then
+    consolas_state="absent — iZotope Neutron 3 and 4 crash without it"
+elif [[ "${consolas_value,,}" = *'="consolas.ttf"' ]] && consolas_is_standin consolas.ttf; then
+    consolas_state="free stand-in ($CONSOLAS_STANDIN_FAMILY) — winetricks consolas installs the genuine font"
+else
+    consolas_state="present"
+fi
+[ "$DO_CONSOLAS" -eq 1 ] || have_consolas=1   # not asked for, do not report it missing
+
 # The system UI font.  The six WindowMetrics values are LOGFONTW blobs of 92
 # bytes: the height at bytes 0-3 (negative = pixels at the prefix' system DPI,
 # positive = points), the face name at byte 28 as UTF-16LE.  Applications read
@@ -430,6 +465,7 @@ printf '  %-34s %s\n' "fonts in windows/Fonts" \
         elif [ "$fonts_registered" -eq 0 ]; then echo "present, not under the Fonts key — a build before issue 754 does not list them in DirectWrite"; \
         else echo present; fi )"
 printf '  %-34s %s\n' "MS Core Fonts" "$mscore_state"
+printf '  %-34s %s\n' "Consolas (iZotope Neutron)" "$consolas_state"
 printf '  %-34s %s\n' "FontLink symbol fallback" \
     "$( [ "$have_link" -eq 1 ] && echo present || echo missing )"
 printf '  %-34s %s\n' "text rendering switches" \
@@ -469,7 +505,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     echo
     if [ "$have_fonts" -eq 1 ] && [ "$fonts_registered" -eq 1 ] && [ "$have_link" -eq 1 ] && [ "$have_rendering" -eq 1 ] &&
        [ "$mangled_links" -eq 0 ] && [ "$have_uifont" -eq 1 ] && [ "$have_subst" -eq 1 ] &&
-       [ "$have_mscore" -eq 1 ]; then
+       [ "$have_mscore" -eq 1 ] && [ "$have_consolas" -eq 1 ]; then
         echo "Font setup is complete."
         exit 0
     fi
@@ -609,6 +645,32 @@ elif [ "$DO_MSCORE" -eq 1 ]; then
     fi
 fi
 
+# Consolas, whatever became of the MS Core Fonts above.  Without a value under the
+# Fonts key, a genuine consola.ttf that is in the prefix or on the host comes first
+# and the stand-in last.  The family substitute serves lookups by name; GDI and
+# DirectWrite consult it only while no Consolas family is installed, so a genuine
+# font installed later wins.
+if [ "$DO_CONSOLAS" -eq 1 ] && [ "$have_consolas" -eq 0 ]; then
+    consolas_file=$(prefix_font consola.ttf || prefix_font consolas.ttf)
+    if [ -z "$consolas_file" ]; then
+        src=$(find_font consola.ttf); tgt=consola.ttf
+        [ -n "$src" ] || { src=$(find_font "$CONSOLAS_STANDIN"); tgt=Consolas.ttf; }
+        if [ -n "$src" ] && cp -f "$src" "$FONTDIR/$tgt"; then
+            copied=$((copied + 1)); consolas_file=$tgt
+            echo "  Consolas: ${src##*/} as $tgt"
+        else
+            echo "  Consolas: skipped, $CONSOLAS_STANDIN is not installed on the host"
+            echo "    Debian/Ubuntu: fonts-dejavu-core   Fedora: dejavu-sans-mono-fonts   Arch: ttf-dejavu"
+        fi
+    fi
+    if [ -n "$consolas_file" ]; then
+        reg_lines+=("\"Consolas (TrueType)\"=\"${consolas_file}\"")
+        consolas_is_standin "$consolas_file" &&
+            [ -z "$(reg_value "$SYSREG" "$SUBST_KEY" "Consolas")" ] &&
+            subst_lines+=("Consolas|$CONSOLAS_STANDIN_FAMILY")
+    fi
+fi
+
 # Segoe UI from the caller's own copy (step 5).  The files keep their Windows
 # names in lower case, which is what the have_segoe check and Windows itself use.
 # The value names are the full names from the files, which fontconfig reports
@@ -673,10 +735,10 @@ WINEPREFIX="$PREFIX" WINEDEBUG=-all "$WINE" reg add \
     /d "NotoSansSymbols2-Regular.ttf,Noto Sans Symbols2" /f \
     </dev/null >/dev/null 2>&1
 
-# --- 4a1. MS Core Font family substitutes (only when the genuine ones are absent)
+# --- 4a1. family substitutes of the stand-ins (only when the genuine fonts are absent)
 # Collected in step 3, written here, where the registry backup is already taken.
 if [ ${#subst_lines[@]} -gt 0 ]; then
-    echo "  setting the MS Core Font substitutes (-> Liberation/DejaVu)..."
+    echo "  setting the family substitutes of the stand-ins (-> Liberation/DejaVu)..."
     for e in "${subst_lines[@]}"; do
         WINEPREFIX="$PREFIX" WINEDEBUG=-all "$WINE" reg add \
             'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' \

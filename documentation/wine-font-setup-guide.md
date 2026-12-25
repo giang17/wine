@@ -123,6 +123,28 @@ with its own defaults.
 Neither route covers **Segoe UI** — there is no package and no winetricks verb
 for it. Section 2b describes what depends on it and how `--segoe-from` installs it.
 
+### Consolas
+
+Consolas is not one of the MS Core Fonts, so a prefix with the complete set still
+lacks it. iZotope Neutron 3 and 4 crash while opening their window then, with a read
+at address `0x10` right after a failed lookup of `C:\windows\Fonts\Consolas.ttf`
+(Neutron 3: giang17/wine issue 51; Neutron 4, which goes through the values under the
+`Fonts` key first: WineHQ bug 50847 comment 9). Neutron 5 Elements 5.3.0 opens
+without Consolas.
+
+`wine-font-setup.sh` copies DejaVu Sans Mono to `C:\windows\Fonts\Consolas.ttf`,
+registers it as `Consolas (TrueType)` and adds the family substitute `Consolas` ->
+`DejaVu Sans Mono`. It does nothing when `Consolas (TrueType)` is already registered.
+For the genuine font:
+
+```bash
+WINEPREFIX=~/.wine winetricks consolas
+```
+
+This also works after the stand-in: winetricks points the same value at its own
+`consola.ttf`, and the substitute is consulted only while no Consolas family is
+installed.
+
 ### Debugging font-related plugin crashes
 
 If a plugin fails to initialise with no error message, check for missing fonts:
