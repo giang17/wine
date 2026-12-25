@@ -3225,6 +3225,20 @@ This is the recommended branch. What it changes, by subsystem:
   Confirmed by the reporter with vatSys on Plasma 6.7.5 Wayland (Xwayland 24.1.14, a build of
   `d2d1-dcomp-11.20`) with that option at modifier keys only: push-to-talk transmits while a
   Wayland window, an X11 window or vatSys itself has the focus.
+- **winex11**: a tablet that is removed before the thread reads its button event no longer ends the
+  process. wintab opened the device of the event to query its buttons; without the device the X
+  server answers `XI_BadDevice`, and Xlib's default handler exits. The error is expected now, and
+  the device is not opened any more, since the query only sends its id. The devel branch had the
+  same with every pointer device, and a second defect, both in `update_device_mapping()`, which came
+  with Wine 11.17: it opened the device the pointer had switched to, so unplugging a mouse whose
+  event was still unread ended the process, and it closed it again, which makes the X server delete
+  the events wintab selected for that device: no pen input after the pointer had moved from the mouse
+  to the pen (WineHQ bug 59772 reports that for wine-staging and Proton). Measured on Xvfb with an
+  XTEST device that wintab takes for a stylus (`projects/xi-device-gone-796` in the workspace):
+  removed while the window's thread sleeps, 5 of 5 runs ended on both branches and none does now;
+  with an ordinary XTEST pointer the same on the devel branch, while 11.0 was not affected; five
+  clicks with the pen gave 0 packets on the devel branch and give 15, as on 11.0. No tablet hardware
+  was tested (issue 796)
 - **win32u**: the menu bar of a captioned window is measured and drawn through the
   undocumented non-client theming messages, as on Windows: `WM_UAHMEASUREMENUITEM`
   (0x0094) per item with an item size of 0x16, `WM_UAHINITMENU` (0x0093) before measuring
