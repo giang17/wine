@@ -41,12 +41,12 @@ env:
   BRANCH: d2d1-dcomp-11.0
   # Same PE flags as the development build (CLAUDE.md rule 8b): GCC 14+ makes these errors.
   PE_CFLAGS: -g -O2 -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -Werror=implicit-int
-  # The ASIO driver in the tarball: release v<version> of giang17/wineasio. To update, take
-  # the version and both checksums from the SHA256SUMS.txt of the new release; the README
-  # names the version as well.
-  WINEASIO_VERSION: 1.6.6
-  WINEASIO_BINARY_SHA256: c71ec135b60c2a5b80644b0cb82b4c31337f9dadc0b843b44ac5465e945202f3
-  WINEASIO_SOURCE_SHA256: ebf3b4eea2b83e22b0e70ef53f16986d91c7aa50f91dec422dd6ca3a4760b65f
+  # The ASIO driver and its settings panel in the tarball: release v<version> of
+  # giang17/wineasio. To update, take the version and both checksums from the SHA256SUMS.txt
+  # of the new release; the README names the version as well.
+  WINEASIO_VERSION: 1.6.7
+  WINEASIO_BINARY_SHA256: cd40ca88e835e5741c5a933fd2e84027dd8834d619cecb509f0dbb8d970b65d8
+  WINEASIO_SOURCE_SHA256: c56e19c1070f4b5fbb0c76bc1ce4c68fd0dc7c393f9fcdd6c661e5aabdd01cd6
 
 jobs:
   build:
@@ -66,9 +66,10 @@ jobs:
           apt-get update -q
           # Unix libraries: the set the development build on the desktop finds (build-host,
           # 14.11.2026), without FFmpeg (see configure). mingw-w64 brings i686 and x86_64.
+          # python3 is for the settings panel of WineASIO in the smoke test.
           apt-get install -y -q --no-install-recommends \
             git ca-certificates curl build-essential flex bison gettext pkg-config \
-            gcc-mingw-w64 binutils xz-utils zstd xvfb xauth \
+            gcc-mingw-w64 binutils xz-utils zstd xvfb xauth python3 \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
             libxcomposite-dev libxfixes-dev libxrender-dev libxxf86vm-dev libxdamage-dev \
             libfreetype-dev libfontconfig-dev libgnutls28-dev \
@@ -134,7 +135,7 @@ jobs:
               "https://github.com/giang17/wineasio/releases/download/v$WINEASIO_VERSION/$f"
           done
           printf '%s  %s\n' "$WINEASIO_BINARY_SHA256" "$name-x86_64.tar.xz" \
-                             "$WINEASIO_SOURCE_SHA256" "$name.tar.gz" | sha256sum -c -
+                             "$WINEASIO_SOURCE_SHA256" "$name.tar.gz" | sha256sum -c --strict -
           tar -xf "$name-x86_64.tar.xz"
 
       # A lost runner takes the whole log of the job with it, that of completed steps too;
@@ -255,6 +256,11 @@ jobs:
           install -m 755 "$asio-x86_64/install.sh" "dist/$NAME/share/wineasio/"
           install -m 644 "$asio-x86_64/VERSION" "$asio-x86_64/COPYING.LIB" "$asio.tar.gz" "dist/$NAME/share/wineasio/"
           install -m 755 scripts/wineasio-register "dist/$NAME/bin/"
+          # Its settings panel, a Python program under the GPL 2+; the driver looks for it in
+          # bin/ of the Wine it is loaded from.
+          install -m 755 "$asio-x86_64/bin/wineasio-settings" "dist/$NAME/bin/"
+          install -m 644 "$asio-x86_64/share/wineasio/settings.py" "$asio-x86_64/share/wineasio/ui_settings.py" \
+                         "$asio-x86_64/COPYING.GUI" "dist/$NAME/share/wineasio/"
           printf '%s\n' "$SHA" > "dist/$NAME/COMMIT"
           cp COPYING.LIB LICENSE "dist/$NAME/"
           tar -C dist -cJf "$NAME-x86_64.tar.xz" "$NAME"
@@ -294,7 +300,10 @@ jobs:
                    i386-windows/wineasio.dll x86_64-unix/wineasio.so; do
             cmp "$asio-x86_64/lib/wine/$f" "$R/lib/wine/$f"
           done
-          for f in install.sh VERSION COPYING.LIB; do cmp "$asio-x86_64/$f" "$R/share/wineasio/$f"; done
+          for f in install.sh VERSION COPYING.LIB COPYING.GUI; do cmp "$asio-x86_64/$f" "$R/share/wineasio/$f"; done
+          for f in bin/wineasio-settings share/wineasio/settings.py share/wineasio/ui_settings.py; do
+            cmp "$asio-x86_64/$f" "$R/$f"
+          done
           cmp "$asio.tar.gz" "$R/share/wineasio/wineasio-$WINEASIO_VERSION.tar.gz"
           timeout 120 "$R/bin/wineasio-register" --prefix "$WINEPREFIX"
           for v in 64 32; do
@@ -302,6 +311,11 @@ jobs:
             timeout 60 "$W" reg query \
               'HKLM\Software\Classes\CLSID\{48D0C522-BFCC-45CC-8B84-17F25F33E6E8}\InprocServer32' "/reg:$v"
           done
+          # The button that opens the settings panel of WineASIO (ControlPanel() of the driver)
+          # starts the panel of this tarball. There is no PyQt here, so it only says what is
+          # missing; the launcher of the WineASIO package does what the button of a host does.
+          timeout 60 "$W" "$asio-x86_64/share/wineasio/wineasio-settings64.exe" 2>&1 | tee panel.out
+          grep -q '^wineasio-settings: .* needs PyQt6 or PyQt5' panel.out
           timeout 60 "$R/bin/wineserver" -w
           # What a target system has to provide: direct NEEDED entries and the glibc level.
           for f in "$R"/lib/wine/x86_64-unix/*.so "$R"/bin/wine "$R"/bin/wineserver; do
@@ -346,7 +360,8 @@ jobs:
             echo '```'
             echo "Registers the included [WineASIO $WINEASIO_VERSION](https://github.com/giang17/wineasio/releases/tag/v$WINEASIO_VERSION) for 64-bit and 32-bit programs, in a"
             echo "prefix that exists already. It serves only programs with ASIO support, connects them to"
-            echo "JACK and needs a running JACK server, jackd or PipeWire's JACK. See the README."
+            echo "JACK and needs a running JACK server, jackd or PipeWire's JACK. Its settings panel is"
+            echo "included and needs Python 3 with PyQt6 or PyQt5. See the README."
             echo
             echo "Needs x86_64 Linux with $glibc or newer, and the libraries your distribution's own"
             echo "Wine package depends on (installing that package is the simplest way to get them)."
