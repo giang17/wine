@@ -178,7 +178,7 @@ static void test_create_service(BOOL elevated)
         { "disabled", SERVICE_DISABLED, SERVICE_WIN32_OWN_PROCESS, TEST_SERVICE_BINARY,
           BROKEN_DISPLAY_NAME },
         { "delayed-auto", SERVICE_DELAYED_AUTO_START, SERVICE_WIN32_OWN_PROCESS, TEST_SERVICE_BINARY,
-          BROKEN_START | BROKEN_DISPLAY_NAME | BROKEN_DELAYED_AUTO_START }
+          BROKEN_DISPLAY_NAME }
     };
     static struct {
         const char *param;
@@ -236,8 +236,8 @@ static void test_create_service(BOOL elevated)
     /* type= */
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" type= invalid", &r);
-    todo_wine check_exit_code(SC_EXIT_INVALID_COMMAND_LINE);
-    delete_test_service(FALSE, TRUE);
+    check_exit_code(SC_EXIT_INVALID_COMMAND_LINE);
+    delete_test_service(FALSE, FALSE);
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" type= own", &r);
     check_exit_code(SC_EXIT_SUCCESS);
@@ -246,20 +246,20 @@ static void test_create_service(BOOL elevated)
     delete_test_service(TRUE, FALSE);
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" type= interact", &r);
-    todo_wine check_exit_code(SC_EXIT_INVALID_PARAMETER);
-    delete_test_service(FALSE, TRUE);
+    check_exit_code(SC_EXIT_INVALID_PARAMETER);
+    delete_test_service(FALSE, FALSE);
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" type= interact type= own", &r);
     check_exit_code(SC_EXIT_SUCCESS);
     check_test_service(SERVICE_WIN32_OWN_PROCESS | SERVICE_INTERACTIVE_PROCESS, SERVICE_DEMAND_START,
-                       SERVICE_ERROR_NORMAL, "", NULL, BROKEN_TYPE | BROKEN_DISPLAY_NAME);
+                       SERVICE_ERROR_NORMAL, "", NULL, BROKEN_DISPLAY_NAME);
     delete_test_service(TRUE, FALSE);
 
     /* start= */
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" start= invalid", &r);
-    todo_wine check_exit_code(SC_EXIT_INVALID_COMMAND_LINE);
-    delete_test_service(FALSE, TRUE);
+    check_exit_code(SC_EXIT_INVALID_COMMAND_LINE);
+    delete_test_service(FALSE, FALSE);
 
     for (i = 0; i < ARRAY_SIZE(start_types); i++)
     {
@@ -293,8 +293,8 @@ static void test_create_service(BOOL elevated)
     /* tag= */
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" tag= yes", &r);
-    todo_wine check_exit_code(SC_EXIT_INVALID_PARAMETER);
-    delete_test_service(FALSE, TRUE);
+    check_exit_code(SC_EXIT_INVALID_PARAMETER);
+    delete_test_service(FALSE, FALSE);
 
     run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= \"" TEST_SERVICE_BINARY "\" tag= no", &r);
     check_exit_code(SC_EXIT_SUCCESS);
@@ -365,6 +365,105 @@ static void test_create_service(BOOL elevated)
 #undef check_exit_code
 }
 
+static void test_config_service(BOOL elevated)
+{
+    static const struct
+    {
+        const char *params;
+        DWORD exit_code;
+        DWORD type;
+        DWORD start;
+        DWORD error;
+        const char *depend;
+        const char *display_name;
+    }
+    tests[] =
+    {
+        /* each change keeps what the ones before it have set */
+        { "start= auto", SC_EXIT_SUCCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+          SERVICE_ERROR_NORMAL, "RpcSs", "Wine Test Service" },
+        { "start= delayed-auto", SC_EXIT_SUCCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DELAYED_AUTO_START,
+          SERVICE_ERROR_NORMAL, "RpcSs", "Wine Test Service" },
+        { "error= severe", SC_EXIT_SUCCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DELAYED_AUTO_START,
+          SERVICE_ERROR_SEVERE, "RpcSs", "Wine Test Service" },
+        { "start= auto", SC_EXIT_SUCCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+          SERVICE_ERROR_SEVERE, "RpcSs", "Wine Test Service" },
+        { "displayname= \"Another Name\" type= share", SC_EXIT_SUCCESS, SERVICE_WIN32_SHARE_PROCESS,
+          SERVICE_AUTO_START, SERVICE_ERROR_SEVERE, "RpcSs", "Another Name" },
+        { "start= invalid", SC_EXIT_INVALID_COMMAND_LINE, SERVICE_WIN32_SHARE_PROCESS, SERVICE_AUTO_START,
+          SERVICE_ERROR_SEVERE, "RpcSs", "Another Name" },
+        { "start= demand invalid= 1", SC_EXIT_INVALID_COMMAND_LINE, SERVICE_WIN32_SHARE_PROCESS,
+          SERVICE_AUTO_START, SERVICE_ERROR_SEVERE, "RpcSs", "Another Name" },
+        { "start= boot", SC_EXIT_INVALID_PARAMETER, SERVICE_WIN32_SHARE_PROCESS, SERVICE_AUTO_START,
+          SERVICE_ERROR_SEVERE, "RpcSs", "Another Name" },
+        { "", SC_EXIT_INVALID_COMMAND_LINE, SERVICE_WIN32_SHARE_PROCESS, SERVICE_AUTO_START,
+          SERVICE_ERROR_SEVERE, "RpcSs", "Another Name" },
+        { "depend= / start=demand", SC_EXIT_SUCCESS, SERVICE_WIN32_SHARE_PROCESS, SERVICE_DEMAND_START,
+          SERVICE_ERROR_SEVERE, "", "Another Name" },
+    };
+    char cmdline[256];
+    unsigned int i;
+    DWORD r;
+
+    if (!elevated)
+    {
+        win_skip("\"sc config\" tests need elevated permissions\n");
+        return;
+    }
+
+    run_sc_exe("sc config " TEST_SERVICE_NAME " start= auto", &r);
+    ok(r == SC_EXIT_SERVICE_DOES_NOT_EXIST, "got exit code %ld\n", r);
+
+    run_sc_exe("sc create " TEST_SERVICE_NAME " binpath= " TEST_SERVICE_BINARY " depend= RpcSs"
+               " displayname= \"Wine Test Service\"", &r);
+    ok(r == SC_EXIT_SUCCESS, "got exit code %ld\n", r);
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        winetest_push_context("%s", tests[i].params);
+        sprintf(cmdline, "sc config " TEST_SERVICE_NAME " %s", tests[i].params);
+        run_sc_exe(cmdline, &r);
+        ok(r == tests[i].exit_code, "got exit code %ld, expected %ld\n", r, tests[i].exit_code);
+        check_service_definition(TEST_SERVICE_NAME, TEST_SERVICE_BINARY, tests[i].type, tests[i].start,
+                                 tests[i].error, tests[i].depend, tests[i].display_name,
+                                 tests[i].depend[0] ? BROKEN_DEPEND : 0);
+        winetest_pop_context();
+    }
+
+    delete_service(TEST_SERVICE_NAME, SC_EXIT_SUCCESS, FALSE);
+}
+
+/* the first line of the output, which scripts search with find or findstr */
+static void test_output(void)
+{
+    char buffer[1024], cmdline[] = "sc query wine_test_none";
+    SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+    STARTUPINFOA si = {sizeof(si)};
+    PROCESS_INFORMATION pi;
+    HANDLE read, write;
+    DWORD size;
+    BOOL ret;
+
+    ret = CreatePipe(&read, &write, &sa, 0);
+    ok(ret, "CreatePipe failed: %ld\n", GetLastError());
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = si.hStdError = nul_file;
+    si.hStdOutput = write;
+    ret = CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    ok(ret, "CreateProcess failed: %ld\n", GetLastError());
+    CloseHandle(write);
+    ret = WaitForSingleObject(pi.hProcess, 10000);
+    ok(ret == WAIT_OBJECT_0, "sc did not finish\n");
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    ret = ReadFile(read, buffer, sizeof(buffer) - 1, &size, NULL);
+    ok(ret, "nothing on the standard output\n");
+    buffer[ret ? size : 0] = 0;
+    ok(!strncmp(buffer, "[SC] EnumQueryServicesStatus:OpenService ", 41), "got %s\n", debugstr_a(buffer));
+    ok(!!strstr(buffer, " 1060:\r\n\r\n"), "got %s\n", debugstr_a(buffer));
+    CloseHandle(read);
+}
+
 /* taken from winetest, only whitespace changes */
 static int running_elevated(void)
 {
@@ -400,6 +499,8 @@ START_TEST(sc)
     ok(!!scmgr, "OpenSCManagerA failed: %ld\n", GetLastError());
 
     test_create_service(elevated);
+    test_config_service(elevated);
+    test_output();
 
     CloseServiceHandle(scmgr);
     CloseHandle(nul_file);

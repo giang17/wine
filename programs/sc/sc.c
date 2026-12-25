@@ -27,6 +27,55 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(sc);
 
+static void WINAPIV output( const WCHAR *format, ... )
+{
+    HANDLE handle = GetStdHandle( STD_OUTPUT_HANDLE );
+    DWORD count, lenA;
+    va_list args;
+    WCHAR *str;
+    char *strA;
+    int len;
+
+    va_start( args, format );
+    len = _vscwprintf( format, args );
+    va_end( args );
+    if (len <= 0 || !(str = malloc( (len + 1) * sizeof(WCHAR) ))) return;
+    va_start( args, format );
+    _vsnwprintf( str, len + 1, format, args );
+    va_end( args );
+
+    /* WriteConsoleW() fails when the output is redirected */
+    if (!WriteConsoleW( handle, str, len, &count, NULL ))
+    {
+        lenA = WideCharToMultiByte( GetOEMCP(), 0, str, len, NULL, 0, NULL, NULL );
+        if ((strA = malloc( lenA )))
+        {
+            WideCharToMultiByte( GetOEMCP(), 0, str, len, strA, lenA, NULL, NULL );
+            WriteFile( handle, strA, lenA, &count, NULL );
+            free( strA );
+        }
+    }
+    free( str );
+}
+
+/* scripts look for these lines on the standard output */
+static DWORD report_error( const WCHAR *function )
+{
+    DWORD err = GetLastError();
+    WCHAR *message = NULL;
+
+    FormatMessageW( FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                    NULL, err, 0, (WCHAR *)&message, 0, NULL );
+    output( L"[SC] %ls FAILED %lu:\r\n\r\n%ls\r\n", function, err, message ? message : L"\r\n" );
+    LocalFree( message );
+    return err;
+}
+
+static void report_success( const WCHAR *function )
+{
+    output( L"[SC] %ls SUCCESS\r\n", function );
+}
+
 static BOOL parse_string_param( int argc, const WCHAR *argv[], unsigned int *index,
                                 const WCHAR *param_name, size_t name_len, const WCHAR **out )
 {
@@ -47,87 +96,148 @@ static BOOL parse_string_param( int argc, const WCHAR *argv[], unsigned int *ind
     return FALSE;
 }
 
-struct create_params
+struct service_params
 {
     const WCHAR *displayname;
     const WCHAR *binpath;
     const WCHAR *group;
-    const WCHAR *depend;
+    WCHAR *depend;
     const WCHAR *obj;
     const WCHAR *password;
     DWORD type;
     DWORD start;
     DWORD error;
+    BOOL delayed;
     BOOL tag;
 };
 
-static BOOL parse_create_params( int argc, const WCHAR *argv[], struct create_params *cp )
+struct param_value
+{
+    const WCHAR *name;
+    DWORD value;
+};
+
+static BOOL parse_value( const WCHAR *param, const WCHAR *str, const struct param_value *values,
+                         unsigned int count, DWORD *ret )
 {
     unsigned int i;
 
-    cp->displayname = NULL;
-    cp->type        = SERVICE_WIN32_OWN_PROCESS;
-    cp->start       = SERVICE_DEMAND_START;
-    cp->error       = SERVICE_ERROR_NORMAL;
-    cp->binpath     = NULL;
-    cp->group       = NULL;
-    cp->tag         = FALSE;
-    cp->depend      = NULL;
-    cp->obj         = NULL;
-    cp->password    = NULL;
+    for (i = 0; i < count; i++)
+    {
+        if (wcsicmp( str, values[i].name )) continue;
+        *ret = values[i].value;
+        return TRUE;
+    }
+    output( L"\r\nERROR: Invalid %ls field\r\n\r\n", param );
+    return FALSE;
+}
+
+/* the names are separated by slashes, a single slash stands for no dependencies */
+static WCHAR *parse_dependencies( const WCHAR *str )
+{
+    WCHAR *ret, *dst;
+
+    if (!(ret = dst = calloc( wcslen( str ) + 2, sizeof(WCHAR) ))) return NULL;
+    while (*str)
+    {
+        size_t len = wcscspn( str, L"/" );
+
+        if (len)
+        {
+            memcpy( dst, str, len * sizeof(WCHAR) );
+            dst += len + 1;
+        }
+        str += len;
+        if (*str) str++;
+    }
+    return ret;
+}
+
+/* parameters that are not there are left at NULL and SERVICE_NO_CHANGE */
+static BOOL parse_service_params( int argc, const WCHAR *argv[], struct service_params *sp )
+{
+    static const struct param_value types[] =
+    {
+        { L"own", SERVICE_WIN32_OWN_PROCESS },
+        { L"share", SERVICE_WIN32_SHARE_PROCESS },
+        { L"kernel", SERVICE_KERNEL_DRIVER },
+        { L"filesys", SERVICE_FILE_SYSTEM_DRIVER },
+        { L"rec", SERVICE_RECOGNIZER_DRIVER },
+        { L"interact", SERVICE_INTERACTIVE_PROCESS },
+    };
+    static const struct param_value starts[] =
+    {
+        { L"boot", SERVICE_BOOT_START },
+        { L"system", SERVICE_SYSTEM_START },
+        { L"auto", SERVICE_AUTO_START },
+        { L"demand", SERVICE_DEMAND_START },
+        { L"disabled", SERVICE_DISABLED },
+        { L"delayed-auto", SERVICE_AUTO_START },
+    };
+    static const struct param_value errors[] =
+    {
+        { L"normal", SERVICE_ERROR_NORMAL },
+        { L"severe", SERVICE_ERROR_SEVERE },
+        { L"critical", SERVICE_ERROR_CRITICAL },
+        { L"ignore", SERVICE_ERROR_IGNORE },
+    };
+    DWORD type = 0, interactive = 0, value;
+    unsigned int i;
+
+    memset( sp, 0, sizeof(*sp) );
+    sp->type = sp->start = sp->error = SERVICE_NO_CHANGE;
 
 #define PARSE(x, y) parse_string_param( (argc), (argv), &(i), (x), ARRAY_SIZE(x) - 1, (y) )
     for (i = 0; i < argc; i++)
     {
-        const WCHAR *tag, *type, *start, *error;
+        const WCHAR *str;
 
-        if (PARSE( L"displayname=", &cp->displayname )) continue;
-        if (PARSE( L"binpath=", &cp->binpath )) continue;
-        if (PARSE( L"group=", &cp->group )) continue;
-        if (PARSE( L"depend=", &cp->depend )) continue;
-        if (PARSE( L"obj=", &cp->obj )) continue;
-        if (PARSE( L"password=", &cp->password )) continue;
+        if (PARSE( L"displayname=", &sp->displayname )) continue;
+        if (PARSE( L"binpath=", &sp->binpath )) continue;
+        if (PARSE( L"group=", &sp->group )) continue;
+        if (PARSE( L"obj=", &sp->obj )) continue;
+        if (PARSE( L"password=", &sp->password )) continue;
 
-        if (PARSE( L"tag=", &tag ))
+        if (PARSE( L"depend=", &str ))
         {
-            if (!wcsicmp( tag, L"yes" ))
-            {
-                WINE_FIXME("tag argument not supported\n");
-                cp->tag = TRUE;
-            }
-            continue;
+            free( sp->depend );
+            if (!(sp->depend = parse_dependencies( str ))) return FALSE;
         }
-        if (PARSE( L"type=", &type ))
+        else if (PARSE( L"tag=", &str ))
         {
-            if (!wcsicmp( type, L"own" )) cp->type = SERVICE_WIN32_OWN_PROCESS;
-            else if (!wcsicmp( type, L"share" )) cp->type = SERVICE_WIN32_SHARE_PROCESS;
-            else if (!wcsicmp( type, L"kernel" )) cp->type = SERVICE_KERNEL_DRIVER;
-            else if (!wcsicmp( type, L"filesys" )) cp->type = SERVICE_FILE_SYSTEM_DRIVER;
-            else if (!wcsicmp( type, L"rec" )) cp->type = SERVICE_RECOGNIZER_DRIVER;
-            else if (!wcsicmp( type, L"interact" )) cp->type |= SERVICE_INTERACTIVE_PROCESS;
-            continue;
+            if ((sp->tag = !wcsicmp( str, L"yes" ))) WINE_FIXME("tag argument not supported\n");
         }
-        if (PARSE( L"start=", &start ))
+        else if (PARSE( L"type=", &str ))
         {
-            if (!wcsicmp( start, L"boot" )) cp->start = SERVICE_BOOT_START;
-            else if (!wcsicmp( start, L"system" )) cp->start = SERVICE_SYSTEM_START;
-            else if (!wcsicmp( start, L"auto" )) cp->start = SERVICE_AUTO_START;
-            else if (!wcsicmp( start, L"demand" )) cp->start = SERVICE_DEMAND_START;
-            else if (!wcsicmp( start, L"disabled" )) cp->start = SERVICE_DISABLED;
-            continue;
+            if (!parse_value( L"type=", str, types, ARRAY_SIZE(types), &value )) goto failed;
+            if (value == SERVICE_INTERACTIVE_PROCESS) interactive = value;
+            else type = value;
+            sp->type = type | interactive;
         }
-        if (PARSE( L"error=", &error ))
+        else if (PARSE( L"start=", &str ))
         {
-            if (!wcsicmp( error, L"normal" )) cp->error = SERVICE_ERROR_NORMAL;
-            else if (!wcsicmp( error, L"severe" )) cp->error = SERVICE_ERROR_SEVERE;
-            else if (!wcsicmp( error, L"critical" )) cp->error = SERVICE_ERROR_CRITICAL;
-            else if (!wcsicmp( error, L"ignore" )) cp->error = SERVICE_ERROR_IGNORE;
-            continue;
+            if (!parse_value( L"start=", str, starts, ARRAY_SIZE(starts), &sp->start )) goto failed;
+            sp->delayed = !wcsicmp( str, L"delayed-auto" );
         }
+        else if (PARSE( L"error=", &str ))
+        {
+            if (!parse_value( L"error=", str, errors, ARRAY_SIZE(errors), &sp->error )) goto failed;
+        }
+        else goto failed;
     }
 #undef PARSE
-    if (!cp->binpath) return FALSE;
     return TRUE;
+
+failed:
+    free( sp->depend );
+    return FALSE;
+}
+
+static BOOL set_delayed_start( SC_HANDLE service, BOOL delayed )
+{
+    SERVICE_DELAYED_AUTO_START_INFO info = { delayed };
+
+    return ChangeServiceConfig2W( service, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, &info );
 }
 
 static BOOL parse_failure_actions( const WCHAR *arg, SERVICE_FAILURE_ACTIONSW *fa )
@@ -220,7 +330,7 @@ static void enable_shutdown_privilege( void )
 
 static void usage( void )
 {
-    WINE_MESSAGE( "Usage: sc command servicename [parameter= value ...]\n" );
+    output( L"Usage: sc command servicename [parameter= value ...]\r\n" );
     exit( ERROR_INVALID_COMMAND_LINE );
 }
 
@@ -244,41 +354,98 @@ static const WCHAR *service_state_string( DWORD state )
     return L"";
 }
 
-static DWORD query_service( SC_HANDLE manager, const WCHAR *name )
+static void print_status( const WCHAR *name, const SERVICE_STATUS *status )
 {
+    output( L"\r\nSERVICE_NAME: %ls \r\n"
+            L"        TYPE               : %lx  %ls  %ls\r\n"
+            L"        STATE              : %lx  %ls \r\n",
+            name, status->dwServiceType, service_type_string( status->dwServiceType & ~SERVICE_INTERACTIVE_PROCESS ),
+            status->dwServiceType & SERVICE_INTERACTIVE_PROCESS ? L"(interactive)" : L"",
+            status->dwCurrentState, service_state_string( status->dwCurrentState ) );
+    if (status->dwCurrentState != SERVICE_STOPPED)
+        output( L"                                (%ls, %ls, %ls)\r\n",
+                status->dwControlsAccepted & SERVICE_ACCEPT_STOP ? L"STOPPABLE" : L"NOT_STOPPABLE",
+                status->dwControlsAccepted & SERVICE_ACCEPT_PAUSE_CONTINUE ? L"PAUSABLE" : L"NOT_PAUSABLE",
+                status->dwControlsAccepted & SERVICE_ACCEPT_PRESHUTDOWN ? L"ACCEPTS_PRESHUTDOWN" :
+                status->dwControlsAccepted & SERVICE_ACCEPT_SHUTDOWN ? L"ACCEPTS_SHUTDOWN" : L"IGNORES_SHUTDOWN" );
+    output( L"        WIN32_EXIT_CODE    : %lu  (0x%lx)\r\n"
+            L"        SERVICE_EXIT_CODE  : %lu  (0x%lx)\r\n"
+            L"        CHECKPOINT         : 0x%lx\r\n"
+            L"        WAIT_HINT          : 0x%lx\r\n",
+            status->dwWin32ExitCode, status->dwWin32ExitCode,
+            status->dwServiceSpecificExitCode, status->dwServiceSpecificExitCode,
+            status->dwCheckPoint, status->dwWaitHint );
+}
+
+static DWORD query_service( SC_HANDLE manager, const WCHAR *name, BOOL extended )
+{
+    SERVICE_STATUS_PROCESS status;
+    DWORD size, ret = ERROR_SUCCESS;
     SC_HANDLE service;
-    SERVICE_STATUS status;
+
+    if (!(service = OpenServiceW( manager, name, SERVICE_QUERY_STATUS )))
+        return report_error( L"EnumQueryServicesStatus:OpenService" );
+
+    if (QueryServiceStatusEx( service, SC_STATUS_PROCESS_INFO, (BYTE *)&status, sizeof(status), &size ))
+    {
+        /* SERVICE_STATUS_PROCESS begins with the members of SERVICE_STATUS */
+        print_status( name, (const SERVICE_STATUS *)&status );
+        if (extended)
+            output( L"        PID                : %lu\r\n"
+                    L"        FLAGS              : %ls\r\n", status.dwProcessId,
+                    status.dwServiceFlags & SERVICE_RUNS_IN_SYSTEM_PROCESS ? L"RUNS_IN_SYSTEM_PROCESS" : L"" );
+    }
+    else ret = report_error( L"QueryServiceStatusEx" );
+
+    CloseServiceHandle( service );
+    return ret;
+}
+
+static DWORD create_service( SC_HANDLE manager, const WCHAR *name, const struct service_params *sp )
+{
     DWORD ret = ERROR_SUCCESS;
+    SC_HANDLE service;
 
-    service = OpenServiceW( manager, name, SERVICE_QUERY_STATUS );
-    if (service)
+    if (!sp->binpath)
     {
-        if (!QueryServiceStatus( service, &status ))
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to query service status %lu\n", ret);
-        }
-        else
-            printf( "SERVICE_NAME: %ls\n"
-                    "        TYPE               : %lx  %ls\n"
-                    "        STATE              : %lx  %ls\n"
-                    "        WIN32_EXIT_CODE    : %lu  (0x%lx)\n"
-                    "        SERVICE_EXIT_CODE  : %lu  (0x%lx)\n"
-                    "        CHECKPOINT         : 0x%lx\n"
-                    "        WAIT_HINT          : 0x%lx\n",
-                    name, status.dwServiceType, service_type_string( status.dwServiceType ),
-                    status.dwCurrentState, service_state_string( status.dwCurrentState ),
-                    status.dwWin32ExitCode, status.dwWin32ExitCode,
-                    status.dwServiceSpecificExitCode, status.dwServiceSpecificExitCode,
-                    status.dwCheckPoint, status.dwWaitHint );
-        CloseServiceHandle( service );
+        SetLastError( ERROR_INVALID_ADDRESS );
+        return report_error( L"CreateService" );
     }
+    if (sp->tag && !sp->group)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return report_error( L"CreateService" );
+    }
+
+    service = CreateServiceW( manager, name, sp->displayname, SERVICE_ALL_ACCESS,
+                              sp->type == SERVICE_NO_CHANGE ? SERVICE_WIN32_OWN_PROCESS : sp->type,
+                              sp->start == SERVICE_NO_CHANGE ? SERVICE_DEMAND_START : sp->start,
+                              sp->error == SERVICE_NO_CHANGE ? SERVICE_ERROR_NORMAL : sp->error,
+                              sp->binpath, sp->group, NULL, sp->depend, sp->obj, sp->password );
+    if (!service) return report_error( L"CreateService" );
+
+    if (sp->delayed && !set_delayed_start( service, TRUE )) ret = report_error( L"ChangeServiceConfig2" );
+    else report_success( L"CreateService" );
+    CloseServiceHandle( service );
+    return ret;
+}
+
+static DWORD config_service( SC_HANDLE manager, const WCHAR *name, const struct service_params *sp )
+{
+    DWORD ret = ERROR_SUCCESS;
+    SC_HANDLE service;
+
+    if (!(service = OpenServiceW( manager, name, SERVICE_CHANGE_CONFIG ))) return report_error( L"OpenService" );
+
+    if (!ChangeServiceConfigW( service, sp->type, sp->start, sp->error, sp->binpath, sp->group, NULL,
+                               sp->depend, sp->obj, sp->password, sp->displayname ))
+        ret = report_error( L"ChangeServiceConfig" );
+    /* any other start type ends the delayed start */
+    else if (sp->start != SERVICE_NO_CHANGE && !set_delayed_start( service, sp->delayed ))
+        ret = report_error( L"ChangeServiceConfig2" );
     else
-    {
-        ret = GetLastError();
-        WINE_ERR("failed to open service %lu\n", ret);
-    }
-
+        report_success( L"ChangeServiceConfig" );
+    CloseServiceHandle( service );
     return ret;
 }
 
@@ -299,39 +466,25 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
     manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_ALL_ACCESS );
     if (!manager)
     {
-        ret = GetLastError();
-        WINE_ERR("failed to open service manager: %lu\n", ret);
-        return ret;
+        return report_error( L"OpenSCManager" );
     }
 
-    if (!wcsicmp( argv[1], L"create" ))
+    if (!wcsicmp( argv[1], L"create" ) || !wcsicmp( argv[1], L"config" ))
     {
-        struct create_params cp;
+        struct service_params sp;
 
-        if (argc < 4)
+        if (argc < 4 || !parse_service_params( argc - 3, argv + 3, &sp ))
         {
             CloseServiceHandle( manager );
             usage();
         }
-        if (!parse_create_params( argc - 3, argv + 3, &cp ))
-        {
-            WINE_ERR("failed to parse create parameters\n");
-            CloseServiceHandle( manager );
-            return ret;
-        }
-        service = CreateServiceW( manager, argv[2], cp.displayname, SERVICE_ALL_ACCESS,
-                                  cp.type, cp.start, cp.error, cp.binpath, cp.group, NULL,
-                                  cp.depend, cp.obj, cp.password );
-        if (service)
-        {
-            CloseServiceHandle( service );
-            ret = ERROR_SUCCESS;
-        }
-        else
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to create service %lu\n", ret);
-        }
+        if (!wcsicmp( argv[1], L"create" )) ret = create_service( manager, argv[2], &sp );
+        else ret = config_service( manager, argv[2], &sp );
+        free( sp.depend );
+    }
+    else if (!wcsicmp( argv[1], L"description" ) && argc < 4)
+    {
+        output( L"Usage: sc description servicename text\r\n" );
     }
     else if (!wcsicmp( argv[1], L"description" ))
     {
@@ -339,19 +492,15 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
         if (service)
         {
             SERVICE_DESCRIPTIONW sd;
-            sd.lpDescription = argc > 3 ? (WCHAR *)argv[3] : NULL;
+            sd.lpDescription = (WCHAR *)argv[3];
             if (!ChangeServiceConfig2W( service, SERVICE_CONFIG_DESCRIPTION, &sd ))
-            {
-                ret = GetLastError();
-                WINE_ERR("failed to set service description %lu\n", ret);
-            }
+                ret = report_error( L"ChangeServiceConfig2" );
+            else
+                report_success( L"ChangeServiceConfig2" );
             CloseServiceHandle( service );
         }
         else
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to open service %lu\n", ret);
-        }
+            ret = report_error( L"OpenService" );
     }
     else if (!wcsicmp( argv[1], L"failure" ))
     {
@@ -364,10 +513,9 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
             {
                 enable_shutdown_privilege();
                 if (!ChangeServiceConfig2W( service, SERVICE_CONFIG_FAILURE_ACTIONS, &sfa ))
-                {
-                    ret = GetLastError();
-                    WINE_ERR("failed to set service failure actions %lu\n", ret);
-                }
+                    ret = report_error( L"ChangeServiceConfig2" );
+                else
+                    report_success( L"ChangeServiceConfig2" );
                 free( sfa.lpsaActions );
             }
             else
@@ -375,10 +523,7 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
             CloseServiceHandle( service );
         }
         else
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to open service %lu\n", ret);
-        }
+            ret = report_error( L"OpenService" );
     }
     else if (!wcsicmp( argv[1], L"delete" ))
     {
@@ -386,17 +531,13 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
         if (service)
         {
             if (!DeleteService( service ))
-            {
-                ret = GetLastError();
-                WINE_ERR("failed to delete service %lu\n", ret);
-            }
+                ret = report_error( L"DeleteService" );
+            else
+                report_success( L"DeleteService" );
             CloseServiceHandle( service );
         }
         else
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to open service %lu\n", ret);
-        }
+            ret = report_error( L"OpenService" );
     }
     else if (!wcsicmp( argv[1], L"start" ))
     {
@@ -404,19 +545,13 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
         if (service)
         {
             if (!StartServiceW( service, argc - 3, argv + 3 ))
-            {
-                ret = GetLastError();
-                WINE_ERR("failed to start service %lu\n", ret);
-            }
+                ret = report_error( L"StartService" );
             else
-                ret = query_service( manager, argv[2] );
+                ret = query_service( manager, argv[2], TRUE );
             CloseServiceHandle( service );
         }
         else
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to open service %lu\n", ret);
-        }
+            ret = report_error( L"StartService: OpenService" );
     }
     else if (!wcsicmp( argv[1], L"stop" ))
     {
@@ -424,23 +559,21 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
         if (service)
         {
             if (!ControlService( service, SERVICE_CONTROL_STOP, &status ))
-            {
-                ret = GetLastError();
-                WINE_ERR("failed to stop service %lu\n", ret);
-            }
+                ret = report_error( L"ControlService" );
             else
-                ret = query_service( manager, argv[2] );
+                print_status( argv[2], &status );
             CloseServiceHandle( service );
         }
         else
-        {
-            ret = GetLastError();
-            WINE_ERR("failed to open service %lu\n", ret);
-        }
+            ret = report_error( L"OpenService" );
     }
     else if (!wcsicmp( argv[1], L"query" ))
     {
-        ret = query_service( manager, argv[2] );
+        ret = query_service( manager, argv[2], FALSE );
+    }
+    else if (!wcsicmp( argv[1], L"queryex" ))
+    {
+        ret = query_service( manager, argv[2], TRUE );
     }
     else if (!wcsicmp( argv[1], L"sdset" ))
     {
@@ -448,7 +581,8 @@ int __cdecl wmain( int argc, const WCHAR *argv[] )
     }
     else
     {
-        WINE_FIXME("command not supported\n");
+        WINE_FIXME("command %s not supported\n", debugstr_w(argv[1]));
+        output( L"\r\nERROR: Unrecognized command\r\n\r\n" );
         ret = ERROR_INVALID_COMMAND_LINE;
     }
 
