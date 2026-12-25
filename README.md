@@ -151,15 +151,16 @@ sudo pacman -S --needed wine alsa-lib libpulse gst-plugins-base-libs \
 ```
 
 Release builds have no FFmpeg support, so media decoding goes through GStreamer. They
-contain Wine and the WineASIO driver only: no applications, plugins or installers. How to
+contain Wine and WineASIO only: no applications, plugins or installers. How to
 check a download is described under [Verifying this fork](#verifying-this-fork).
 
 ### ASIO driver (WineASIO)
 
 Release builds newer than `build-11.0-1595-gfeb8e00d20` include
-[WineASIO](https://github.com/giang17/wineasio) 1.6.6, an ASIO driver that connects Windows
-audio programs to JACK. One command registers it in a Wine prefix that exists already, for
-64-bit and 32-bit programs:
+[WineASIO](https://github.com/giang17/wineasio), an ASIO driver that connects Windows audio
+programs to JACK; those newer than `build-11.0-1610-gab789f48aa` have version 1.6.7 with its
+settings panel. One command registers the driver in a Wine prefix that exists already, for 64-bit
+and 32-bit programs:
 
 ```bash
 /opt/wine-d2d1-dcomp-<version>/bin/wineasio-register --prefix ~/.wine-d2d1
@@ -170,9 +171,11 @@ audio programs to JACK. One command registers it in a Wine prefix that exists al
 - It serves only programs with ASIO support. Others keep using Wine's own audio drivers.
 - Run it once per prefix, without `sudo`. `--uninstall` removes the registration, `--dry-run`
   only shows the steps.
-- WineASIO's settings panel is not included. The
-  [WineASIO README](https://github.com/giang17/wineasio#configuration) lists the registry
-  values and environment variables that set the same options.
+- The ASIO settings button of a program opens WineASIO's settings panel,
+  `bin/wineasio-settings`. It needs Python 3 with PyQt6 or PyQt5: package `python3-pyqt6` on
+  Debian, Ubuntu and Fedora, `python3-pyqt5` on Ubuntu 22.04, `python-pyqt6` on Arch Linux.
+  Without it, the registry values and environment variables in the
+  [WineASIO README](https://github.com/giang17/wineasio#configuration) set the same options.
 
 A build from source has no WineASIO. The
 [WineASIO releases](https://github.com/giang17/wineasio/releases) carry a package with an
