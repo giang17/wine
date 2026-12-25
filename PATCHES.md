@@ -3239,8 +3239,10 @@ This is the recommended branch. What it changes, by subsystem:
   XTEST device that wintab takes for a stylus (`projects/xi-device-gone-796` in the workspace):
   removed while the window's thread sleeps, 5 of 5 runs ended on both branches and none does now;
   with an ordinary XTEST pointer the same on the devel branch, while 11.0 was not affected; five
-  clicks with the pen gave 0 packets on the devel branch and give 15, as on 11.0. No tablet hardware
-  was tested (issue 796)
+  clicks with the pen gave 0 packets on the devel branch and give 15, as on 11.0. With a Gaomon
+  tablet, one run each: pulling the plug after taps of the pen ended the process on both branches
+  and does not now, and 15 s of drawing after a click with the mouse gave 1 packet on the devel
+  branch and give 1735, with pressure and the side buttons of the pen (issue 796)
 - **win32u**: the menu bar of a captioned window is measured and drawn through the
   undocumented non-client theming messages, as on Windows: `WM_UAHMEASUREMENUITEM`
   (0x0094) per item with an item size of 0x16, `WM_UAHINITMENU` (0x0093) before measuring
