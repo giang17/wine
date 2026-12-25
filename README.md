@@ -151,8 +151,32 @@ sudo pacman -S --needed wine alsa-lib libpulse gst-plugins-base-libs \
 ```
 
 Release builds have no FFmpeg support, so media decoding goes through GStreamer. They
-contain Wine only: no applications, plugins or installers. How to check a download is
-described under [Verifying this fork](#verifying-this-fork).
+contain Wine and the WineASIO driver only: no applications, plugins or installers. How to
+check a download is described under [Verifying this fork](#verifying-this-fork).
+
+### ASIO driver (WineASIO)
+
+Release builds newer than `build-11.0-1595-gfeb8e00d20` include
+[WineASIO](https://github.com/giang17/wineasio) 1.6.6, an ASIO driver that connects Windows
+audio programs to JACK. One command registers it in a Wine prefix that exists already, for
+64-bit and 32-bit programs:
+
+```bash
+/opt/wine-d2d1-dcomp-<version>/bin/wineasio-register --prefix ~/.wine-d2d1
+```
+
+- It needs a running JACK server, jackd or PipeWire's JACK, and loads `libjack.so.0`. Where
+  that is jackd's library but PipeWire runs, start the program through `pw-jack`.
+- It serves only programs with ASIO support. Others keep using Wine's own audio drivers.
+- Run it once per prefix, without `sudo`. `--uninstall` removes the registration, `--dry-run`
+  only shows the steps.
+- WineASIO's settings panel is not included. The
+  [WineASIO README](https://github.com/giang17/wineasio#configuration) lists the registry
+  values and environment variables that set the same options.
+
+A build from source has no WineASIO. The
+[WineASIO releases](https://github.com/giang17/wineasio/releases) carry a package with an
+installer for Wine 10.2 and later.
 
 ### Packages by others
 
@@ -214,7 +238,8 @@ and the [fonts a prefix needs for plugin GUIs](documentation/wine-font-setup-gui
 
 **A release build:** the checksum, and the attestation that the archive was built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml) from the commit the release
-names.
+names. The WineASIO files in it are not built there: the workflow takes them from the WineASIO
+release it names, pinned by checksum, and that release has an attestation of its own.
 
 ```bash
 sha256sum -c --ignore-missing wine-d2d1-dcomp-<version>.sha256
