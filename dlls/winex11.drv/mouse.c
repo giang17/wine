@@ -144,8 +144,6 @@ MAKE_FUNCPTR(XIFreeDeviceInfo);
 MAKE_FUNCPTR(XIQueryDevice);
 MAKE_FUNCPTR(XIQueryVersion);
 MAKE_FUNCPTR(XISelectEvents);
-MAKE_FUNCPTR(XOpenDevice);
-MAKE_FUNCPTR(XCloseDevice);
 MAKE_FUNCPTR(XGetDeviceButtonMapping);
 #undef MAKE_FUNCPTR
 #endif
@@ -293,31 +291,43 @@ void x11drv_init_mouse( Display *display )
     free( InterlockedExchangePointer( (void**)&pointer_mapping, tmp ) );
 }
 
+static int device_mapping_error( Display *display, XErrorEvent *event, void *arg )
+{
+    return 1;
+}
+
 static void update_device_mapping( Display *display, int deviceid )
 {
+    /* The request only takes the id. Opening the device is not needed, and closing it would drop
+     * the events that wintab selected for it on the same connection. */
+    XDevice device = { .device_id = deviceid };
     struct mouse_button_mapping *tmp;
-    XDevice *device;
+    int count;
 
-    if (!deviceid || !(device = pXOpenDevice( display, deviceid )))
-    {
-        WARN( "Unable to open cursor device %d\n", deviceid );
-        return;
-    }
+    if (!deviceid) return;
 
     if (!(tmp = malloc( sizeof(*tmp) )))
     {
         WARN( "Unable to allocate device mapping.\n" );
-        pXCloseDevice( display, device );
+        return;
+    }
+
+    /* the device may have been removed since it sent the event */
+    X11DRV_expect_error( display, device_mapping_error, NULL );
+    count = pXGetDeviceButtonMapping( display, &device, tmp->buttons, ARRAY_SIZE( tmp->buttons ) );
+    if (X11DRV_check_error() || count <= 0)
+    {
+        WARN( "Unable to get the button mapping of device %d\n", deviceid );
+        free( tmp );
         return;
     }
 
     tmp->deviceid = deviceid;
-    tmp->button_count = ARRAY_SIZE( tmp->buttons );
-    tmp->button_count = pXGetDeviceButtonMapping( display, device, tmp->buttons, tmp->button_count );
+    tmp->button_count = count;
+    TRACE( "device %d, %d buttons, mapped to %u %u %u\n", deviceid, count, tmp->buttons[0],
+           count > 1 ? tmp->buttons[1] : 0, count > 2 ? tmp->buttons[2] : 0 );
 
     free( InterlockedExchangePointer( (void**)&device_mapping, tmp ) );
-
-    pXCloseDevice( display, device );
 }
 
 /***********************************************************************
@@ -2213,8 +2223,6 @@ void x11drv_xinput2_load(void)
     LOAD_FUNCPTR(XIQueryDevice);
     LOAD_FUNCPTR(XIQueryVersion);
     LOAD_FUNCPTR(XISelectEvents);
-    LOAD_FUNCPTR(XOpenDevice);
-    LOAD_FUNCPTR(XCloseDevice);
     LOAD_FUNCPTR(XGetDeviceButtonMapping);
 #undef LOAD_FUNCPTR
 
