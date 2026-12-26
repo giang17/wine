@@ -437,6 +437,17 @@ This is the recommended branch. What it changes, by subsystem:
   was released; all six pass, 64- and 32-bit. soothe3 1.0.6 itself, inserted in REAPER 7.82
   (the Windows build under Wine, not through yabridge), creates its two targets, draws and
   lets REAPER exit cleanly
+- **DComp surface draws start with a clean Direct2D context**: `IDCompositionSurface::BeginDraw()`
+  hands out a new `ID2D1DeviceContext` for every draw. An application may leave a clip, a layer or
+  a transform behind at `EndDraw()`; on Windows 10 the next draw of the surface starts without
+  them, while a Direct2D context that is used again keeps a clip and a transform. The surface
+  reused one context, and the editor of Fuse Audio Labs Bucket-500 2.7.0 (VSTGUI), which leaves
+  one clip per frame, was cut to the area of its first partial update from then on: it looked
+  frozen after "Start Trial" or the first knob drag. Measured with
+  `projects/dcomp-bucket500-freeze/clip.cpp` (nothing, a clip, two clips, a transform, one pop too
+  many or a layer left behind): 6 of 6 cases as on Windows 10, 4 before; five pointer moves on and
+  off the buttons of the editor each repaint it, before only the first two did. A new context
+  costs about 10 us per frame on NVIDIA and 42 us on llvmpipe in a frame with text (issue 809)
 - **Two DComp targets on one window**: Windows lets a window carry one target created with
   `topmost` set and one without and composes the topmost tree over the other. Here the two
   swapchains replaced each other on the window, and the transparent parts of the topmost
