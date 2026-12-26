@@ -2289,8 +2289,8 @@ This is the recommended branch. What it changes, by subsystem:
   Plugin Alliance plug-ins built on VSTGUI (226x22826 for THE OVEN, 418x18200, 400x16800,
   144x18228, report by ptfarina) were never created, VSTGUI makes no second attempt, and knobs,
   meters and LEDs stayed blank. When the texture of the full size cannot be created, a drawable
-  bitmap (`D2D1_BITMAP_OPTIONS_NONE`, 8 bits per channel) now goes into a texture reduced to the
-  limit of the feature level along each axis that exceeds it (halved while that fails too), its
+  bitmap (`D2D1_BITMAP_OPTIONS_NONE`, 8 bits per channel) now goes into a texture reduced to
+  16384 pixels along each axis that exceeds them (halved while that fails too), its
   data averaged down; `GetPixelSize()` keeps the full size, and drawing samples with normalised
   coordinates, so the bitmap is drawn at its full size at the resolution of the texture (226x16384
   for 226x22826).
@@ -2302,7 +2302,11 @@ This is the recommended branch. What it changes, by subsystem:
   (`projects/d2d1-large-bitmap-767`, llvmpipe on `:99`) strips of 226x22826 and 20000x64 with one
   colour per frame, created in each of the three ways and filled whole or frame by frame, draw
   every checked frame in its colour; before, all of them failed with `E_INVALIDARG`. The d2d1 test
-  fails on the same lines before and after (issue 767)
+  fails on the same lines before and after (issue 767). The reduction first started at the limit
+  of the feature level, 8192 for the feature level 10_0 devices d2d1 creates for the render targets
+  of a factory: on Intel the 540x32670 knob strip of Fuse Audio Labs Bucket-500 2.2.1 was stored at
+  540x8192 and its knobs were blurred (report by manub5, giang17/wine issue 52). With `draw.exe 10`
+  (feature level 10_0, llvmpipe) a strip of that size is now stored at 540x16384
 - **d2d1**: `ID2D1HwndRenderTarget::Resize()` on a multi-threaded factory holds the factory
   lock for the whole call. A resize takes the target off the device context, resizes the swap
   chain (or, on the GDI present path, creates a new bitmap) and sets the new target; the lock
