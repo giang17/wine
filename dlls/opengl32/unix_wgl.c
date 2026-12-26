@@ -613,6 +613,25 @@ static BOOL context_draws_front( struct opengl_context *ctx )
     return FALSE;
 }
 
+static void copy_front_buffer_back( const struct opengl_funcs *funcs, struct opengl_context *ctx,
+                                    struct opengl_drawable *read, struct opengl_drawable *draw )
+{
+    GLenum mask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+    GLboolean scissor = funcs->p_glIsEnabled( GL_SCISSOR_TEST );
+    SIZE size = draw->virtual_size;
+
+    WARN( "Front buffer rendering emulation, copying front buffer back\n" );
+
+    if (ctx->read_fbo) funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+    funcs->p_glReadBuffer( GL_FRONT_LEFT );
+    /* the scissor test applies to the blit as well, the whole buffer is needed */
+    if (scissor) funcs->p_glDisable( GL_SCISSOR_TEST );
+    funcs->p_glBlitFramebuffer( 0, 0, size.cx, size.cy, 0, 0, size.cx, size.cy, mask, GL_NEAREST );
+    if (scissor) funcs->p_glEnable( GL_SCISSOR_TEST );
+    if (ctx->read_fbo) funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, ctx->read_fbo );
+    else funcs->p_glReadBuffer( drawable_buffer_from_buffer( read, ctx->read_buffer ) );
+}
+
 static void flush_context( TEB *teb, void (*flush)(void) )
 {
     struct opengl_drawable *read, *draw;
@@ -636,19 +655,7 @@ static void flush_context( TEB *teb, void (*flush)(void) )
     }
     if (flags & GL_FLUSH_PRESENT || (ctx && !ctx->draw->client)) pop_default_fbo_buffers( teb );
 
-    if (copy_back)
-    {
-        GLenum mask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
-        SIZE size = draw->virtual_size;
-
-        WARN( "Front buffer rendering emulation, copying front buffer back\n" );
-
-        if (ctx->read_fbo) funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
-        funcs->p_glReadBuffer( GL_FRONT_LEFT );
-        funcs->p_glBlitFramebuffer( 0, 0, size.cx, size.cy, 0, 0, size.cx, size.cy, mask, GL_NEAREST );
-        if (ctx->read_fbo) funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, ctx->read_fbo );
-        else funcs->p_glReadBuffer( drawable_buffer_from_buffer( read, ctx->read_buffer ) );
-    }
+    if (copy_back) copy_front_buffer_back( funcs, ctx, read, draw );
 }
 
 void wrap_glFinish( TEB *teb, PFN_glFinish p_glFinish )
@@ -695,6 +702,9 @@ void wrap_glViewport( TEB *teb, GLint x, GLint y, GLsizei width, GLsizei height,
 BOOL wrap_wglSwapBuffers( TEB *teb, HDC hdc )
 {
     const struct opengl_funcs *funcs = get_dc_funcs( hdc );
+    struct opengl_drawable *read, *draw;
+    struct opengl_client_context *client;
+    struct opengl_context *ctx;
     BOOL ret;
 
     if (!funcs->p_wglSwapBuffers) return FALSE;
@@ -706,6 +716,13 @@ BOOL wrap_wglSwapBuffers( TEB *teb, HDC hdc )
     }
 
     pop_default_fbo_buffers( teb );
+
+    if (ret && (ctx = get_current_context( teb, &read, &draw, &client )) && !ctx->draw_fbo && draw->client &&
+        !draw->doublebuffer && !draw->preserved && draw->buffer_map[0] == GL_BACK_LEFT)
+    {
+        /* swapping doesn't change the contents of a single-buffered window */
+        copy_front_buffer_back( teb->glTable, ctx, read, draw );
+    }
     return ret;
 }
 
