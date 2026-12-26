@@ -14487,9 +14487,30 @@ xmlSchemaFixupTypeAttributeUses(xmlSchemaParserCtxtPtr pctxt,
 inherit_next: {}
 	    }
 	} else {
+	    int usesCount = uses ? uses->nbItems : 0;
+	    xmlSchemaAttributeUsePtr tmp;
+
 	    /* Extension. */
 	    for (i = 0; i < baseUses->nbItems; i++) {
 		use = baseUses->items[i];
+		/*
+		* Wine: MSXML accepts an attribute that the extension
+		* declares again with the type definition of the base, and
+		* uses the declaration of the extension. Any other
+		* duplicate is left to xmlSchemaCheckCTPropsCorrect().
+		*/
+		for (j = 0; j < usesCount; j++) {
+		    tmp = uses->items[j];
+		    if ((WXS_ATTRUSE_DECL_NAME(use) ==
+			    WXS_ATTRUSE_DECL_NAME(tmp)) &&
+			(WXS_ATTRUSE_DECL_TNS(use) ==
+			    WXS_ATTRUSE_DECL_TNS(tmp)) &&
+			(WXS_ATTRUSE_TYPEDEF(use) ==
+			    WXS_ATTRUSE_TYPEDEF(tmp)))
+			break;
+		}
+		if (j < usesCount)
+		    continue;
 		if (uses == NULL) {
 		    type->attrUses = xmlSchemaItemListCreate();
 		    if (type->attrUses == NULL)
