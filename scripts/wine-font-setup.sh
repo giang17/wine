@@ -46,8 +46,10 @@
 #      ships with no distribution, so the script takes the files from a
 #      directory you point it at — C:\Windows\Fonts of a Windows installation
 #      you are licensed to use — and copies and registers them.  Steinberg's
-#      current applications (Cubase 15, Nuendo 15) crash without it.  From the
-#      same directory it takes Malgun Gothic (malgun.ttf), the file FL Studio
+#      current applications (Cubase 15, Nuendo 15) crash without it.  While the
+#      family is missing, a FontSubstitutes entry points it at Wine's Tahoma, so
+#      that a lookup by name finds something: the editor of TX16Wx stayed empty
+#      without one (giang17/wine issue 53).  From the same directory it takes Malgun Gothic (malgun.ttf), the file FL Studio
 #      2026 draws the flat sign of its chord names from (issue 618).
 #
 # Fonts are located through fontconfig, so distribution paths do not matter.
@@ -382,6 +384,21 @@ for fam in "${SUBST_FAMILIES[@]}"; do
 done
 have_subst=0; [ "$n_subst" -eq "${#SUBST_FAMILIES[@]}" ] && have_subst=1
 
+# Segoe UI itself while the family is missing (giang17/wine issue 53).  TX16Wx
+# asks DirectWrite for it by name and throws on a miss, which leaves its editor
+# empty.  Tahoma always is in a prefix, Wine ships it, and it runs as wide as the
+# genuine Segoe UI (0.999 of its width over four interface strings, Liberation Sans 1.019,
+# DejaVu Sans 1.134).  The entry goes away again once the genuine family is in
+# the prefix: dwrite and CreateFont() look for the family first, but the
+# enumeration of GDI follows the entry first, and win32u resolves the system UI
+# font through it -- the messages of every application stayed at Tahoma.
+SEGOE_STANDIN="Tahoma"
+segoe_subst=$(reg_value "$SYSREG" "$SUBST_KEY" "Segoe UI")
+have_segoe_name=0
+{ [ "$have_segoe" -eq 1 ] || [ -n "$segoe_subst" ] || have_family "Segoe UI"; } && have_segoe_name=1
+segoe_subst=${segoe_subst#*=}; segoe_subst=${segoe_subst//\"/}
+stale_segoe_subst() { [ "$have_segoe" -eq 1 ] && [ "$segoe_subst" = "$SEGOE_STANDIN" ]; }
+
 # MS Core Fonts: genuine files, free stand-ins, or nothing at all.  "Arial" is
 # the representative — it is the family the known crash cases open by path and
 # the one applications ask for by name most often.
@@ -476,6 +493,13 @@ printf '  %-34s %s\n' "SystemLink values well-formed" \
 printf '  %-34s %s\n' "Segoe UI (Steinberg applications)" \
     "$( [ "$have_segoe" -eq 1 ] && echo present \
         || echo "absent — Cubase 15 Hub crashes without it; install with --segoe-from DIR" )"
+if stale_segoe_subst; then
+    printf '  %-34s %s\n' "Segoe UI by name" "the stand-in $segoe_subst hides it from GDI — removed on apply"
+fi
+[ "$have_segoe" -eq 1 ] || printf '  %-34s %s\n' "Segoe UI by name (TX16Wx)" \
+    "$( if [ -n "$segoe_subst" ]; then echo "stand-in: $segoe_subst"; \
+        elif [ "$have_segoe_name" -eq 1 ]; then echo "installed on the host"; \
+        else echo "missing — the editor of TX16Wx stays empty"; fi )"
 printf '  %-34s %s\n' "Malgun Gothic (FL Studio flats)" \
     "$( [ "$have_malgun" -eq 1 ] && echo present \
         || echo "absent — FL Studio 2026 draws U+266D as a box; install with --segoe-from DIR" )"
@@ -504,7 +528,7 @@ fi
 if [ "$CHECK_ONLY" -eq 1 ]; then
     echo
     if [ "$have_fonts" -eq 1 ] && [ "$fonts_registered" -eq 1 ] && [ "$have_link" -eq 1 ] && [ "$have_rendering" -eq 1 ] &&
-       [ "$mangled_links" -eq 0 ] && [ "$have_uifont" -eq 1 ] && [ "$have_subst" -eq 1 ] &&
+       [ "$mangled_links" -eq 0 ] && [ "$have_uifont" -eq 1 ] && [ "$have_subst" -eq 1 ] && [ "$have_segoe_name" -eq 1 ] && ! stale_segoe_subst &&
        [ "$have_mscore" -eq 1 ] && [ "$have_consolas" -eq 1 ]; then
         echo "Font setup is complete."
         exit 0
@@ -631,7 +655,7 @@ elif [ "$DO_MSCORE" -eq 1 ]; then
         echo "    $n_file_subst file(s) under the MS names, ${#subst_lines[@]} family substitute(s)"
         echo "    metrics match for Arial, Times New Roman and Courier New only;"
         echo "    Verdana, Georgia, Impact, Comic Sans, Trebuchet and Andale shift."
-        echo "    Segoe UI cannot be covered this way and is not in winetricks either."
+        echo "    Segoe UI is not in winetricks either; see --segoe-from."
         if ! have_family "Liberation Sans"; then
             echo "    Liberation is not installed — without it only the DejaVu entries apply:"
             echo "      Debian/Ubuntu : fonts-liberation"
@@ -757,6 +781,18 @@ if [ "$have_subst" -eq 0 ]; then
             /v "$fam" /t REG_SZ /d "Segoe UI" /f </dev/null >/dev/null 2>&1
     done
 fi
+if [ "$have_segoe" -eq 0 ] && [ "$have_segoe_name" -eq 0 ]; then
+    echo "  Segoe UI is not in this prefix: setting the family substitute -> $SEGOE_STANDIN..."
+    WINEPREFIX="$PREFIX" WINEDEBUG=-all "$WINE" reg add \
+        'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' \
+        /v "Segoe UI" /t REG_SZ /d "$SEGOE_STANDIN" /f </dev/null >/dev/null 2>&1
+    want_segoe_subst=1
+elif stale_segoe_subst; then
+    echo "  Segoe UI is in this prefix: removing the family substitute -> $segoe_subst..."
+    WINEPREFIX="$PREFIX" WINEDEBUG=-all "$WINE" reg delete \
+        'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' \
+        /v "Segoe UI" /f </dev/null >/dev/null 2>&1
+fi
 
 # --- 4b. text rendering switches ---------------------------------------------
 # This branch renders ClearType and greyscale text closer to what Windows does,
@@ -876,8 +912,11 @@ fonts_values_ok() {
 }
 uifont_ok() { [ "$(uifont_face MenuFont)" = "Segoe UI" ]; }
 
+segoe_subst_ok() { [ -n "$(reg_value "$SYSREG" "$SUBST_KEY" "Segoe UI")" ]; }
+
 wait_for fontlink_ok
 wait_for fonts_values_ok
+[ "${want_segoe_subst:-0}" -eq 0 ] || wait_for segoe_subst_ok
 
 ok=1
 for f in "${REQUIRED[@]}"; do
@@ -892,6 +931,9 @@ printf '%s\n' "$(fontlink_block)" | grep -q '^"DejaVu Sans"=.*NotoSansSymbols2' 
     echo "ERROR: the FontLink entry did not appear in $SYSREG." >&2
     echo "       Is '$WINE' the right binary for this prefix?" >&2
     ok=0; }
+if [ "${want_segoe_subst:-0}" -eq 1 ] && ! segoe_subst_ok; then
+    echo "ERROR: the family substitute for Segoe UI did not appear in $SYSREG." >&2; ok=0
+fi
 if [ "$DO_RENDERING" -eq 1 ]; then
     # Single quotes: in double quotes the shell would collapse the doubled
     # backslashes of a registry path into single ones and nothing would match.

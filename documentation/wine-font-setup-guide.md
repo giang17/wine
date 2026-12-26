@@ -122,6 +122,13 @@ with its own defaults.
 
 Neither route covers **Segoe UI** — there is no package and no winetricks verb
 for it. Section 2b describes what depends on it and how `--segoe-from` installs it.
+While the family is missing, the script points it at Wine's Tahoma in the
+`FontSubstitutes` key, so that a lookup by name succeeds: TX16Wx throws on a miss and
+leaves its editor empty (giang17/wine issue 53). Tahoma runs as wide as Segoe UI (0.999
+of its width over four interface strings). A later run with the genuine family in the
+prefix removes the entry, because the font enumeration of GDI follows it before it looks
+for the family, and the system UI font would stay at Tahoma. The entry does not replace
+the genuine family for Cubase 15 and Nuendo 15; that was not tested.
 
 ### Consolas
 
