@@ -67,6 +67,7 @@ there, or, where it does not or upstream changed the functions involved since
 | ntdll | On Linux a read-only section view is a writable private mapping; mapped while mlockall(MCL_FUTURE) is in effect (WineASIO) it is filled with copies of its pages and stops following the section, the shared session memory of win32u included | `bd635115748` | - |
 | opengl32, winex11 | The front buffer emulation of a single-buffered window copies from `GL_FRONT_LEFT` after the swap, which Mesa cannot read for an EGL window; the picture is erased and the window black after `SwapBuffers()` | `ffb462280f1` | - |
 | opengl32 | The same copy is limited by the scissor test of the application, and `SwapBuffers()` is not followed by one; where a driver swaps two buffers in turn, every other frame of a window that adds to its picture is missing | `d7b6eeba676` | - |
+| msxml3 (libxml2) | A schema in which a type derived by extension repeats an attribute of its base with the same type definition is rejected, `XMLSchemaCache::add()` returns `E_FAIL`; MSXML 6 accepts it | `8e5c119ad29` | [61117](https://bugs.winehq.org/show_bug.cgi?id=61117) |
 | iphlpapi | `GetAdaptersInfo()` reports an estimated buffer size; Nuendo 15's ADR API network setup fails | `ef6039d796a` | - |
 | server | The pointer stays invisible after `ShowCursor(TRUE)` when a null cursor was set while it was hidden (WebView2 sliders) | `bd76fa41cc6` | - |
 | server | A top-level surface flush paints over child windows of another process; single black frames over embedded WebView2 and CEF views | `74639e37b06` | - |
