@@ -158,8 +158,8 @@ MSCORE_FILE_SUBST=(
 
 # Consolas: the stand-in and the family it belongs to.  Not in the tables above,
 # which are skipped when the host has the genuine MS Core Fonts -- a set that
-# never contained Consolas.  iZotope Neutron 3 and 4 crash while opening their
-# window without it (giang17/wine issue 51, WineHQ bug 50847 comment 9): they go
+# never contained Consolas.  iZotope Neutron 3 and Neutron 4.3.0 crash while opening
+# their window without it (giang17/wine issue 51, WineHQ bug 50847 comment 9): they go
 # through the values under the Fonts key and then try C:\windows\Fonts\Consolas.ttf.
 # The file gets that name instead of consola.ttf, the one of Windows, so that it
 # answers both lookups.
@@ -410,7 +410,7 @@ DO_CONSOLAS=$DO_MSCORE
 consolas_value=$(reg_value "$SYSREG" 'Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts' "Consolas (TrueType)")
 have_consolas=0; [ -n "$consolas_value" ] && have_consolas=1
 if [ "$have_consolas" -eq 0 ]; then
-    consolas_state="absent — iZotope Neutron 3 and 4 crash without it"
+    consolas_state="absent — iZotope Neutron 3 and Neutron 4.3.0 crash without it"
 elif [[ "${consolas_value,,}" = *'="consolas.ttf"' ]] && consolas_is_standin consolas.ttf; then
     consolas_state="free stand-in ($CONSOLAS_STANDIN_FAMILY) — winetricks consolas installs the genuine font"
 else

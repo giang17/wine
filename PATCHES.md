@@ -5101,8 +5101,8 @@ Four of those steps matter more than they look:
   initialisation — FL Studio's "Fruity Delay 3" looks for `C:\windows\Fonts\Arialbd.ttf`
   and Verdana — and crash with an access violation and no usable error message when
   they are missing.
-- **Consolas** is not part of the MS Core Fonts, and iZotope Neutron 3 and 4 crash while
-  opening their window when the prefix has none (giang17/wine issue 51, WineHQ bug 50847).
+- **Consolas** is not part of the MS Core Fonts, and iZotope Neutron 3 and Neutron 4.3.0 crash
+  while opening their window when the prefix has none (giang17/wine issue 51, WineHQ bug 50847).
   The script puts DejaVu Sans Mono in its place unless a Consolas is registered;
   `winetricks consolas` installs the genuine font, before or after.
 - **FontLink** is what makes symbol glyphs resolve; without it Serum 2's star

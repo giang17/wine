@@ -126,11 +126,11 @@ for it. Section 2b describes what depends on it and how `--segoe-from` installs 
 ### Consolas
 
 Consolas is not one of the MS Core Fonts, so a prefix with the complete set still
-lacks it. iZotope Neutron 3 and 4 crash while opening their window then, with a read
-at address `0x10` right after a failed lookup of `C:\windows\Fonts\Consolas.ttf`
-(Neutron 3: giang17/wine issue 51; Neutron 4, which goes through the values under the
-`Fonts` key first: WineHQ bug 50847 comment 9). Neutron 5 Elements 5.3.0 opens
-without Consolas.
+lacks it. iZotope Neutron 3 and Neutron 4.3.0 crash while opening their window then, with
+a read at address `0x10` right after a failed lookup of `C:\windows\Fonts\Consolas.ttf`
+(Neutron 3: giang17/wine issue 51; Neutron 4.3.0, which goes through the values under the
+`Fonts` key first: WineHQ bug 50847 comment 9). Neutron 4.6.0 (reported in the same issue)
+and Neutron 5 Elements 5.3.0 open without Consolas.
 
 `wine-font-setup.sh` copies DejaVu Sans Mono to `C:\windows\Fonts\Consolas.ttf`,
 registers it as `Consolas (TrueType)` and adds the family substitute `Consolas` ->
