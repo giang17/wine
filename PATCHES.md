@@ -3995,12 +3995,18 @@ This is the recommended branch. What it changes, by subsystem:
   empty one. `IShellItem2::GetBool(PKEY_Volume_IsRoot)` answers (`E_NOTIMPL` before) with the
   values of Windows 10 for a drive root, a folder and a file. According to the source of the
   change the editor of TX16Wx did not open ("Frame not initialized") and its browser showed
-  every folder empty; that is not checked here (not installed). A prefix created before this
+  every folder empty; manub5 confirms with TX16Wx 3.8.0d that the browser lists drives, folders
+  and files (giang17/wine issue 53). A prefix created before this
   change gets the class with its next prefix update (`wineboot -u`). The three commits are taken
   from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL); the empty folder
   and the hidden items are a correction on top. `shell32_test shlfolder` (2332 tests) and
   `shellole` (260 tests) without a failure; the `BHID_EnumItems` check there left its
   `todo_wine` (issue 769)
+- **shell32**: `IShellItem2::GetUInt64(PKEY_Size)` returns the size of a file, also above 4 GB, and
+  `ERROR_NOT_FOUND` for a folder, a drive and the computer folder, as on Windows 10; it was a stub, and
+  the browser of TX16Wx showed 0 for every file (report by manub5, giang17/wine issue 53; not checked
+  with the plug-in). Windows keeps the size from the creation of the item until `Update()`, here the
+  current one is read. `shell32_test shlfolder` and `shellole` have no failure
 - **msxml3**: the WinRT class `Windows.Data.Xml.Dom.XmlDocument` did not exist. The cloud helper of
   UA Connect 1.11.2 builds its install notification from one outside its try block and ended with an
   uncaught `winrt::hresult_class_not_registered` after every plugin install. The class is now a wrapper
@@ -5364,6 +5370,12 @@ fonts, [giang17/flstudio-wine-font-fix](https://github.com/giang17/flstudio-wine
 puts DejaVu Sans, which has ♭ and ♯, in place of `segoeui.ttf`. (FL Studio 2025 still
 looked glyphs up through DirectWrite's `GetGlyphIndices` on a Segoe UI face, which returns
 no glyph for a character the font lacks.)
+
+While Segoe UI is missing, `scripts/wine-font-setup.sh` points the family at Wine's Tahoma in the
+`FontSubstitutes` key. TX16Wx asks DirectWrite for Segoe UI by name and throws on a miss, which left
+its editor empty (report by manub5, who found the entry, giang17/wine issue 53). `--check` reports it.
+A run with the genuine family in the prefix removes the entry: the font enumeration of GDI follows it
+first, and the system UI font would stay at Tahoma.
 
 ## Steinberg installers: PowerShell hosting in Wine-Mono
 
