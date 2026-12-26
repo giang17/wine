@@ -658,13 +658,13 @@ static BOOL check_bitmap_options(unsigned int options)
  * normalised coordinates and shows the bitmap at its full size, at the resolution of the texture.
  * GL drivers that limit textures to 16384 pixels (Mesa) reject e.g. the 226x22826 filmstrips of
  * VSTGUI plug-ins with E_INVALIDARG, which left their knobs blank. Only tried after the full size
- * failed, so a device that holds the full size keeps it. */
+ * failed, so a device that holds the full size keeps it. The feature level does not tell the limit: wined3d
+ * enforces the one of the driver, and the devices d2d1 creates itself have feature level 10_0. */
 static HRESULT d2d_bitmap_create_reduced_texture(struct d2d_device_context *context,
         D3D11_TEXTURE2D_DESC *texture_desc, D2D1_SIZE_U size, const void *src_data, UINT32 pitch,
         const D2D1_BITMAP_PROPERTIES1 *desc, D2D1_SIZE_U *texture_size, ID3D11Texture2D **texture)
 {
     D3D11_SUBRESOURCE_DATA resource_data;
-    D3D_FEATURE_LEVEL feature_level;
     HRESULT hr = E_INVALIDARG;
     unsigned int bpp, limit;
     D2D1_SIZE_U reduced;
@@ -674,15 +674,7 @@ static HRESULT d2d_bitmap_create_reduced_texture(struct d2d_device_context *cont
     if (desc->bitmapOptions != D2D1_BITMAP_OPTIONS_NONE || !(bpp = d2d_bitmap_reduce_bpp(desc->pixelFormat.format)))
         return hr;
 
-    feature_level = ID3D11Device1_GetFeatureLevel(context->d3d_device);
-    if (feature_level >= D3D_FEATURE_LEVEL_11_0)
-        limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-    else if (feature_level >= D3D_FEATURE_LEVEL_10_0)
-        limit = 8192;
-    else
-        limit = 4096;
-
-    for (; limit >= 2048; limit /= 2)
+    for (limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION; limit >= 2048; limit /= 2)
     {
         if (size.width <= limit && size.height <= limit)
             continue;
