@@ -181,6 +181,21 @@ A build from source has no WineASIO. The
 [WineASIO releases](https://github.com/giang17/wineasio/releases) carry a package with an
 installer for Wine 10.2 and later.
 
+### Windows plugins in Linux DAWs (yabridge)
+
+[yabridge](https://github.com/robbert-vdh/yabridge) runs the program named by `WINELOADER`,
+otherwise `wine` from `PATH`. To use it with a release build, set the variable for the DAW and
+for yabridgectl:
+
+```bash
+export WINELOADER=/opt/wine-d2d1-dcomp-<version>/bin/wine
+```
+
+[giang17/yabridge](https://github.com/giang17/yabridge) is a fork of it with fixes for Bitwig
+Studio and REAPER, and has [releases](https://github.com/giang17/yabridge/releases) with an
+installer. Only 64-bit plugins work with the release builds of this repository: they have no
+32-bit Unix part (`i386-unix`).
+
 ### Packages by others
 
 - **Fedora 44 and 45:** the COPR repository

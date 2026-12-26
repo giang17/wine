@@ -363,6 +363,9 @@ jobs:
             echo "JACK and needs a running JACK server, jackd or PipeWire's JACK. Its settings panel is"
             echo "included and needs Python 3 with PyQt6 or PyQt5. See the README."
             echo
+            echo "**Windows plugins in Linux DAWs:** with [yabridge](https://github.com/giang17/yabridge/releases), set"
+            echo "\`WINELOADER=/opt/$NAME/bin/wine\` for the DAW and for yabridgectl. 64-bit plugins only."
+            echo
             echo "Needs x86_64 Linux with $glibc or newer, and the libraries your distribution's own"
             echo "Wine package depends on (installing that package is the simplest way to get them)."
             echo "On Arch the audio and media libraries are optional dependencies of \`wine\`:"
