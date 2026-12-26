@@ -4004,6 +4004,16 @@ This is the recommended branch. What it changes, by subsystem:
   the browser of TX16Wx showed 0 for every file (report by manub5, giang17/wine issue 53; not checked
   with the plug-in). Windows keeps the size from the creation of the item until `Update()`, here the
   current one is read. `shell32_test shlfolder` and `shellole` have no failure
+- **msxml3**: a schema in which a type derived by extension declares an attribute of its base type again
+  is accepted when both declarations have the same type definition, and the one of the extension counts,
+  as with MSXML 6 on Windows 10. Before, `XMLSchemaCache::add()` failed with `E_FAIL`, and TX16Wx, which
+  uses such a schema, came back empty when a saved project was loaded (report by manub5, giang17/wine
+  issue 53, WineHQ bug 61117; not checked with the plug-in). Windows rejects an attribute that is declared
+  twice in one type or attribute group, or again with another type, and so does this branch. The change is
+  in the bundled libxml2, which only msxml3 links. `projects/msxml-dup-attribute-61117/windows-package/dup.js`,
+  31 schemas validated against six documents each: 29 as on Windows 10, 16 before; still different are
+  `use="prohibited"` in an extension, which Windows applies, and two elements of one name with different
+  types, which Windows rejects. `msxml3_test schema`, `domdoc`, `saxreader`, `xmldoc`: 0 failures
 - **msxml3**: the WinRT class `Windows.Data.Xml.Dom.XmlDocument` did not exist. The cloud helper of
   UA Connect 1.11.2 builds its install notification from one outside its try block and ended with an
   uncaught `winrt::hresult_class_not_registered` after every plugin install. The class is now a wrapper
