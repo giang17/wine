@@ -504,8 +504,35 @@ static HRESULT WINAPI ShellItem2_GetUInt32(IShellItem2 *iface, REFPROPERTYKEY ke
 
 static HRESULT WINAPI ShellItem2_GetUInt64(IShellItem2 *iface, REFPROPERTYKEY key, ULONGLONG *pull)
 {
+    /* PKEY_Size, see ShellItem2_GetBool() */
+    static const PROPERTYKEY size = {{0xb725f130,0x47ef,0x101a,{0xa5,0xf1,0x02,0x60,0x8c,0x9e,0xeb,0xac}}, 12};
     struct shell_item *This = impl_from_IShellItem2(iface);
-    FIXME("Stub: %p (%p, %p)\n", This, key, pull);
+
+    if (!pull) return E_INVALIDARG;
+    *pull = 0;
+
+    if (IsEqualGUID(&key->fmtid, &size.fmtid) && key->pid == size.pid)
+    {
+        HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        WCHAR *path;
+
+        /* only files have a size; Windows keeps the one from the creation of the item until Update() */
+        if (SUCCEEDED(SHGetNameFromIDList(This->pidl, SIGDN_FILESYSPATH, &path)))
+        {
+            if (GetFileAttributesExW(path, GetFileExInfoStandard, &data)
+                    && !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            {
+                *pull = ((ULONGLONG)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+                hr = S_OK;
+            }
+            CoTaskMemFree(path);
+        }
+        TRACE("%p Size -> %s, hr %#lx\n", This, wine_dbgstr_longlong(*pull), hr);
+        return hr;
+    }
+
+    FIXME("Stub: %p ({%s,%lu}, %p)\n", This, debugstr_guid(&key->fmtid), key->pid, pull);
     return E_NOTIMPL;
 }
 
