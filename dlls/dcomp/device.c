@@ -285,7 +285,7 @@ struct dcomp_surface
     IDXGISurface *dxgi_surface;       /* QI from texture */
     /* D2D1 bitmap path (when rendering_device is ID2D1Device) */
     ID2D1Device *d2d1_device;                /* VSTGUI's D2D1 device — resource-compatible */
-    ID2D1DeviceContext *persistent_context;   /* reusable DC for BeginDraw/EndDraw */
+    ID2D1DeviceContext *persistent_context;   /* creates and copies the bitmaps, never handed out */
     ID2D1Bitmap1 *target_bitmap;             /* GPU render target (D2D1_BITMAP_OPTIONS_TARGET) */
     ID2D1Bitmap1 *readback_bitmap;           /* CPU-readable (CPU_READ | CANNOT_DRAW) */
     /* Shared state */
@@ -361,6 +361,8 @@ static ULONG STDMETHODCALLTYPE dcomp_surface_Release(IDCompositionSurface *iface
     if (!refcount)
     {
         /* D2D1 bitmap path cleanup */
+        if (surface->active_context)
+            ID2D1DeviceContext_Release(surface->active_context);
         if (surface->readback_bitmap)
             ID2D1Bitmap1_Release(surface->readback_bitmap);
         if (surface->target_bitmap)
@@ -561,7 +563,18 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_BeginDraw(IDCompositionSurface *i
          * and the draw is open, so the application only renders and calls
          * IDCompositionSurface::EndDraw -- it must not call BeginDraw or EndDraw
          * on the context itself. */
-        context = surface->persistent_context;
+        /* It is a new context for every draw.  An application may leave a clip,
+         * a layer or a transform behind at EndDraw: on Windows the next draw
+         * starts without them, while a Direct2D context that is used again
+         * keeps them (both measured, issue 809).  VSTGUI in Bucket-500 leaves
+         * one clip per frame, and with a reused context every later frame was
+         * cut to the first one's clip. */
+        if (FAILED(hr = ID2D1Device_CreateDeviceContext(surface->d2d1_device,
+                D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context)))
+        {
+            WARN("Failed to create a device context, hr %#lx.\n", hr);
+            return hr;
+        }
         ID2D1DeviceContext_SetTarget(context, (ID2D1Image *)surface->target_bitmap);
         ID2D1DeviceContext_BeginDraw(context);
 
@@ -586,9 +599,8 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_BeginDraw(IDCompositionSurface *i
             surface->has_clip = FALSE;
         }
 
-        /* Keep a reference for EndDraw to pop the clip */
+        /* EndDraw ends the draw on it and releases it. */
         surface->active_context = context;
-        ID2D1DeviceContext_AddRef(context);
 
         ID2D1DeviceContext_AddRef(context);  /* AddRef for caller (COM out-parameter) */
         *object = context;
@@ -661,8 +673,9 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *ifa
         return E_FAIL;
     }
 
-    /* Pop the dirty-rect clip before readback so the
-     * D2D1 command list is finalized correctly. */
+    /* End the Direct2D draw (cheap).  The expensive GPU→CPU readback (~1.3ms GPU
+     * sync stall) is deferred to the throttled present (issue 56) — below we only
+     * accumulate the dirty region into surface->pending_dirty. */
     if (surface->active_context)
     {
         if (surface->has_clip)
@@ -671,21 +684,16 @@ static HRESULT STDMETHODCALLTYPE dcomp_surface_EndDraw(IDCompositionSurface *ifa
             surface->has_clip = FALSE;
             TRACE("Popped dirty-rect clip on context %p.\n", surface->active_context);
         }
+        hr = ID2D1DeviceContext_EndDraw(surface->active_context, NULL, NULL);
+        if (FAILED(hr))
+            FIXME("ID2D1DeviceContext_EndDraw failed: %#lx.\n", hr);
+        /* The application may hold on to the context; the bitmap is ours. */
+        ID2D1DeviceContext_SetTarget(surface->active_context, NULL);
         ID2D1DeviceContext_Release(surface->active_context);
         surface->active_context = NULL;
     }
 
     surface->drawing = FALSE;
-
-    /* D2D command finalization must run per draw cycle (cheap, ~0us).  The expensive
-     * GPU→CPU readback (~1.3ms GPU sync stall) is deferred to the throttled present
-     * (issue 56) — here we only accumulate the dirty region into surface->pending_dirty. */
-    if (surface->d2d1_device && surface->persistent_context)
-    {
-        hr = ID2D1DeviceContext_EndDraw(surface->persistent_context, NULL, NULL);
-        if (FAILED(hr))
-            FIXME("ID2D1DeviceContext_EndDraw failed: %#lx.\n", hr);
-    }
 
     {
         RECT d;
