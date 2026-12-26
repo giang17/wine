@@ -3613,7 +3613,14 @@ This is the recommended branch. What it changes, by subsystem:
   Wine 12.0-rc3 needs as well. `projects/gl-single-buffer-755` draws full frames, full frames with
   `SwapBuffers()` and 24 squares one after the other: all right now on both drivers, before only the
   one with `SwapBuffers()`. `opengl32_test opengl` has no failure, as before. The report comes from
-  dguedry/vstenv (Flux:: FluxCenter), not tested with it (issue 755)
+  dguedry/vstenv (Flux:: FluxCenter; issue 755). The copy back did not happen in 11.0, though: win32u
+  did not load `glBlitFramebuffer()`, which the NVIDIA driver of the test machine hid because it
+  copies on a swap. On a hybrid laptop with PRIME render offload FLUX:: Center stayed black and
+  every other square was missing (report by manub5, giang17/wine issue 54). The function is loaded
+  now, the scissor test of the application no longer limits the copy, and `SwapBuffers()` is followed
+  by one as well; Wine 12.0-rc3 needs the last two. With a libEGL that makes the two buffers take
+  turns (`flip/` in the project) 5 of 7 cases failed in 11.0 and 2 of 7 in 12.0-rc3, none now;
+  not tested on such a laptop
 - **opengl32 / win32u**: a context that was passed to `wglShareLists()` works when the DC of
   `wglCreateContext()` is gone. Wine 11.0 creates the destination context again on its next
   use; `win32u_wgl_context_reset()` destroyed the driver context first and then looked the
