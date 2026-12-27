@@ -4142,6 +4142,7 @@ struct wined3d_swapchain
     struct wined3d_swapchain_state state;
     HWND win_handle;
     HDC dc;
+    DWORD dc_clip_style; /* WS_CLIPCHILDREN and WS_CLIPSIBLINGS of win_handle when dc was retrieved */
 
     /* DComp dirty rect tracking for Present1.
      * present_dirty_rects[] is the client-side "pending" buffer written by

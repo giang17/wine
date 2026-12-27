@@ -511,6 +511,11 @@ void * CDECL wined3d_swapchain_get_parent(const struct wined3d_swapchain *swapch
     return swapchain->parent;
 }
 
+static DWORD swapchain_get_clip_style(HWND window)
+{
+    return GetWindowLongW(window, GWL_STYLE) & (WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+}
+
 void CDECL wined3d_swapchain_set_window(struct wined3d_swapchain *swapchain, HWND window)
 {
     if (!window)
@@ -528,6 +533,7 @@ void CDECL wined3d_swapchain_set_window(struct wined3d_swapchain *swapchain, HWN
 
     swapchain->win_handle = window;
 
+    swapchain->dc_clip_style = swapchain_get_clip_style(swapchain->win_handle);
     if (!(swapchain->dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
         WARN("Failed to retrieve device context, trying swapchain backup.\n");
 }
@@ -1347,23 +1353,30 @@ static void comp_buffer_scroll(DWORD *bits, unsigned int stride, int buf_w, int 
  * where the window was (issue 479: the plug-in image stays at the old position and
  * the frame at the new one gets nothing).  Blit through a fresh cache DC in that
  * case; NtUserGetDCEx() fetches the visible region from the server on every call.
- * The held DC stays as it is: a GL context that is not forced to GDI is bound to it. */
+ * The held DC stays as it is: a GL context that is not forced to GDI is bound to it.
+ *
+ * The held DC also keeps the clipping that the window style asked for when it was
+ * retrieved.  Pro Tools creates the swapchain of its floating "Clip Effects" window
+ * first and sets WS_CLIPCHILDREN when it puts the panel into it, a GDI child window:
+ * every present of the window then went over the panel.  Take a fresh DC as well once
+ * the style asks for a different clipping. */
 static HDC swapchain_get_blit_dc(struct wined3d_swapchain *swapchain, BOOL *fresh)
 {
-    HWND root = GetAncestor(swapchain->win_handle, GA_ROOT);
+    BOOL stale = swapchain_get_clip_style(swapchain->win_handle) != swapchain->dc_clip_style;
+    HWND root;
     DWORD pid = 0;
     HDC dc;
 
     *fresh = FALSE;
-    if (root && root != swapchain->win_handle)
+    if (!stale && (root = GetAncestor(swapchain->win_handle, GA_ROOT)) && root != swapchain->win_handle)
     {
         GetWindowThreadProcessId(root, &pid);
-        if (pid != GetCurrentProcessId()
-                && (dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
-        {
-            *fresh = TRUE;
-            return dc;
-        }
+        stale = pid != GetCurrentProcessId();
+    }
+    if (stale && (dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
+    {
+        *fresh = TRUE;
+        return dc;
     }
     return swapchain->dc;
 }
@@ -3854,6 +3867,7 @@ static HRESULT wined3d_swapchain_init(struct wined3d_swapchain *swapchain, struc
         }
     }
 
+    swapchain->dc_clip_style = swapchain_get_clip_style(swapchain->win_handle);
     if (!(swapchain->dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
         WARN("Failed to retrieve device context, trying swapchain backup.\n");
 
