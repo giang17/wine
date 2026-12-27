@@ -446,8 +446,12 @@ static HRESULT WINAPI DispatchEx_GetDispID(IDispatchEx *iface, BSTR bstrName, DW
     return DISP_E_UNKNOWNNAME;
 }
 
-static BOOL is_propputref_id(DISPID id)
+static BOOL is_propputref_id(tid_t tid, DISPID id)
 {
+    /* DISPID_SOM_VALIDATEONLOAD has the value of one of the SAX properties below */
+    if (tid == IXMLDOMSchemaCollection2_tid)
+        return FALSE;
+
     switch (id)
     {
     case DISPID_DOM_DOCUMENT_DOCUMENTELEMENT:
@@ -530,7 +534,7 @@ static HRESULT WINAPI DispatchEx_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
         return E_FAIL;
     }
 
-    if (is_propputref_id(id) && wFlags == DISPATCH_PROPERTYPUT)
+    if (is_propputref_id(data->funcs[n].tid, id) && wFlags == DISPATCH_PROPERTYPUT)
         wFlags = DISPATCH_PROPERTYPUTREF;
     hres = ITypeInfo_Invoke(ti, unk, id, wFlags, pdp, pvarRes, pei, &argerr);
 
