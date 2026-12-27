@@ -92,6 +92,14 @@ on the rolling branch, Power BI Desktop.
 </tr>
 <tr>
 <td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/ableton-live12-intro.png" width="200" alt="Ableton Live 12 Intro with the arrangement, the mixer, a synthesizer device and the Learn View">
+</td>
+<td valign="top">
+  <b>Ableton Live 12 Intro</b> (D3D11 + WebView2) - a set in playback: the browser with the installed VST3 plug-ins, the arrangement above the mixer with live meters, a synthesizer in the device view and, on the right, the Learn View, a WebView2 page. Without the menu bar messages added in this fork, the main window grew to the maximum height and lost its frame (<a href="https://bugs.winehq.org/show_bug.cgi?id=57955">WineHQ bug 57955</a>).
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
   <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/serum2-fl-studio.png" width="200" alt="Serum 2 in FL Studio">
 </td>
 <td valign="top">
@@ -104,14 +112,6 @@ on the rolling branch, Power BI Desktop.
 </td>
 <td valign="top">
   <b>Fender Studio Pro 8</b> (CCL: DXGI + DirectWrite + DComp) - the demo song in playback: arranger sections and the video track in the song view, the floating video player, the console with live meters and the Splice panel docked on the right. Without the <code>UIAnimationManager2</code> implementation from this fork it does not start at all.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fl-cloud-plugins.png" width="200" alt="FL Cloud plugin store in FL Studio">
-</td>
-<td valign="top">
-  <b>FL Cloud</b> in FL Studio - the plugin store browses with its artwork, products show as installed, and a download runs in place. Installing from it needs the AF_UNIX fixes from this fork.
 </td>
 </tr>
 <tr>
