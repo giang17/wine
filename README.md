@@ -84,6 +84,14 @@ on the rolling branch, Power BI Desktop.
 </tr>
 <tr>
 <td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/protools-demo-session.png" width="200" alt="Avid Pro Tools with a demo session in the Edit window and the Clip Effects panel docked below">
+</td>
+<td valign="top">
+  <b>Avid Pro Tools 2026.11</b> (own D2D1/DXGI interface, Qt 6 with Qt WebEngine for the dashboard) - the "Low Roar Pro Tools Demo" session in playback: the Edit window with folder tracks, markers and the session overview, the clip list on the right and the Clip Effects panel with EQ, filters and dynamics docked below. Its audio engine loads only with the <code>kernelbase</code>, <code>powrprof</code> and <code>concrt140</code> exports added in this fork. On the 11.0 branch it also needs the ICU libraries of a later Wine; the rolling branch builds them. <a href="PATCHES.md#tested-applications">PATCHES.md</a> has the details.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
   <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/serum2-fl-studio.png" width="200" alt="Serum 2 in FL Studio">
 </td>
 <td valign="top">
