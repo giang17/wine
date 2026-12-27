@@ -474,6 +474,7 @@ struct saxreader
     struct saxhandler_iface saxhandlers[SAXHandler_Last];
     BOOL isParsing;
     enum saxreader_feature features;
+    IXMLDOMSchemaCollection2 *schemas;
     BSTR xmldecl_version;
     BSTR xmldecl_standalone;
     BSTR xmldecl_encoding;
@@ -6881,6 +6882,31 @@ HRESULT variant_get_int_property(const VARIANT *v, int *ret)
     return S_OK;
 }
 
+static HRESULT saxreader_put_schemas(struct saxreader *reader, const VARIANT *v)
+{
+    IXMLDOMSchemaCollection2 *schemas = NULL;
+
+    switch (V_VT(v))
+    {
+    case VT_EMPTY:
+    case VT_NULL:
+        break;
+    case VT_DISPATCH:
+    case VT_UNKNOWN:
+        if (V_UNKNOWN(v) && FAILED(IUnknown_QueryInterface(V_UNKNOWN(v), &IID_IXMLDOMSchemaCollection2, (void **)&schemas)))
+            return E_FAIL;
+        break;
+    default:
+        return E_FAIL;
+    }
+
+    if (reader->schemas)
+        IXMLDOMSchemaCollection2_Release(reader->schemas);
+    reader->schemas = schemas;
+
+    return S_OK;
+}
+
 static HRESULT saxreader_put_property(struct saxreader *reader, const WCHAR *prop, VARIANT value, bool vbInterface)
 {
     VARIANT *v;
@@ -6899,6 +6925,9 @@ static HRESULT saxreader_put_property(struct saxreader *reader, const WCHAR *pro
 
     if (!wcscmp(prop, L"http://winehq.org/sax/properties/extension-handler"))
         return saxreader_put_handler_from_variant(reader, SAXExtensionHandler, v, vbInterface);
+
+    if (reader->version >= MSXML4 && !wcscmp(prop, L"schemas"))
+        return saxreader_put_schemas(reader, v);
 
     if (!wcscmp(prop, L"max-xml-size"))
     {
@@ -7009,6 +7038,15 @@ static HRESULT saxreader_get_property(const struct saxreader *reader, const WCHA
         return S_OK;
     }
 
+    if (reader->version >= MSXML4 && !wcscmp(prop, L"schemas"))
+    {
+        V_VT(value) = VT_DISPATCH;
+        V_DISPATCH(value) = (IDispatch *)reader->schemas;
+        if (reader->schemas)
+            IXMLDOMSchemaCollection2_AddRef(reader->schemas);
+        return S_OK;
+    }
+
     FIXME("(%p)->(%s) unsupported property\n", reader, debugstr_w(prop));
 
     return E_NOTIMPL;
@@ -7081,6 +7119,8 @@ static ULONG WINAPI saxxmlreader_Release(IVBSAXXMLReader *iface)
                 IUnknown_Release(saxiface->vbhandler);
         }
 
+        if (reader->schemas)
+            IXMLDOMSchemaCollection2_Release(reader->schemas);
         SysFreeString(reader->xmldecl_version);
         SysFreeString(reader->xmldecl_standalone);
         SysFreeString(reader->xmldecl_encoding);
@@ -7328,6 +7368,12 @@ static HRESULT WINAPI isaxxmlreader_putFeature(ISAXXMLReader *iface, const WCHAR
          feature == NormalizeAttributeValues ||
          feature == ProhibitDTD)
     {
+        return set_feature_value(reader, feature, value);
+    }
+
+    if (feature == SchemaValidation && reader->version >= MSXML4)
+    {
+        FIXME("Documents are not validated and get no default values from the schemas.\n");
         return set_feature_value(reader, feature, value);
     }
 
