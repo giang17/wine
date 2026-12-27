@@ -3169,6 +3169,21 @@ This is the recommended branch. What it changes, by subsystem:
   frame only until the first `SetWindowPos()` of the top-level and the surface's initial
   colour afterwards. The flip model, where Windows shows no GDI output of such a child at
   all (0 of 51 samples), still shows it. user32 `dce` and opengl32 `opengl` pass (issue 712).
+- **wineserver, win32u, dxgi**: a top-level window no longer paints over the frames of a flip
+  model swap chain below a child with `WS_EX_TRANSPARENT`. Such a child is not clipped out of
+  what its parent draws, and with it nothing below it was. Windows 10 paints over GDI output
+  and blit model content there too, but never over the flip model (`FLIP_SEQUENTIAL`,
+  `FLIP_DISCARD`), whose frames the compositor puts on top; in the fork all of them end up in
+  the same surface. The floating windows of Pro Tools 2026.11 are a top-level with a swap
+  chain of its own around a transparent container with a Qt 6 window (`FLIP_DISCARD`), and
+  Pro Tools invalidates the top-level alone after each move: "MIDI Operations" went empty
+  with the first step while the Learn tab was open, and flickered with the Clips tab. dxgi
+  now reports the window of such a swap chain with its first present, and the server keeps
+  its area out of the visible region of the windows around it. Of 420 captured frames of the
+  moving window 364 were empty, now none; the flip model cases of a test program that
+  Windows keeps (12 with a transparent container, 8 of them painted over before) all stay.
+  user32 `dce` and opengl32 `opengl` pass, dxgi and user32 `win` fail in the same lines as
+  before. Direct3D 12 swap chains are not covered (issue 814)
 - **win32u**: `EndPaint()` restores the whole caret of a window whose class has `CS_OWNDC`.
   The caret of such a window is drawn through the window's own DC. `BeginPaint()` hid it before
   that DC was limited to the update region, and `EndPaint()` showed it again while the limit
