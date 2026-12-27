@@ -100,6 +100,14 @@ on the rolling branch, Power BI Desktop.
 </tr>
 <tr>
 <td width="240" align="center" valign="top">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fl-studio-2026.png" width="200" alt="FL Studio 2026 with the playlist, the mixer and the Sounds tab of the browser">
+</td>
+<td valign="top">
+  <b>FL Studio 2026</b> (own interface + WebView2) - a song in playback: the playlist with pattern, automation and audio clips, the mixer with live meters and, on the left, the Sounds tab of the browser, a WebView2 page. Fixes from this fork remove the black flashes over that embedded page, and with its AF_UNIX sockets FL Cloud installs plugins.
+</td>
+</tr>
+<tr>
+<td width="240" align="center" valign="top">
   <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/serum2-fl-studio.png" width="200" alt="Serum 2 in FL Studio">
 </td>
 <td valign="top">
