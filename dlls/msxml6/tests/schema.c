@@ -419,6 +419,134 @@ static void test_validate_on_load(void)
     IXMLDOMSchemaCollection2_Release(cache);
 }
 
+static HRESULT add_schema(IXMLDOMSchemaCollection2 *cache, const WCHAR *uri, const WCHAR *xml)
+{
+    IXMLDOMDocument2 *doc = create_document();
+    VARIANT_BOOL b;
+    HRESULT hr;
+    VARIANT v;
+
+    hr = IXMLDOMDocument2_loadXML(doc, _bstr_(xml), &b);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    V_VT(&v) = VT_DISPATCH;
+    V_DISPATCH(&v) = (IDispatch *)doc;
+    hr = IXMLDOMSchemaCollection2_add(cache, _bstr_(uri), v);
+
+    IXMLDOMDocument2_Release(doc);
+    return hr;
+}
+
+#define check_valid(a, b, c) check_valid_(__LINE__, a, b, c)
+static void check_valid_(int line, IXMLDOMSchemaCollection2 *cache, const WCHAR *xml, HRESULT expected)
+{
+    IXMLDOMDocument2 *doc = create_document();
+    IXMLDOMParseError *error;
+    VARIANT_BOOL b;
+    HRESULT hr;
+    VARIANT v;
+
+    hr = IXMLDOMDocument2_loadXML(doc, _bstr_(xml), &b);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    V_VT(&v) = VT_DISPATCH;
+    V_DISPATCH(&v) = (IDispatch *)cache;
+    hr = IXMLDOMDocument2_putref_schemas(doc, v);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    hr = IXMLDOMDocument2_validate(doc, &error);
+    ok_(__FILE__, line)(hr == expected, "Unexpected hr %#lx.\n", hr);
+    if (error)
+        IXMLDOMParseError_Release(error);
+
+    IXMLDOMDocument2_Release(doc);
+}
+
+static void test_combined_schemas(void)
+{
+    static const WCHAR shared[] = L"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+            "<xs:complexType name='T'><xs:attribute name='x' type='xs:int'/></xs:complexType>"
+            "<xs:element name='s' type='xs:int'/></xs:schema>";
+    static const WCHAR main_schema[] = L"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+            "<xs:include schemaLocation='wine-missing-shared.xsd'/>"
+            "<xs:element name='r' type='T'/></xs:schema>";
+    static const WCHAR other_target[] = L"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'"
+            " targetNamespace='urn:other'><xs:element name='r' type='xs:int'/></xs:schema>";
+    IXMLDOMSchemaCollection2 *cache;
+    IDispatch *disp;
+    DISPPARAMS params;
+    DISPID named = DISPID_PROPERTYPUT;
+    VARIANT_BOOL b;
+    HRESULT hr;
+    VARIANT arg;
+    LONG len;
+
+    /* The include does not resolve. That is no error, but the type is missing. */
+    cache = create_cache(&IID_IXMLDOMSchemaCollection2);
+    hr = add_schema(cache, L"urn:a", main_schema);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+
+    /* A second document for a namespace is combined with the first one. */
+    hr = add_schema(cache, L"urn:a", shared);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = add_schema(cache, L"urn:a", main_schema);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IXMLDOMSchemaCollection2_get_length(cache, &len);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    ok(len == 1, "Unexpected length %ld.\n", len);
+    check_valid(cache, L"<r xmlns='urn:a' x='1'/>", S_OK);
+    check_valid(cache, L"<r xmlns='urn:a' x='a'/>", S_FALSE);
+    check_valid(cache, L"<s xmlns='urn:a'>1</s>", S_OK);
+
+    /* A document that does not fit leaves the others in place. */
+    hr = add_schema(cache, L"urn:a", shared);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+    check_valid(cache, L"<r xmlns='urn:a' x='1'/>", S_OK);
+    hr = add_schema(cache, L"urn:a", other_target);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+    IXMLDOMSchemaCollection2_Release(cache);
+
+    /* Without validation on load the order does not matter. */
+    cache = create_cache(&IID_IXMLDOMSchemaCollection2);
+    hr = IXMLDOMSchemaCollection2_QueryInterface(cache, &IID_IDispatch, (void **)&disp);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    V_VT(&arg) = VT_BOOL;
+    V_BOOL(&arg) = VARIANT_FALSE;
+    params.rgvarg = &arg;
+    params.rgdispidNamedArgs = &named;
+    params.cArgs = params.cNamedArgs = 1;
+    hr = IDispatch_Invoke(disp, DISPID_SOM_VALIDATEONLOAD, &IID_NULL, 0, DISPATCH_PROPERTYPUT, &params, NULL, NULL, NULL);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    IDispatch_Release(disp);
+    hr = IXMLDOMSchemaCollection2_get_validateOnLoad(cache, &b);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    ok(b == VARIANT_FALSE, "Unexpected value %d.\n", b);
+
+    hr = add_schema(cache, L"urn:a", main_schema);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = add_schema(cache, L"urn:a", shared);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IXMLDOMSchemaCollection2_validate(cache);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    check_valid(cache, L"<r xmlns='urn:a' x='1'/>", S_OK);
+    hr = add_schema(cache, L"urn:a", other_target);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+    hr = IXMLDOMSchemaCollection2_put_validateOnLoad(cache, VARIANT_TRUE);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    IXMLDOMSchemaCollection2_Release(cache);
+
+    cache = create_cache(&IID_IXMLDOMSchemaCollection2);
+    hr = IXMLDOMSchemaCollection2_put_validateOnLoad(cache, VARIANT_FALSE);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = add_schema(cache, L"urn:a", main_schema);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IXMLDOMSchemaCollection2_validate(cache);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+    IXMLDOMSchemaCollection2_Release(cache);
+
+    free_bstrs();
+}
+
 START_TEST(schema)
 {
     IUnknown *obj;
@@ -442,6 +570,7 @@ START_TEST(schema)
     test_remove();
     test_dispex();
     test_validate_on_load();
+    test_combined_schemas();
 
     CoUninitialize();
 }
