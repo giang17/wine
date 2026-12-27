@@ -997,13 +997,13 @@ static ULONG WINAPI dwritefontface_Release(IDWriteFontFace5 *iface)
     {
         UINT32 i;
 
+        factory_lock(fontface->factory);
         if (fontface->cached)
         {
-            factory_lock(fontface->factory);
             list_remove(&fontface->cached->entry);
-            factory_unlock(fontface->factory);
             free(fontface->cached);
         }
+        factory_unlock(fontface->factory);
 
         /* Hand the glyph cache to the factory while the font file reference is
          * still valid - it is the key the next fontface looks it up by. */
@@ -2359,13 +2359,12 @@ static HRESULT get_fontface_from_font(struct dwrite_font *font, IDWriteFontFace5
 {
     struct dwrite_font_data *data = font->data;
     struct fontface_desc desc;
-    struct list *cached_list;
     HRESULT hr;
 
     *fontface = NULL;
 
     hr = factory_get_cached_fontface(font->family->collection->factory, &data->file, data->face_index,
-            font->data->simulations, &cached_list, &IID_IDWriteFontFace4, (void **)fontface);
+            font->data->simulations, &IID_IDWriteFontFace4, (void **)fontface);
     if (hr == S_OK)
         return hr;
 
@@ -2378,7 +2377,7 @@ static HRESULT get_fontface_from_font(struct dwrite_font *font, IDWriteFontFace5
     desc.index = data->face_index;
     desc.simulations = data->simulations;
     desc.font_data = data;
-    hr = create_fontface(&desc, cached_list, fontface);
+    hr = create_fontface(&desc, fontface);
 
     IDWriteFontFileStream_Release(desc.stream);
     return hr;
@@ -5422,7 +5421,7 @@ static UINT64 dwrite_fontface_get_font_object(struct dwrite_fontface *fontface)
     return fontface->font_object;
 }
 
-HRESULT create_fontface(const struct fontface_desc *desc, struct list *cached_list, IDWriteFontFace5 **ret)
+HRESULT create_fontface(const struct fontface_desc *desc, IDWriteFontFace5 **ret)
 {
     struct file_stream_desc stream_desc;
     struct dwrite_font_data *font_data;
@@ -5513,8 +5512,12 @@ HRESULT create_fontface(const struct fontface_desc *desc, struct list *cached_li
     IDWriteFontFileStream_AddRef(fontface->cmap.stream);
     release_font_data(font_data);
 
-    fontface->cached = factory_cache_fontface(fontface->factory, cached_list, &fontface->IDWriteFontFace5_iface);
     fontface->get_font_object = dwrite_fontface_get_font_object;
+
+    /* Other threads can use the fontface from here on. */
+    factory_lock(fontface->factory);
+    fontface->cached = factory_cache_fontface(fontface->factory, &fontface->IDWriteFontFace5_iface);
+    factory_unlock(fontface->factory);
 
     *ret = &fontface->IDWriteFontFace5_iface;
 
