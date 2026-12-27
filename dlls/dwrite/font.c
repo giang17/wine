@@ -54,6 +54,8 @@ struct cache_key
     /* A strike and an outline of the same glyph at the same size differ in
      * content, so they cannot share a cache entry. */
     unsigned short no_bitmap;
+    /* An aliased bitmap has 1 bit per pixel and another pitch. */
+    unsigned short aliased;
 };
 
 struct cache_entry
@@ -256,7 +258,7 @@ static HRESULT dwrite_fontface_get_glyph_bitmap(struct dwrite_fontface *fontface
         BOOL lcd, BOOL no_bitmap, unsigned int *is_1bpp, struct dwrite_glyphbitmap *bitmap)
 {
     struct cache_key key = { .size = bitmap->emsize, .glyph = bitmap->glyph, .mode = DWRITE_MEASURING_MODE_NATURAL,
-            .lcd = !!lcd, .no_bitmap = !!no_bitmap };
+            .lcd = !!lcd, .no_bitmap = !!no_bitmap, .aliased = rendering_mode == DWRITE_RENDERING_MODE1_ALIASED };
     struct get_glyph_bitmap_params params;
     const RECT *bbox = &bitmap->bbox;
     unsigned int bitmap_size, _1bpp;
@@ -321,6 +323,7 @@ static int fontface_cache_compare(const void *k, const struct wine_rb_entry *e)
     if (key->mode != key2->mode) return (int)key->mode - (int)key2->mode;
     if (key->lcd != key2->lcd) return (int)key->lcd - (int)key2->lcd;
     if (key->no_bitmap != key2->no_bitmap) return (int)key->no_bitmap - (int)key2->no_bitmap;
+    if (key->aliased != key2->aliased) return (int)key->aliased - (int)key2->aliased;
     return 0;
 }
 
