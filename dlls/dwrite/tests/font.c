@@ -3389,11 +3389,8 @@ if (0) { /* crashes on win10 */
     /* file was created with different factory */
     face2 = NULL;
     hr = IDWriteFactory_CreateFontFace(factory2, face_type, 1, &file, 0, DWRITE_FONT_SIMULATIONS_NONE, &face2);
-    todo_wine
     ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
-if (face2) {
     IDWriteFontFace_Release(face2);
-}
     file2 = NULL;
     hr = IDWriteFactory_CreateCustomFontFileReference(factory, &fontrsrc, sizeof(HRSRC), &rloader, &file2);
     ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
@@ -3533,6 +3530,92 @@ static void test_CreateFontFileReference(void)
     ok(ref == 0, "factory not released, %lu\n", ref);
 
     DELETE_FONTFILE(path);
+}
+
+struct loader_thread_params
+{
+    IDWriteFactory *factory;
+    IDWriteFontFile *file;
+    DWRITE_FONT_FACE_TYPE face_type;
+    LONG failed;
+};
+
+static DWORD WINAPI loader_thread(void *arg)
+{
+    /* the loader of the shared file under another address */
+    IDWriteFontFileLoader loader = rloader;
+    struct loader_thread_params *params = arg;
+    DWRITE_GLYPH_METRICS metrics;
+    IDWriteFontFace *fontface;
+    UINT16 glyph = 1;
+    HRESULT hr;
+    int i;
+
+    for (i = 0; i < 2000; ++i)
+    {
+        hr = IDWriteFactory_RegisterFontFileLoader(params->factory, &loader);
+        if (FAILED(hr)) InterlockedIncrement(&params->failed);
+
+        hr = IDWriteFactory_CreateFontFace(params->factory, params->face_type, 1, &params->file, 0,
+                DWRITE_FONT_SIMULATIONS_NONE, &fontface);
+        if (SUCCEEDED(hr))
+        {
+            hr = IDWriteFontFace_GetDesignGlyphMetrics(fontface, &glyph, 1, &metrics, FALSE);
+            IDWriteFontFace_Release(fontface);
+        }
+        if (FAILED(hr)) InterlockedIncrement(&params->failed);
+
+        hr = IDWriteFactory_UnregisterFontFileLoader(params->factory, &loader);
+        if (FAILED(hr)) InterlockedIncrement(&params->failed);
+    }
+
+    return 0;
+}
+
+static void test_loader_threads(void)
+{
+    struct loader_thread_params params = {0};
+    DWRITE_FONT_FILE_TYPE file_type;
+    IDWriteFontFace *fontface;
+    HANDLE threads[4];
+    BOOL supported;
+    UINT32 count;
+    HRSRC rsrc;
+    HRESULT hr;
+    int i;
+
+    params.factory = create_factory();
+
+    rsrc = FindResourceA(GetModuleHandleA(NULL), (const char *)MAKEINTRESOURCE(1), (const char *)RT_RCDATA);
+    ok(!!rsrc, "Failed to find the font resource.\n");
+
+    hr = IDWriteFactory_RegisterFontFileLoader(params.factory, &rloader);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IDWriteFactory_CreateCustomFontFileReference(params.factory, &rsrc, sizeof(HRSRC), &rloader, &params.file);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IDWriteFontFile_Analyze(params.file, &supported, &file_type, &params.face_type, &count);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    for (i = 0; i < ARRAY_SIZE(threads); ++i)
+        threads[i] = CreateThread(NULL, 0, loader_thread, &params, 0, NULL);
+    for (i = 0; i < ARRAY_SIZE(threads); ++i)
+    {
+        ok(!WaitForSingleObject(threads[i], 60000), "Thread %d did not finish.\n", i);
+        CloseHandle(threads[i]);
+    }
+    ok(!params.failed, "%ld calls failed.\n", params.failed);
+
+    /* The file can be used without its loader being registered. */
+    hr = IDWriteFactory_UnregisterFontFileLoader(params.factory, &rloader);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = IDWriteFactory_CreateFontFace(params.factory, params.face_type, 1, &params.file, 0,
+            DWRITE_FONT_SIMULATIONS_NONE, &fontface);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    if (SUCCEEDED(hr))
+        IDWriteFontFace_Release(fontface);
+
+    IDWriteFontFile_Release(params.file);
+    IDWriteFactory_Release(params.factory);
 }
 
 static void test_shared_isolated(void)
@@ -10781,6 +10864,7 @@ START_TEST(font)
     test_ConvertFontFaceToLOGFONT();
     test_CustomFontCollection();
     test_CreateCustomFontFileReference();
+    test_loader_threads();
     test_CreateFontFileReference();
     test_shared_isolated();
     test_GetUnicodeRanges();
