@@ -193,6 +193,7 @@ typedef struct
     BOOL isParsing;
     struct bstrpool pool;
     saxreader_feature features;
+    IXMLDOMSchemaCollection2 *schemas;
     BSTR xmldecl_version;
     MSXML_VERSION version;
 } saxreader;
@@ -2762,6 +2763,31 @@ static HRESULT saxreader_put_handler_from_variant(saxreader *This, enum saxhandl
     return S_OK;
 }
 
+static HRESULT saxreader_put_schemas(saxreader *reader, const VARIANT *v)
+{
+    IXMLDOMSchemaCollection2 *schemas = NULL;
+
+    switch (V_VT(v))
+    {
+    case VT_EMPTY:
+    case VT_NULL:
+        break;
+    case VT_DISPATCH:
+    case VT_UNKNOWN:
+        if (V_UNKNOWN(v) && FAILED(IUnknown_QueryInterface(V_UNKNOWN(v), &IID_IXMLDOMSchemaCollection2, (void **)&schemas)))
+            return E_FAIL;
+        break;
+    default:
+        return E_FAIL;
+    }
+
+    if (reader->schemas)
+        IXMLDOMSchemaCollection2_Release(reader->schemas);
+    reader->schemas = schemas;
+
+    return S_OK;
+}
+
 static HRESULT internal_putProperty(
     saxreader* This,
     const WCHAR *prop,
@@ -2780,6 +2806,9 @@ static HRESULT internal_putProperty(
 
     if(!memcmp(prop, PropertyLexicalHandlerW, sizeof(PropertyLexicalHandlerW)))
         return saxreader_put_handler_from_variant(This, SAXLexicalHandler, v, vbInterface);
+
+    if (This->version >= MSXML4 && !wcscmp(prop, L"schemas"))
+        return saxreader_put_schemas(This, v);
 
     if(!memcmp(prop, L"max-xml-size", sizeof(L"max-xml-size")))
     {
@@ -2845,6 +2874,15 @@ static HRESULT internal_getProperty(const saxreader* This, const WCHAR *prop, VA
     {
         V_VT(value) = VT_BSTR;
         V_BSTR(value) = SysAllocString(This->xmldecl_version);
+        return S_OK;
+    }
+
+    if (This->version >= MSXML4 && !wcscmp(prop, L"schemas"))
+    {
+        V_VT(value) = VT_DISPATCH;
+        V_DISPATCH(value) = (IDispatch *)This->schemas;
+        if (This->schemas)
+            IXMLDOMSchemaCollection2_AddRef(This->schemas);
         return S_OK;
     }
 
@@ -2919,6 +2957,8 @@ static ULONG WINAPI saxxmlreader_Release(
                 IUnknown_Release(saxiface->vbhandler);
         }
 
+        if (This->schemas)
+            IXMLDOMSchemaCollection2_Release(This->schemas);
         SysFreeString(This->xmldecl_version);
         free_bstr_pool(&This->pool);
 
@@ -3221,6 +3261,12 @@ static HRESULT WINAPI isaxxmlreader_putFeature(
         return set_feature_value(This, feature, value);
     }
 
+    if (feature == SchemaValidation && This->version >= MSXML4)
+    {
+        FIXME("Documents are not validated and get no default values from the schemas.\n");
+        return set_feature_value(This, feature, value);
+    }
+
     if (feature == LexicalHandlerParEntities ||
             feature == ProhibitDTD ||
             feature == ExternalGeneralEntities ||
@@ -3421,6 +3467,7 @@ HRESULT SAXXMLReader_create(MSXML_VERSION version, LPVOID *ppObj)
     memset(reader->saxhandlers, 0, sizeof(reader->saxhandlers));
     reader->isParsing = FALSE;
     reader->xmldecl_version = NULL;
+    reader->schemas = NULL;
     reader->pool.pool = NULL;
     reader->pool.index = 0;
     reader->pool.len = 0;

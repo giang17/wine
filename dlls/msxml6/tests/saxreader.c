@@ -4812,6 +4812,70 @@ static void test_saxreader_properties(void)
     free_bstrs();
 }
 
+static void test_saxreader_schemas(void)
+{
+    IXMLDOMSchemaCollection2 *cache;
+    ISAXXMLReader *reader;
+    IXMLDOMDocument *doc;
+    VARIANT_BOOL value;
+    VARIANT var;
+    HRESULT hr;
+
+    hr = CoCreateInstance(&CLSID_SAXXMLReader60, NULL, CLSCTX_INPROC_SERVER, &IID_ISAXXMLReader, (void **)&reader);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = CoCreateInstance(&CLSID_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMSchemaCollection2, (void **)&cache);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = CoCreateInstance(&CLSID_DOMDocument60, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&doc);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    V_VT(&var) = VT_EMPTY;
+    hr = ISAXXMLReader_getProperty(reader, L"schemas", &var);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    ok(V_VT(&var) == VT_DISPATCH, "Unexpected type %d.\n", V_VT(&var));
+    ok(!V_DISPATCH(&var), "Unexpected pointer %p.\n", V_DISPATCH(&var));
+
+    V_VT(&var) = VT_DISPATCH;
+    V_DISPATCH(&var) = (IDispatch *)cache;
+    hr = ISAXXMLReader_putProperty(reader, L"schemas", var);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    V_VT(&var) = VT_EMPTY;
+    hr = ISAXXMLReader_getProperty(reader, L"schemas", &var);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    ok(V_VT(&var) == VT_DISPATCH, "Unexpected type %d.\n", V_VT(&var));
+    ok(!!V_DISPATCH(&var), "Unexpected pointer.\n");
+    VariantClear(&var);
+
+    V_VT(&var) = VT_DISPATCH;
+    V_DISPATCH(&var) = (IDispatch *)doc;
+    hr = ISAXXMLReader_putProperty(reader, L"schemas", var);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+
+    V_VT(&var) = VT_I4;
+    V_I4(&var) = 1;
+    hr = ISAXXMLReader_putProperty(reader, L"schemas", var);
+    ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
+
+    hr = ISAXXMLReader_putFeature(reader, L"schema-validation", VARIANT_TRUE);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    value = VARIANT_FALSE;
+    hr = ISAXXMLReader_getFeature(reader, L"schema-validation", &value);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    ok(value == VARIANT_TRUE, "Unexpected value %#x.\n", value);
+
+    V_VT(&var) = VT_NULL;
+    hr = ISAXXMLReader_putProperty(reader, L"schemas", var);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    hr = ISAXXMLReader_getProperty(reader, L"schemas", &var);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    ok(V_VT(&var) == VT_DISPATCH, "Unexpected type %d.\n", V_VT(&var));
+    ok(!V_DISPATCH(&var), "Unexpected pointer %p.\n", V_DISPATCH(&var));
+
+    IXMLDOMDocument_Release(doc);
+    IXMLDOMSchemaCollection2_Release(cache);
+    ISAXXMLReader_Release(reader);
+}
+
 START_TEST(saxreader)
 {
     HRESULT hr;
@@ -4828,6 +4892,7 @@ START_TEST(saxreader)
         test_saxreader();
         test_saxreader_properties();
         test_saxreader_features();
+        test_saxreader_schemas();
         test_saxreader_encoding();
         test_saxreader_dispex();
     }
