@@ -3754,6 +3754,18 @@ This is the recommended branch. What it changes, by subsystem:
   after the drag went through the held DC at the old origin; with the fresh DC the image
   follows the frame and nothing is left behind. The held DC stays as it is, a GL context
   that is not forced to GDI is bound to it
+- **wined3d**: a GDI present follows `WS_CLIPCHILDREN` and `WS_CLIPSIBLINGS` of the window also
+  when they change after the swap chain was created. The DC held since then keeps the clipping
+  the style asked for at that time. Pro Tools 2026.11 creates the swap chain of its floating
+  "Clip Effects" window first and sets `WS_CLIPCHILDREN` when it puts the panel (Filters, EQ,
+  Dynamics) into the window, a JUCE 7 window drawn with GDI: each present of the window went
+  over the panel, which left a grey box, with parts of the panel after a click on a clip. The
+  present now takes a fresh cache DC once the style differs, as it does below a top level of
+  another process. A test program with a GDI child in a window with a swap chain (child window
+  or top-level, the style never set, set before or after the swap chain, or removed, four swap
+  effects) agrees with Windows 10 on what is visible after a present in all 32 cases, 24 before;
+  the wrong ones were `SEQUENTIAL` and `FLIP_SEQUENTIAL`. The dxgi tests end with 66 failures as
+  before (issue 815)
 - **wined3d**: a present of part of a child window with a copy swap effect reaches the screen.
   A Direct3D 9 swapchain with `D3DSWAPEFFECT_COPY` may present a rectangle and leave the rest of
   the window as it is. Wine sends such a present through the GDI blit, because a GL drawable
