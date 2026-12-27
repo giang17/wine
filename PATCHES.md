@@ -2090,6 +2090,13 @@ This is the recommended branch. What it changes, by subsystem:
   purpose. user32 `win`, `input` and `msg` have no new failure. The report comes from
   dguedry/vstenv (Komplete Kontrol 2.9.6, menus closing at once), not reproduced with it:
   version 3.5.5 asks for the activation itself (issue 752)
+- **win32u**: `GetGlyphOutline()` with a matrix that mirrors or turns the glyph no longer depends on the FreeType
+  version (backport of upstream merge request 13024, Paul Gofman, not merged yet). A negative value of the matrix
+  was passed on without its sign in the upper 32 bits, -1.0 became +65535.0. FreeType 2.13.2 ignores those bits,
+  2.15.0 does not: with it 140 of 160 cases (`projects/glyph-outline-mirror-812`: eight matrices, five formats, two
+  sizes) were wrong, black boxes up to 1.9 million pixels high and empty bitmaps, now none, as on Windows 10.
+  WineHQ bug 61115 reports long spikes instead of text in Sure Cuts A Lot 6 Pro and Easy Cut Studio 6 (not
+  checked here). `gdi32_test font`: 0 failures with both versions (issue 812)
 - **win32u**: `GetTextMetrics()` no longer ends the process for a font whose size rounds down to 0
   pixels per em when it is created with a width of its own. The check for a too large width
   divided by the text height, which is 0 for Emmentaler-Brace, a music notation font with a cell 24 times
