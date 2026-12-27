@@ -1933,6 +1933,20 @@ This is the recommended branch. What it changes, by subsystem:
   clicks into the map of the active main window put it behind the foreign window before, none
   of them does now; Cubase 15 keeps its Audio Performance monitor above the project window
   and the MixConsole (issue 736)
+- **winex11**: a window no longer drops behind the main window of its application when it is raised
+  while a menu is open. In the standalone applications of KORG M1 Le and MS-20 (JUCE 5.4.7) a
+  click into a combo box of the *Audio Settings* window put that window behind the main window,
+  and only the drop-down list stayed visible. JUCE raises the window with
+  `SetWindowPos(HWND_TOP)` while it shows the topmost list and its four shadow windows, and
+  the driver passed the resulting place on as `_NET_RESTACK_WINDOW`, `Below` a shadow window.
+  The window manager does not manage that window (override-redirect); KWin does not find it among
+  its clients and lowers the window behind the others of the application instead
+  (`X11Window::restackWindow()`, kwin 5.27 and 6.7). `get_visible_predecessor()` in winex11 now
+  passes over windows the window manager does not manage, also those of another process, and
+  nothing is requested when no other window is above. Measured on `:99` with kwin_x11 5.27.11:
+  the window in front after 0 of 4 clicks before and 4 of 4 now, with the popup in the same and
+  in another process (`projects/popup-restack-816` in the workspace); M1 Le and MS-20 keep *Audio Settings*
+  in front with each of its four combo boxes open (issue 816)
 - **winex11**: an owned popup that is an ordinary application window — neither topmost nor a
   tool window, not layered, click-through or `WS_EX_NOACTIVATE` — is managed by the window
   manager even when it is shown without activation. Before, such a popup without caption,
