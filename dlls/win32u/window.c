@@ -364,6 +364,53 @@ static BOOL set_window_present_offscreen( HWND hwnd, BOOL offscreen )
     return changed;
 }
 
+static LONG flip_content_count;  /* flip model swap chains that show frames, sum over the windows of the process */
+
+/* Count the flip model swap chains that show frames in a window.  The server keeps the area of
+ * such a window out of what the windows around it draw (clip_flip_content() in server/window.c).
+ * It learns of the change with the next window position update, which the thread of the window
+ * does: a present may come from any thread. */
+static BOOL add_flip_content( HWND hwnd, int count )
+{
+    WND *win = get_win_ptr( hwnd );
+    BOOL changed;
+
+    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS)
+    {
+        /* the window may be gone before its swap chain */
+        if (count < 0) InterlockedExchangeAdd( &flip_content_count, count );
+        return FALSE;
+    }
+    InterlockedExchangeAdd( &flip_content_count, count );
+    win->flip_content += count;
+    changed = win->flip_content_sent != (win->flip_content > 0);
+    release_win_ptr( win );
+
+    if (changed) NtUserPostMessage( hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
+    return TRUE;
+}
+
+/* Whether a window, or one of the windows it is in, lets what is under it draw over its area. */
+static BOOL is_in_transparent_window( HWND hwnd )
+{
+    HWND desktop = get_desktop_window();
+
+    for ( ; hwnd && hwnd != desktop; hwnd = NtUserGetAncestor( hwnd, GA_PARENT ))
+        if (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_TRANSPARENT) return TRUE;
+    return FALSE;
+}
+
+/* Let the DCs of all windows of a top-level pick up their visible region again. */
+static void invalidate_toplevel_dces( HWND hwnd )
+{
+    HWND root = NtUserGetAncestor( hwnd, GA_ROOT );
+    WND *win = root ? get_win_ptr( root ) : NULL;
+
+    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+    invalidate_dce( win, NULL );
+    release_win_ptr( win );
+}
+
 void detach_client_surfaces( HWND hwnd )
 {
     struct client_surface *surface, *next;
@@ -2517,6 +2564,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
     BOOL ret, is_layered, is_child, need_icons = FALSE;
     BOOL layered_composed = FALSE, layered_visible = FALSE;
     BOOL present_copy, present_copy_changed = FALSE;
+    BOOL flip_content, flip_content_changed = FALSE;
     HWND layered_parent = 0;
     struct window_rects old_rects;
     RECT extra_rects[3];
@@ -2601,12 +2649,16 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
         if (win->clip_clients && !is_layered) req->paint_flags |= SET_WINPOS_PIXEL_FORMAT;
         if (layered_composed) req->paint_flags |= SET_WINPOS_LAYERED_BITMAP;
         if ((present_copy = win->present_copy)) req->paint_flags |= SET_WINPOS_PRESENT_COPY;
+        if ((flip_content = win->flip_content > 0)) req->paint_flags |= SET_WINPOS_FLIP_CONTENT;
 
         if ((ret = !wine_server_call( req )))
         {
             present_copy_changed = win->present_copy_sent != present_copy;
             win->present_copy_sent = present_copy;
             if (present_copy_changed) TRACE( "hwnd %p presents by copy %u\n", hwnd, present_copy );
+            flip_content_changed = win->flip_content_sent != flip_content;
+            win->flip_content_sent = flip_content;
+            if (flip_content_changed) TRACE( "hwnd %p shows flip model frames %u\n", hwnd, flip_content );
             win->dwStyle      = reply->new_style;
             win->dwExStyle    = reply->new_ex_style;
             win->rects        = *new_rects;
@@ -2664,6 +2716,15 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
             (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED)) ||
             present_copy_changed)
             invalidate_dce( win, &old_rects.window );
+
+        /* The frames of a flip model swap chain are clipped out of what any window around the one
+         * that shows them draws, not only out of its parent and its siblings. */
+        if (flip_content_changed ||
+            (is_child && ReadNoFence( &flip_content_count ) > 0 &&
+             (((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
+              (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW))) &&
+             is_in_transparent_window( hwnd )))
+            invalidate_toplevel_dces( hwnd );
 
         if (win->dwStyle & WS_VISIBLE && !is_child && !win->has_icons)
         {
@@ -7336,6 +7397,9 @@ ULONG_PTR WINAPI NtUserCallHwndParam( HWND hwnd, DWORD_PTR param, DWORD code )
         if (param == MDT_EFFECTIVE_DPI) return get_win_monitor_dpi( hwnd );
         return round_dpi( get_win_monitor_scale( hwnd ) );
     }
+
+    case NtUserCallHwndParam_AddFlipContent:
+        return add_flip_content( hwnd, param );
 
     case NtUserCallHwndParam_SetRawWindowPos:
     {

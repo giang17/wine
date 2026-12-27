@@ -247,6 +247,33 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_AddRef(IDXGISwapChain4 *iface)
     return refcount;
 }
 
+/* Windows composes the frames of a flip model swapchain over what GDI and the
+ * blit model draw into the bits of the top-level window.  Tell win32u which
+ * window shows such frames, so that the windows around it do not draw over
+ * them.  A composition swapchain has no window of its own on Windows; what
+ * dcomp does with it is not decided here. */
+static void d3d11_swapchain_mark_flip_content(struct d3d11_swapchain *swapchain)
+{
+    struct wined3d_swapchain_desc desc;
+
+    if (swapchain->flip_checked)
+        return;
+    swapchain->flip_checked = TRUE;
+
+    if (swapchain->comp_wnd || swapchain->target_hwnd)
+        return;
+
+    wined3d_mutex_lock();
+    wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &desc);
+    wined3d_mutex_unlock();
+
+    if (desc.swap_effect != WINED3D_SWAP_EFFECT_FLIP_DISCARD
+            && desc.swap_effect != WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL)
+        return;
+    if (NtUserAddFlipContent(desc.device_window, 1))
+        swapchain->flip_hwnd = desc.device_window;
+}
+
 static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
 {
     struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
@@ -257,6 +284,8 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
     if (!refcount)
     {
         IWineDXGIDevice *device = swapchain->device;
+        if (swapchain->flip_hwnd)
+            NtUserAddFlipContent(swapchain->flip_hwnd, -1);
         if (swapchain->target)
         {
             WARN("Releasing fullscreen swapchain.\n");
@@ -415,6 +444,7 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
          * to avoid a race with the frame latency semaphore. */
 
         InterlockedIncrement(&swapchain->present_count);
+        d3d11_swapchain_mark_flip_content(swapchain);
     }
     return hr;
 }

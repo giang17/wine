@@ -88,6 +88,8 @@ typedef struct tagWND
     int                present_offscreen; /* a client surface presents offscreen into this child, see update_visible_region() */
     int                present_copy;  /* a client surface presents into this window by copy, see set_window_present_offscreen() */
     int                present_copy_sent; /* present_copy as the server knows it, see apply_window_pos() */
+    int                flip_content;  /* number of flip model swap chains that show frames in this window, see add_flip_content() */
+    int                flip_content_sent; /* whether there are any, as the server knows it, see apply_window_pos() */
 } WND;
 
 /* WND flags values */

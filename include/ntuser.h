@@ -1440,6 +1440,7 @@ enum
     NtUserCallHwndParam_GetPrivateData,
     NtUserCallHwndParam_SetPrivateData,
     NtUserCallHwndParam_GetMinMaxTrack,  /* Wine-specific: cached WM_GETMINMAXINFO track sizes for the display driver */
+    NtUserCallHwndParam_AddFlipContent,  /* Wine-specific: count of flip model swap chains that show frames in the window */
 };
 
 struct get_window_rects_params
@@ -1713,6 +1714,13 @@ static inline LONG_PTR NtUserSetPrivateData( HWND hwnd, UINT offset, UINT size, 
 {
     struct set_private_data_params params = { .offset = offset, .size = size, .value = value };
     return NtUserCallHwndParam( hwnd, (UINT_PTR)&params, NtUserCallHwndParam_SetPrivateData );
+}
+
+/* A flip model swap chain has shown its first frame in the window (count 1), or such a swap chain
+ * is gone (count -1).  Only for a window of the calling process. */
+static inline BOOL NtUserAddFlipContent( HWND hwnd, INT count )
+{
+    return NtUserCallHwndParam( hwnd, count, NtUserCallHwndParam_AddFlipContent );
 }
 
 /* undocumented messages sent to the owner of a menu bar to draw and measure it,

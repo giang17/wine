@@ -117,8 +117,9 @@ static const struct object_ops window_ops =
 #define PAINT_HAS_PIXEL_FORMAT   SET_WINPOS_PIXEL_FORMAT
 #define PAINT_LAYERED_BITMAP     SET_WINPOS_LAYERED_BITMAP
 #define PAINT_PRESENT_COPY       SET_WINPOS_PRESENT_COPY
+#define PAINT_FLIP_CONTENT       SET_WINPOS_FLIP_CONTENT
 #define PAINT_CLIENT_FLAGS       (PAINT_HAS_SURFACE | PAINT_HAS_PIXEL_FORMAT | PAINT_LAYERED_BITMAP | \
-                                  PAINT_PRESENT_COPY)
+                                  PAINT_PRESENT_COPY | PAINT_FLIP_CONTENT)
 /* flags only manipulated by the server */
 #define PAINT_INTERNAL           0x0010  /* internal WM_PAINT pending */
 #define PAINT_ERASE              0x0020  /* needs WM_ERASEBKGND */
@@ -1393,6 +1394,44 @@ static inline void map_win_region_to_screen( struct window *win, struct region *
 }
 
 
+/* Clip the windows that show the frames of a flip model swap chain out of the visible region,
+ * for a window that does not clip its area otherwise, and the windows below it.
+ *
+ * A window with WS_EX_TRANSPARENT does not keep what is under it from drawing over its area, and
+ * what its children have drawn there with GDI or presented with the blit model is lost on Windows
+ * too.  The frames of the flip model are not: they do not go into the bits the windows share, the
+ * compositor puts them over those.  Here all of them end up in the same surface or drawable, so
+ * that the area has to be kept out of the drawing of the other windows.  parent_clip is the area
+ * of the parent that is visible, in the coordinates of region. */
+static int clip_flip_content( struct window *win, struct region *parent_clip, struct region *region,
+                              int offset_x, int offset_y )
+{
+    struct region *clip;
+    struct window *ptr;
+    int ret = 0;
+
+    if (!is_visible( win )) return 1;
+    if (win->paint_flags & PAINT_LAYERED_BITMAP) return 1;
+    if (!(clip = create_empty_region())) return 0;
+    set_region_rect( clip, &win->client_rect );
+    if (win->win_region && !intersect_window_region( clip, win )) goto done;
+    offset_region( clip, offset_x, offset_y );
+    if (!intersect_region( clip, clip, parent_clip )) goto done;
+    if (!is_region_empty( clip ))
+    {
+        if ((win->paint_flags & PAINT_FLIP_CONTENT) && !subtract_region( region, region, clip )) goto done;
+        LIST_FOR_EACH_ENTRY( ptr, &win->children, struct window, entry )
+            if (!clip_flip_content( ptr, clip, region, offset_x + win->client_rect.left,
+                                    offset_y + win->client_rect.top )) goto done;
+    }
+    ret = 1;
+
+done:
+    free_region( clip );
+    return ret;
+}
+
+
 /* clip all children of a given window out of the visible region */
 static struct region *clip_children( struct window *parent, struct window *last,
                                      struct region *region, int offset_x, int offset_y )
@@ -1404,7 +1443,19 @@ static struct region *clip_children( struct window *parent, struct window *last,
     LIST_FOR_EACH_ENTRY( ptr, &parent->children, struct window, entry )
     {
         if (ptr == last) break;
-        if (!is_visible( ptr ) || is_transparent( ptr )) continue;
+        if (!is_visible( ptr )) continue;
+        if (is_transparent( ptr ))
+        {
+            set_region_rect( tmp, &ptr->visible_rect );
+            offset_region( tmp, offset_x, offset_y );
+            if (!clip_flip_content( ptr, tmp, region, offset_x, offset_y ))
+            {
+                free_region( tmp );
+                return NULL;
+            }
+            if (is_region_empty( region )) break;
+            continue;
+        }
         /* the bitmap of a layered child is composed over the surface, the others draw under it */
         if (ptr->paint_flags & PAINT_LAYERED_BITMAP) continue;
         set_region_rect( tmp, &ptr->visible_rect );
