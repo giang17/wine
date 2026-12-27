@@ -26,6 +26,7 @@
 
 #include <sys/types.h>
 #include <dlfcn.h>
+#include <pthread.h>
 
 #ifdef HAVE_FT2BUILD_H
 #include <ft2build.h>
@@ -49,6 +50,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(dwrite);
 
 static void *ft_handle = NULL;
 static FT_Library library = 0;
+/* FreeType needs a lock around creation and destruction of faces if threads share a library. */
+static pthread_mutex_t library_mutex = PTHREAD_MUTEX_INITIALIZER;
 typedef struct
 {
     FT_Int major;
@@ -184,7 +187,9 @@ static NTSTATUS create_font_object(void *args)
     FT_Face face = NULL;
     FT_Error fterror;
 
+    pthread_mutex_lock(&library_mutex);
     fterror = pFT_New_Memory_Face(library, params->data, params->size, params->index, &face);
+    pthread_mutex_unlock(&library_mutex);
     if (fterror != FT_Err_Ok)
     {
         WARN("Failed to create a face object, error %d.\n", fterror);
@@ -199,7 +204,9 @@ static NTSTATUS create_font_object(void *args)
 static NTSTATUS release_font_object(void *args)
 {
     struct release_font_object_params *params = args;
+    pthread_mutex_lock(&library_mutex);
     pFT_Done_Face(FaceFromObject(params->object));
+    pthread_mutex_unlock(&library_mutex);
     return STATUS_SUCCESS;
 }
 
