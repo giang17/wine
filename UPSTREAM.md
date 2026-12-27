@@ -68,6 +68,9 @@ there, or, where it does not or upstream changed the functions involved since
 | opengl32, winex11 | The front buffer emulation of a single-buffered window copies from `GL_FRONT_LEFT` after the swap, which Mesa cannot read for an EGL window; the picture is erased and the window black after `SwapBuffers()` | `ffb462280f1` | - |
 | opengl32 | The same copy is limited by the scissor test of the application, and `SwapBuffers()` is not followed by one; where a driver swaps two buffers in turn, every other frame of a window that adds to its picture is missing | `d7b6eeba676` | - |
 | msxml3 (libxml2) | A schema in which a type derived by extension repeats an attribute of its base with the same type definition is rejected, `XMLSchemaCache::add()` returns `E_FAIL`; MSXML 6 accepts it | `8e5c119ad29` | [61117](https://bugs.winehq.org/show_bug.cgi?id=61117) |
+| msxml3 (libxml2) | A schema with an `xs:include` whose document cannot be found is rejected; MSXML 6 ignores the include and fails only if a component is missing | `35e13307a14` | - |
+| msxml3 | A second `XMLSchemaCache60::add()` for a namespace replaces the first document, MSXML 6 combines them; `validate()` is a stub, and scripts cannot set `validateOnLoad` (`DISP_E_MEMBERNOTFOUND`) | `b31d636ed82`, `9ad390f537f` | - |
+| msxml3 | `SAXXMLReader60` refuses the property `schemas` and the feature `schema-validation`; saved projects of TX16Wx come back empty (the commit accepts both, it does not validate) | `2050a0893b0` | - |
 | iphlpapi | `GetAdaptersInfo()` reports an estimated buffer size; Nuendo 15's ADR API network setup fails | `ef6039d796a` | - |
 | server | The pointer stays invisible after `ShowCursor(TRUE)` when a null cursor was set while it was hidden (WebView2 sliders) | `bd76fa41cc6` | - |
 | server | A top-level surface flush paints over child windows of another process; single black frames over embedded WebView2 and CEF views | `74639e37b06` | - |

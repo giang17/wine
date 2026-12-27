@@ -4004,19 +4004,33 @@ This is the recommended branch. What it changes, by subsystem:
   `todo_wine` (issue 769)
 - **shell32**: `IShellItem2::GetUInt64(PKEY_Size)` returns the size of a file, also above 4 GB, and
   `ERROR_NOT_FOUND` for a folder, a drive and the computer folder, as on Windows 10; it was a stub, and
-  the browser of TX16Wx showed 0 for every file (report by manub5, giang17/wine issue 53; not checked
-  with the plug-in). Windows keeps the size from the creation of the item until `Update()`, here the
+  the browser of TX16Wx showed 0 for every file (report by manub5, giang17/wine issue 53, who
+  confirms 1 K, 100 K and 5 M for three files). Windows keeps the size from the creation of the item until `Update()`, here the
   current one is read. `shell32_test shlfolder` and `shellole` have no failure
 - **msxml3**: a schema in which a type derived by extension declares an attribute of its base type again
   is accepted when both declarations have the same type definition, and the one of the extension counts,
-  as with MSXML 6 on Windows 10. Before, `XMLSchemaCache::add()` failed with `E_FAIL`, and TX16Wx, which
-  uses such a schema, came back empty when a saved project was loaded (report by manub5, giang17/wine
-  issue 53, WineHQ bug 61117; not checked with the plug-in). Windows rejects an attribute that is declared
+  as with MSXML 6 on Windows 10. Before, `XMLSchemaCache::add()` failed with `E_FAIL`. The schema of
+  TX16Wx repeats six attributes this way (report by manub5, giang17/wine issue 53, WineHQ bug 61117); its
+  projects needed the next entry as well. Windows rejects an attribute that is declared
   twice in one type or attribute group, or again with another type, and so does this branch. The change is
   in the bundled libxml2, which only msxml3 links. `projects/msxml-dup-attribute-61117/windows-package/dup.js`,
   31 schemas validated against six documents each: 29 as on Windows 10, 16 before; still different are
   `use="prohibited"` in an extension, which Windows applies, and two elements of one name with different
   types, which Windows rejects. `msxml3_test schema`, `domdoc`, `saxreader`, `xmldoc`: 0 failures
+- **msxml3**: a saved project of TX16Wx 3.8.0d loads again; before, the plug-in showed
+  "CWLib::com_error ... msxml.cpp:158" and came back empty, and saving the project then lost its contents
+  (report by manub5, giang17/wine issue 53). A program with a group, a region and a sample comes back with the
+  same 17882 bytes of plug-in state, 4602 before. Three things were missing. A schema with an `xs:include` that
+  cannot be found was rejected; MSXML 6 ignores the include and fails only if a type is missing (a change in the
+  bundled libxml2). A second `add()` for a namespace replaced the first document instead of being combined with
+  it, and a document without a target namespace did not get the one it was added for; TX16Wx adds the included
+  document first and the schema after it. The SAX reader refused the property `schemas` and the feature
+  `schema-validation`. With `validateOnLoad` set to `FALSE` the documents are now compiled on use or by
+  `validate()`, which was a stub, and a script can set the property. `projects/msxml-schema-include-53`
+  (`include.js`, `files.js`), 86 cases on Windows 10 22H2: error codes aside, the 44 with schemas in memory agree except for 4 in which
+  `xs:import` names another namespace of the cache; includes of a schema loaded from a file are still not found. The
+  SAX reader does not validate and does not supply default values from the schema. The checks added to `msxml6_test
+  schema` and `saxreader` pass on Windows 10 and here, x86_64 and i386, 14 of those in `schema` failed before
 - **msxml3**: the WinRT class `Windows.Data.Xml.Dom.XmlDocument` did not exist. The cloud helper of
   UA Connect 1.11.2 builds its install notification from one outside its try block and ended with an
   uncaught `winrt::hresult_class_not_registered` after every plugin install. The class is now a wrapper
