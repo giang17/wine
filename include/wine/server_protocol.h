@@ -3714,6 +3714,7 @@ struct set_window_pos_reply
 #define SET_WINPOS_LAYERED_BITMAP   0x08
 #define SET_WINPOS_PRESENT_COPY     0x200
 #define SET_WINPOS_PRESENT_COVERED  0x400
+#define SET_WINPOS_FLIP_CONTENT     0x800
 
 
 struct get_window_rectangles_request
@@ -7198,6 +7199,6 @@ union generic_reply
     struct get_file_users_reply get_file_users_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 940
+#define SERVER_PROTOCOL_VERSION 941
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

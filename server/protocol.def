@@ -2768,6 +2768,7 @@ enum message_type
 #define SET_WINPOS_LAYERED_BITMAP   0x08  /* child window shown as a bitmap composed over the top-level surface */
 #define SET_WINPOS_PRESENT_COPY     0x200 /* window presents by copying an offscreen client window into its top-level */
 #define SET_WINPOS_PRESENT_COVERED  0x400 /* (get_visible_region reply only) an ancestor presents by copy over the window */
+#define SET_WINPOS_FLIP_CONTENT     0x800 /* window shows the frames of a flip model swap chain */
 
 /* Get the window and client rectangles of a window */
 @REQ(get_window_rectangles)

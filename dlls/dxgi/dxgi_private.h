@@ -29,6 +29,7 @@
 #include "winuser.h"
 #include "objbase.h"
 #include "winnls.h"
+#include "ntuser.h"
 
 #include "dxgi1_6.h"
 #include "d3d10_1.h"
@@ -205,6 +206,11 @@ struct d3d11_swapchain
      * target window (verified 1:1 — every popup gets its own swapchain). */
     HWND comp_wnd;
     HWND target_hwnd;
+
+    /* The window that was told about the frames of this flip model swapchain,
+     * see d3d11_swapchain_mark_flip_content(). */
+    HWND flip_hwnd;
+    BOOL flip_checked;
 };
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,

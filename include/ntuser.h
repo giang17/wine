@@ -1438,6 +1438,7 @@ enum
     NtUserCallHwndParam_GetWinMonitorDpi,
     NtUserCallHwndParam_SetRawWindowPos,
     NtUserCallHwndParam_GetMinMaxTrack,  /* Wine-specific: cached WM_GETMINMAXINFO track sizes for the display driver */
+    NtUserCallHwndParam_AddFlipContent,  /* Wine-specific: count of flip model swap chains that show frames in the window */
 };
 
 struct get_window_rects_params
@@ -1676,6 +1677,13 @@ static inline BOOL NtUserSetRawWindowPos( HWND hwnd, RECT rect, UINT flags, BOOL
 {
     struct set_raw_window_pos_params params = {.rect = rect, .flags = flags, .internal = internal};
     return NtUserCallHwndParam( hwnd, (UINT_PTR)&params, NtUserCallHwndParam_SetRawWindowPos );
+}
+
+/* A flip model swap chain has shown its first frame in the window (count 1), or such a swap chain
+ * is gone (count -1).  Only for a window of the calling process. */
+static inline BOOL NtUserAddFlipContent( HWND hwnd, INT count )
+{
+    return NtUserCallHwndParam( hwnd, count, NtUserCallHwndParam_AddFlipContent );
 }
 
 /* undocumented messages sent to the owner of a menu bar to draw and measure it,
