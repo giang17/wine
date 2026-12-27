@@ -2317,7 +2317,9 @@ This is the recommended branch. What it changes, by subsystem:
   of the feature level, 8192 for the feature level 10_0 devices d2d1 creates for the render targets
   of a factory: on Intel the 540x32670 knob strip of Fuse Audio Labs Bucket-500 2.2.1 was stored at
   540x8192 and its knobs were blurred (report by manub5, giang17/wine issue 52). With `draw.exe 10`
-  (feature level 10_0, llvmpipe) a strip of that size is now stored at 540x16384
+  (feature level 10_0, llvmpipe) a strip of that size is now stored at 540x16384, and so is the one
+  of Bucket-500 2.2.1 on Intel UHD (Mesa 26.2.4), whose knobs are visibly sharper: the difference to
+  the NVIDIA picture of the same knob went from an RMSE of 0.029 to 0.014 (measured by manub5)
 - **d2d1**: `ID2D1HwndRenderTarget::Resize()` on a multi-threaded factory holds the factory
   lock for the whole call. A resize takes the target off the device context, resizes the swap
   chain (or, on the GDI present path, creates a new bitmap) and sets the new target; the lock
@@ -3619,8 +3621,9 @@ This is the recommended branch. What it changes, by subsystem:
   every other square was missing (report by manub5, giang17/wine issue 54). The function is loaded
   now, the scissor test of the application no longer limits the copy, and `SwapBuffers()` is followed
   by one as well; Wine 12.0-rc3 needs the last two. With a libEGL that makes the two buffers take
-  turns (`flip/` in the project) 5 of 7 cases failed in 11.0 and 2 of 7 in 12.0-rc3, none now;
-  not tested on such a laptop
+  turns (`flip/` in the project) 5 of 7 cases failed in 11.0 and 2 of 7 in 12.0-rc3, none now.
+  On the laptop of the report (RTX 3060, driver 580.196.07) FLUX:: Center draws in 5 of 5 starts and
+  all 24 squares are there with build 1625, black and 12 of 24 with build 1616 (tested by manub5)
 - **opengl32 / win32u**: a context that was passed to `wglShareLists()` works when the DC of
   `wglCreateContext()` is gone. Wine 11.0 creates the destination context again on its next
   use; `win32u_wgl_context_reset()` destroyed the driver context first and then looked the
