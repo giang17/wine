@@ -514,6 +514,14 @@ This is the recommended branch. What it changes, by subsystem:
   references compare by write time and path. `GetFontFromFontFace()` now falls back to
   matching local files by path alone, ignoring case and write time, as Windows treats the
   two names as one file.
+- **dwrite**: aliased and greyscale text of the same font and size no longer share their glyph bitmaps. The cache
+  key did not tell them apart although an aliased bitmap has 1 bit per pixel: whichever came second was drawn from
+  the bitmap of the first, squashed or garbled, and the larger greyscale bitmap was copied past the end of the
+  buffer of the aliased one. `projects/dwrite-glyph-cache-mode-810` draws 25 pairs of modes at six sizes, with one
+  font face and with a second one of the same file, and compares each texture with that of a new process: 0 of 300
+  wrong for Arial and Tahoma, as on Windows 10; before, the program had 11 wrong pairs with Arial and then
+  crashed at size 16. ClearType text was kept apart already. No affected application is known. `dwrite_test font`
+  and `analyzer`: 0 failures, `layout` 1 as before (issue 810, WineHQ bug 60985)
 - **dwrite**: every font GDI offers is a font of the DirectWrite system collection. The
   collection is built from the `Fonts` key, and two kinds of GDI fonts were missing there.
   win32u writes one value per host font, named after the full name of the face; faces of
