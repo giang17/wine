@@ -514,6 +514,16 @@ This is the recommended branch. What it changes, by subsystem:
   references compare by write time and path. `GetFontFromFontFace()` now falls back to
   matching local files by path alone, ignoring case and write time, as Windows treats the
   two names as one file.
+- **dwrite**: several threads can create fontfaces and register font loaders on one factory. The lists of
+  loaders had no lock, a fontface was in the cache before it could be used, its cache list could be freed
+  meanwhile, and FreeType faces were created and destroyed without the lock FreeType asks for. With
+  `projects/dwrite-loader-threads-811` (four threads) each of 12 runs crashed or stopped, most within 15000
+  rounds, also when the threads only created fontfaces of the same file; now 18 runs of up to 40 million rounds
+  have no failed call, x86_64 and i386. The factory has one list of live fontfaces instead of one per loader, so
+  `CreateFontFace()` works for a file whose loader was unregistered or belongs to another factory, as on Windows
+  10 (`E_INVALIDARG` before). WineHQ bug 61059 reports the crash for Faithlife Proclaim, which loads fonts
+  through SkiaSharp on several threads (not checked here). `dwrite_test font`: 0 failures, with a new test that
+  passes on Windows 10 and crashed the old version in 3 of 3 runs (issue 811)
 - **dwrite**: aliased and greyscale text of the same font and size no longer share their glyph bitmaps. The cache
   key did not tell them apart although an aliased bitmap has 1 bit per pixel: whichever came second was drawn from
   the bitmap of the first, squashed or garbled, and the larger greyscale bitmap was copied past the end of the
