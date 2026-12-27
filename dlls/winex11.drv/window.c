@@ -2900,6 +2900,31 @@ static BOOL is_owned_by( HWND hwnd, HWND owner )
     return FALSE;
 }
 
+/* whether hwnd has an X window that the window manager doesn't manage */
+static BOOL is_unmanaged_window( HWND hwnd )
+{
+    struct x11drv_win_data *data;
+    XWindowAttributes attr;
+    Display *display;
+    Window window;
+    BOOL ret;
+
+    if ((data = get_win_data( hwnd )))
+    {
+        ret = data->whole_window && !data->managed;
+        release_win_data( data );
+        return ret;
+    }
+
+    /* a window of another process, which may also destroy it at any time */
+    if (!(window = X11DRV_get_whole_window( hwnd )) || window == root_window) return FALSE;
+    if (!(display = thread_init_display())) return FALSE;
+    X11DRV_expect_error( display, host_window_error, NULL );
+    ret = !XGetWindowAttributes( display, window, &attr ) || attr.override_redirect;
+    if (X11DRV_check_error()) ret = TRUE;
+    return ret;
+}
+
 /***********************************************************************
  *     get_visible_predecessor
  *
@@ -2910,12 +2935,17 @@ static BOOL is_owned_by( HWND hwnd, HWND owner )
  * transients (set_style_hints), which only a window manager implementing NETWM
  * group transients keeps above the owner.  Same rule as get_visible_predecessor()
  * in win32u.
+ *
+ * Neither do windows the window manager doesn't manage, such as menus and their
+ * shadows: it cannot stack anything relative to them.  KWin lowers a window it is
+ * asked to stack below one of them behind the other windows of the application.
  */
 static HWND get_visible_predecessor( HWND hwnd )
 {
     HWND prev = NtUserGetWindowRelative( hwnd, GW_HWNDPREV );
     while (prev && (!(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE) ||
-                    (is_owned_by( prev, hwnd ) && !is_owned_appwindow( prev ))))
+                    (is_owned_by( prev, hwnd ) && !is_owned_appwindow( prev )) ||
+                    is_unmanaged_window( prev )))
         prev = NtUserGetWindowRelative( prev, GW_HWNDPREV );
     return prev;
 }
