@@ -10960,21 +10960,15 @@ xmlSchemaParseIncludeOrRedefine(xmlSchemaParserCtxtPtr pctxt,
     if ((bucket == NULL) || (bucket->doc == NULL)) {
 	if (type == XML_SCHEMA_SCHEMA_INCLUDE) {
 	    /*
-	    * WARNING for <include>:
-	    * We will raise an error if the schema cannot be located
-	    * for inclusions, since the that was the feedback from the
-	    * schema people. I.e. the following spec piece will *not* be
-	    * satisfied:
 	    * SPEC src-include: "It is not an error for the `actual value` of the
 	    * schemaLocation [attribute] to fail to resolve it all, in which
-	    * case no corresponding inclusion is performed.
-	    * So do we need a warning report here?"
+	    * case no corresponding inclusion is performed."
+	    * Wine: MSXML does the same; upstream libxml2 raises an error.
 	    */
-	    res = XML_SCHEMAP_SRC_INCLUDE;
-	    xmlSchemaCustomErr(ACTXT_CAST pctxt, res,
+	    xmlSchemaCustomWarning(ACTXT_CAST pctxt, XML_SCHEMAP_SRC_INCLUDE,
 		node, NULL,
 		"Failed to load the document '%s' for inclusion",
-		schemaLocation, NULL);
+		schemaLocation, NULL, NULL);
 	} else {
 	    /*
 	    * NOTE: This was changed to raise an error even if no redefinitions
