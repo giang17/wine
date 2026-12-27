@@ -5406,7 +5406,7 @@ static UINT64 dwrite_fontface_get_font_object(struct dwrite_fontface *fontface)
 {
     struct create_font_object_params create_params;
     struct release_font_object_params release_params;
-    UINT64 font_object, size;
+    UINT64 font_object = 0, size;
     const void *data_ptr;
     void *data_context;
 
