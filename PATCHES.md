@@ -890,6 +890,18 @@ This is the recommended branch. What it changes, by subsystem:
   20 runs with status 137). The deadlock itself, between glibc's arena lock, Mesa's destructors
   and the asynchronous thread kill, is not resolved; the kernel32 process tests fail at the
   same places with and without the watchdog (issue 574)
+- **ntdll (threads end before exit())**: with the NVIDIA driver a program that had used Direct2D,
+  Direct3D or OpenGL sometimes ended with `Fatal glibc error: pthread_mutex_lock.c:460
+  (__pthread_mutex_lock_full): assertion failed: robust || (oldval & FUTEX_OWNER_DIED) == 0`
+  as its last line in the terminal. Seen with Pianoteq 9 standalone, reproduced with
+  `d2d1_curve_edge_aa.exe`: 7 of 75 runs, 10 of 60 with unmodified Wine 11.0, 0 of 75 with Mesa's
+  EGL instead of NVIDIA's; the output of the program was complete and its exit status 0.
+  `ExitProcess()` ends the wined3d CS thread, whose `pthread_exit()` runs the TLS destructor of
+  `libEGL_nvidia`; that releases the GL context while the main thread is already in the exit
+  handler of the same driver, waiting for a lock both of them take. The Unix exit path now waits
+  until the threads it had killed are gone before it calls `exit()`, at most 150 ms and within
+  the time of the watchdog above: 0 of 159 runs. The threads needed a few milliseconds in the
+  usual run; one that blocks itself for good (7 of the 159) is left to the watchdog (issue 818)
 - **ntdll**: `NtImpersonateAnonymousToken()` lets the thread impersonate a new token for the
   anonymous logon SID (S-1-5-7) at `SecurityImpersonation` level, without privileges, as
   measured on Windows 10 19045; the stub returned `STATUS_NOT_IMPLEMENTED`, also upstream as of
