@@ -4527,6 +4527,24 @@ This is the recommended branch. What it changes, by subsystem:
   delivered from the record thread, at most 256 KiB per port, and dropped on `midiInStop()`,
   `midiInReset()` and close; nothing is kept for an application that never queued a buffer.
   Upstream has the same code (master of 2026-11-20, wine-11.22-138)
+- **mmdevapi, winmm, winepulse (audio formats)**: in shared mode `IAudioClient::IsFormatSupported()`
+  compares channel count and sample rate with the mix format and returns `S_FALSE` with the
+  closest format when they differ. With the Pulse driver it returned `S_OK` for any number of
+  channels. TONEX Modeler (IK Multimedia TONEX CS 2.4.2) asks for 64 channels on a stereo input,
+  and after the `S_OK` its `Initialize()` failed: "Couldn't open the input device!" (reported by
+  manub5, giang17/wine issue 57; on a build of the 11.22 branch, which has the check, the Modeler
+  opens the input). `Initialize()` now returns `AUDCLNT_E_UNSUPPORTED_FORMAT` as well for another
+  rate or channel count, unless the program sets `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, or
+  `AUDCLNT_STREAMFLAGS_RATEADJUST` for another rate. winmm sets the first flag and leaves the
+  conversion of rate and channels to the audio client. The Pulse driver accepts 24-bit PCM.
+  Backports of f8470906c25, af737dab8d9, 8b1e971fb9e, 3eda8f91607, bb465ced5a3, c3a1bc86134,
+  9c554d2df99, e237972495d, a55f488c75b and 5a992a78cf4 (Giovanni Mascellani) and 12154421e34
+  (Bernhard Übelacker) from Wine 11.3 to 11.6, without their changes to the tests. Measured with
+  virtual stereo devices at 48000 Hz on the Pulse and the ALSA driver: 24 PCM formats from 8000 to
+  96000 Hz open with `waveOutOpen()` and `waveInOpen()` as before; the winmm `wave` and the dsound
+  `dsound` and `dsound8` tests have no failures before and after; the mmdevapi `capture` test of
+  12154421e34 ended early before and has no failures now. REAPER plays through WASAPI in shared
+  mode, WaveOut and DirectSound. TONEX itself was not run here (issue 823)
 - **Virtual-desktop compositor (winex11)**: windows inside a Wine virtual desktop get
   real per-pixel alpha, which the plain desktop drawable cannot provide. A small
   XDamage-driven compositor assembles frames off screen and composites them through an
