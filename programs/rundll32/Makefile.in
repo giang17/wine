@@ -5,4 +5,5 @@ ENABLE_ARCHS = $(PE_ARCHS)
 EXTRADLLFLAGS = -mwindows -municode
 
 SOURCES = \
-	rundll32.c
+	rundll32.c \
+	rundll32.rc
