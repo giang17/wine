@@ -4,4 +4,5 @@ IMPORTS   = user32 kernelbase
 EXTRADLLFLAGS = -mwindows -municode
 
 SOURCES = \
-	rundll32.c
+	rundll32.c \
+	rundll32.rc
