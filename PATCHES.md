@@ -492,9 +492,9 @@ the expected direction. **It costs about 500 µs per `DrawText`** (+12 to +13 % 
 the call), which is why it is off by default; with the key unset rendering is
 bit-identical. Two things worth knowing: it deliberately departs from Direct2D on a
 plain UNORM target, where Windows blends in encoded values; and the cheaper route —
-an `_SRGB` render target view — does not work in Wine, because wined3d honours the
-sRGB cast only for swapchains with a single back buffer, so the blend is finished in
-the shader instead. `text_cleartype_blend` (see *Enhanced contrast*) reproduces what
+an `_SRGB` render target view — does not work for every swapchain in Wine, because
+wined3d ignores the sRGB cast on a `SEQUENTIAL` one with several back buffers, so the
+blend is finished in the shader instead. `text_cleartype_blend` (see *Enhanced contrast*) reproduces what
 Windows does instead and takes precedence for text in a solid colour; the linear blend
 then only reaches gradient and bitmap brushes.
 
@@ -1906,6 +1906,49 @@ This is the recommended branch. What it changes, by subsystem:
   moving, are byte-identical with and without the cache in both architectures.
   `WINE_D2D_REALIZATION_CACHE=0` switches it off. New test
   `test_geometry_realization_transforms()` (issue 758)
+- **dwrite (system font collection)**: the shared factory keeps the system font collection it
+  has built. It held only a weak pointer, so the collection was destroyed as soon as the
+  application released it, and the next `GetSystemFontCollection()` parsed every installed font
+  file again. JUCE fetches and releases the collection on every typeface change: Pianoteq 9
+  through yabridge did so twice per second without an open editor, about 1000 faces and 7500
+  file mappings each time, and the main thread of its host stayed at 65 % of a core; about 3 %
+  now (issue 350)
+- **d2d1, wined3d (HWND render targets)**: a window of an `ID2D1HwndRenderTarget` keeps its
+  content between partial repaints and shows its first frame. The swap chain always uses
+  `DXGI_SWAP_EFFECT_SEQUENTIAL`: with `DISCARD`, an application that redraws only the changed
+  part (VSTGUI) got stale pixels around it, and in Garritan CFX and ARIA the menu bar and the
+  transport controls kept the picture of the previous tab. Top-level windows of this kind stay
+  on the GDI present path, because their first present through GL is not visible and a window
+  painted once in `WM_PAINT` stayed black until it was resized (issue 208)
+- **d2d1 (combining geometries)**: `ID2D1Geometry::CombineWithGeometry()` and `Outline()` are
+  implemented; both were stubs. Combining covers all four modes for operands made of
+  axis-parallel rectangles and the intersection with a convex operand, and returns the outline
+  of the result instead of single rectangles; two operands that are not convex still give
+  `E_NOTIMPL`. JUCE 8 intersects its clip list this way for partial repaints and used the empty
+  path the stub left behind as a layer mask, so the component stopped updating: text and caret
+  in the login page of EPROM - Memory Rites appeared only after a resize (issue 178).
+  `Outline()` returns a single figure that does not cross itself with its curves and flattens
+  everything else; Cubase 15 draws the rounded corners of its start-up splash with it (issues
+  323, 335). The simplified contour of a rounded rectangle has its corner arcs in the right
+  place: they bulged outwards, and a 20×20 rectangle with radius 4 had an area of 415.01
+  instead of 386.27 (issue 218)
+- **d2d1 (colour contexts, bounds and hit tests)**: `ID2D1ColorContext` and the five methods
+  that create one are implemented, with an ICC profile generated from primaries and transfer
+  function where the application supplies none; bitmaps return the context they were created
+  with, and the Color Management effect uses it. SynthEdit asks for an scRGB context four times
+  at start and fell back to unmanaged colour. `GetWidenedBounds()` returns the bounds of the
+  fill widened by the stroke and its miter limit, which is never too small, instead of
+  `E_NOTIMPL`. `StrokeContainsPoint()` takes the dashes of the stroke style into account, where
+  a point in a gap used to count as a hit
+- **d2d1 (`D2D1_DRAW_TEXT_OPTIONS_CLIP`)**: text drawn with this option is confined to its
+  layout box; the option was ignored. Fender Studio Pro 8 draws its whole interface with it and
+  wrote several hundred "Ignoring options 0x2" messages per run
+- **d2d1 (layers, opacity and copy blend)**: `CLSID_D2D1Opacity` exists and `DrawImage()` draws
+  it, and `D2D1_PRIMITIVE_BLEND_COPY` replaces pixels instead of blending over them. JUCE 8
+  uses both for the opacity of components; without the effect it skipped the operation, and
+  highlights of tabs stayed on the screen after the pointer had left (Pianoteq). A layer
+  honours the antialias mode of its geometric mask,
+  `D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND` and `D2D1_LAYER_OPTIONS1_IGNORE_ALPHA`
 
 ### DirectComposition, DXGI, Direct3D 11 and WineD3D
 
@@ -2553,6 +2596,71 @@ This is the recommended branch. What it changes, by subsystem:
   `VkInstanceCreateInfo::pApplicationInfo::apiVersion has value of 0` at every GL context
   creation. Mesa drivers were never affected (upstream MR 11579 adds a driver-side mapping
   extension for them); upstream 11.20 still re-creates the mapping on every cycle
+- **wined3d (GDI present and pending repaints)**: a present that reaches the window through GDI
+  no longer validates the window. It runs on the command stream thread, after the application
+  has continued, so an `InvalidateRect()` issued in between lost its `WM_PAINT`. JUCE 8
+  repaints only from `WM_PAINT` with Direct2D: Minimal Audio Current left its preset browser
+  and its update popup on the screen after closing them and drew an opened popup only in part.
+  Dirty rectangles beyond the sixteenth of a `Present1()` are merged into the last one instead
+  of being dropped; JUCE 8 reports 18 per frame for an animated interface (issue 465)
+- **wined3d (`Present1()` with a scroll rectangle)**: the area an application marks as scrolled
+  is moved in the composition buffer before the dirty rectangles are copied over it. dxgi
+  passed on only the dirty rectangles, and the kit list of Groove Agent 5, which redraws just
+  the strip the scroll uncovers, stood still while its edges changed
+- **wined3d (sRGB render target views)**: a view with an sRGB format encodes on every swap
+  chain that keeps its back buffers, which leaves out only `SEQUENTIAL` ones with more than
+  one. It worked with a single back buffer only; otherwise the application drew without the
+  encoding, although `CreateRenderTargetView()` had reported success. The present blit no
+  longer encodes a second time on a drawable with sRGB capability (after upstream merge request
+  10567) (issue 203)
+- **wined3d (empty scissor rectangle)**: a scissor rectangle with `right <= left` means that
+  nothing is drawn. The negative width was passed to GL, which rejected the whole call, so the
+  previous rectangle stayed in force. Fender Studio Pro 8 did this 7107 times in one run while
+  a selection was dragged; none now
+- **wined3d, dxgi (VirtualDJ)**: all DXGI factories of a process share one wined3d. Creating a
+  factory initialised the adapters every time, 36 ms on llvmpipe and 60–480 ms on an NVIDIA
+  card; VirtualDJ 2026 calls `CreateDXGIFactory1()` before every frame and now presents 300
+  frames per second on Xvfb instead of 20. A `FLIP_SEQUENTIAL` swap chain whose back buffer has
+  a format GDI cannot take, such as `R8G8B8A8_UNORM`, is presented through GL again; the fork
+  sent it to the GDI blit, which drew nothing, and both VirtualDJ windows were black
+- **dxgi (tooltips and composition windows)**: a small popup without owner or caption that
+  presents through a composition swap chain is treated as a popup also when it is the first
+  target of the process, and its `WM_PAINT` reaches the application. The tooltips of Groove
+  Agent 5 turned black after about 200 ms, when a timer presented a back buffer they had never
+  drawn; 24 of 24 keep their picture now. The hidden window of a composition swap chain is
+  destroyed on the thread that owns it when another thread releases the swap chain; it used to
+  stay behind (issue 149)
+- **dcomp (surfaces under a surface root)**: the window of Cubase 15 is a tree of composition
+  surfaces, and the application relies on what the documentation says about them.
+  `IDCompositionSurface::Scroll()` moves the content (arrangement, ruler and track list came
+  apart into bands when scrolled, issue 332); `IDCompositionVirtualSurface::Resize()` keeps it
+  (the tool bar stayed black after the start, issue 329) and `Trim()` discards what lies
+  outside its rectangles (issue 331). Surfaces below a surface root are read back and drawn at
+  any depth, and a change in one of them is a reason to present: the playhead and the vertical
+  scroll bar were missing (issues 330, 333, 334). A premultiplied root on a window with
+  `WS_EX_NOREDIRECTIONBITMAP` shows what is behind the window where it is transparent, and a
+  target on a child window is composed over the one of its ancestor; the splash had black
+  corners and a black band in place of its progress bar (issue 335). A frame presented before
+  `ShowWindow()` is restored on `WM_PAINT`; the tool bar of The Grand 3 stayed black until the
+  pointer moved over it (issue 322)
+- **dcomp (animations, `IDCompositionVisual3` and frame statistics)**: `CreateAnimation()`
+  returned `E_NOTIMPL`, so an application set its final values at once. Animations of a
+  visual's offset and opacity now run at about 60 steps per second, with cubic, sinusoidal,
+  repeat and end segments; transforms and clips are not animated. Cubase 15 creates 130 of them
+  per start (issue 364). `IDCompositionVisual3` provides opacity and visibility of a visual
+  (issue 363). `GetFrameStatistics()` reports a frame clock with the refresh rate of the
+  primary display instead of zeros; in 30 s of playback Cubase 15 waits for a commit 1828 times
+  instead of 2994 (issue 358)
+- **Backports from Wine 11.1 to 11.9** (34 upstream commits, the groundwork of the Direct2D
+  changes and single fixes around it): `ID2D1PathGeometry::Stream()`, arcs approximated by
+  Bézier segments with the right rotation, geometry groups that hold a path of their own,
+  `GetGlyphRunWorldBounds()`, `ID2D1StrokeStyle1`, `Flush()` returning success, brush opacity
+  clamped, NULL accepted as the input of an effect, and no reference on a layer that is
+  recorded into a command list (d2d1); format conversion in the Vulkan blitter, the pixel
+  format of the backup DC, and the raw flag for a resolve of Direct3D 10 and later (wined3d);
+  font fallback and locale list (dwrite); time source and scrubbing in the audio renderer and
+  the state of the session clock (mf); a division by zero (winealsa). In the devel branch they
+  are part of the base
 
 ### Windows, surfaces and input (winex11, win32u, wineserver)
 
@@ -4374,6 +4482,50 @@ This is the recommended branch. What it changes, by subsystem:
   does now, and the other faces are the same. Values an earlier start left under the
   `Fonts` key are removed at the first start. A family that the host has only as a web font
   is no longer offered; fonts an application loads from memory are not checked (issue 763)
+- **win32u (`SPI_GETFONTSMOOTHINGCONTRAST`)**: the contrast is reported as 1400, the default of
+  Windows, while none is stored. The answer was 0, which was also written into the registry of
+  every new prefix; a stored 0 counts as unset now. JavaFX divides by the value, so all its LCD
+  text was drawn black and unsmoothed, visible in the Steinberg Download Assistant (issue 319)
+- **win32u (menu item bitmaps)**: a 32-bit bitmap in a menu item is blended with its alpha
+  channel. It was copied, and the transparent part of an icon came out black (issue 194)
+- **win32u (device contexts from before the first pixel format)**: when the first pixel format
+  is set on a window, the DCs it has already handed out are bound anew. They went on painting
+  into the window surface, which is no longer copied to that area; a composition target in an
+  embedded window was updated only on `WM_PAINT` (issue 366)
+- **wineserver (cursor after `ShowCursor()`)**: the pointer comes back when an application that
+  had hidden it shows it again, also when no cursor is set at that moment. WebView2 content
+  hides the pointer while a slider is dragged, and it stayed away until it had left the window
+  and entered it again (issue 104)
+- **wineserver (`AttachThreadInput()` and pending input)**: a thread that is attached to
+  another thread's input takes its mouse capture and the hardware messages it has not read yet
+  along. They stayed with the old input and were lost. JUCE attaches every thread it creates to
+  the message thread; Minimal Audio Current starts 16 of them from the mouse-down handler of
+  its favourite button, the button-up message was lost, and the button reacted to every second
+  click only (issue 353)
+- **dwmapi (`DwmGetCompositionTimingInfo()`)**: `qpcVBlank` is the vertical blank to come, not
+  the last one. Ableton Live 12 accepts only a value that lies ahead, rejected every sample and
+  ran its compositor timer with a rate that was not a number; it now measures 60.00024 Hz
+  (issue 120)
+- **winex11 (hidden top-level windows)**: a top-level window that is not shown renders
+  offscreen, so what OpenGL draws into it can be read back. HALion Sonic renders its Anima 3D
+  view into a hidden window and copies it into the editor; the view showed old screen content
+  upside down or a plain colour (issue 341)
+- **winex11 (activation and window state)**: the main window of FL Studio no longer opens
+  behind the other windows: its frame was mapped with the hint not to focus it, because a child
+  window of it held the foreground (issue 52). `_NET_ACTIVE_WINDOW` requests carry a time
+  stamp; mutter ignores those without one, and the window could not be activated again (issue
+  76, from shibco/ableton-linux). A mapped window is not handed to the window manager any more:
+  an open drop-down list turned into a decorated dialog under the pointer and swallowed the
+  first click (issue 111, from shibco/ableton-linux). A `_NET_WM_STATE` request the window
+  manager does not answer is dropped when fullscreen changes; Ableton Live 12 kept its
+  fullscreen geometry without decorations on the way out, with the menu bar 34 pixels off its
+  hit test (issue 130)
+- **winex11 (virtual desktop)**: an application survives when the virtual desktop it runs in is
+  torn down or replaced. Four X errors ended the process in that case, among them one on the
+  window that confines the pointer and one on a colour map that was already gone. A process
+  that starts while the desktop is being created no longer ends up outside of it, and the
+  shadow of a popup keeps no opaque seam after it has been moved over the edge of the desktop
+  (issue 143). Reproduced with the Kurzweil KM88 editor
 
 ### Runtime and system libraries (ntdll, sockets, C runtime, COM, crypto)
 
@@ -5447,6 +5599,71 @@ This is the recommended branch. What it changes, by subsystem:
   done, copied the old container over the link to the new one, and the content update never
   completed. With the change, all 27 files of a MediaBay content update went to the trash, and
   the Library Manager reports nothing left to install or update (issue 346)
+- **msi (cost of a feature's children)**: `MsiGetFeatureCost()` with `MSICOSTTREE_CHILDREN`
+  read the list of child features as features and followed arbitrary memory. The setup of
+  Cubase 13 asks for two features this way and crashed before its first dialog (issue 324)
+- **comdlg32 (folder picker)**: the dialog stays open when the folder that was typed does not
+  exist. It reported "file does not exist" and returned the folder nevertheless; the Cubase hub
+  then called it write-protected (issue 328)
+- **pwrshsip, wintrust, msisip (signed PowerShell scripts)**: `WinVerifyTrust()` checks the
+  Authenticode signature of `.ps1`, `.psm1` and `.psd1` files. Wine had no subject interface
+  package for them, and Steinberg's `Setup.exe` stopped with "preinstall.ps1: not trusted". The
+  new `pwrshsip.dll` finds the signature and verifies the hash; it does not create or remove
+  signatures. For MSI packages the hash is still not checked, now with a `FIXME` that says so
+  (issue 317)
+- **secur32 (`DecryptMessage()`)**: for an incomplete message the function returns the right
+  number of missing bytes (backport from Wine 11.6, Nikolay Sivov). Minimal Hub received only a
+  part of the answer to its `oauth/token` request and waited for the rest forever
+- **shell32, winemenubuilder (long path of a shortcut)**: `IShellLink::GetPath()` returns the
+  long path unless `SLGP_SHORTPATH` or `SLGP_RAWPATH` asks for another form, and shortcuts are
+  started with it. MSI writes the 8.3 name into a shortcut whose target is `[!file]`, and an
+  application started that way saw the short name as its own path: the standalone versions of
+  The Grand 3, HALion Sonic and Groove Agent SE stopped with "Skin file not found" (issue 320)
+- **msvcrt (C++ exceptions on older threads)**: a thread that existed before
+  `vcruntime140_1.dll` was loaded finds the handler of its first C++ exception. Its state read
+  as 0 instead of -2, the search missed the catch block, and the process ended in
+  `terminate()`. FL Studio loads the DLL from a worker thread, and the KORG ARP 2600 plug-in,
+  which throws and catches an exception on the main thread, took it down. Upstream has the same
+  change since Wine 11.20 (`86b80d02b66`)
+- **vcruntime140 (`__C_specific_handler_noexcept()`)**: the handler of `noexcept` functions
+  with `__try` blocks is implemented. With the stub, the first exception in such a function
+  recursed until the stack was full, and the Steinberg Library Manager hung when the MediaBay
+  installer started it (issue 316)
+- **msacm32**: a process that exits no longer spins on an audio codec that cannot be closed,
+  seen when FL Studio quits. Opening and closing a driver from several threads left freed
+  entries in its list, and the exit retried the same entry forever; the lists are protected by
+  a lock now, and the exit gives up on such an entry (issue 374). `acmDriverAdd()` with a
+  driver name returns the driver it has added instead of an error
+- **start**: a long URL no longer overwrites the stack. `start.exe` copied everything behind
+  the last separator into a buffer of `MAX_PATH` characters without a check, so `start
+  studiopro://…` with a login code of 430 characters crashed and the login never reached the
+  application (issue 306)
+- **winmm, winealsa, mmdevapi (MIDI devices after start-up)**: a MIDI device that is plugged in
+  or switched on while an application runs is found without a restart. The devices are counted
+  again on every query, a port that comes back gets its old number, and trailing devices that
+  are gone are left out of the count. Applications are notified the way Windows does it, with
+  device interface events that Ableton Live 12 waits for and a general device change message
+  that JUCE uses (giang17/wine issue 7, issue 378)
+- **mmdevapi, winealsa (audio devices with many channels)**: a device with more than 32
+  channels no longer overruns a channel map of 32 entries; PipeWire's ALSA plug-in offers such
+  devices. `GetSharedModeEnginePeriod()` returns `E_POINTER` for a NULL argument, which the
+  built-in ASIO driver of Steinberg passes when a device cannot be opened
+- **ws2_32 (network list)**: `WSALookupServiceBegin()`, `WSALookupServiceNext()` and
+  `WSALookupServiceEnd()` list the connected networks (namespace `NS_NLA`). They were stubs;
+  Chromium asks for the list at start, logged an error per process and treated the connection
+  as unknown. Other namespaces still fail, now with `WSASERVICE_NOT_FOUND` (issue 282)
+- **wmic, wbemprox (file versions)**: `wmic datafile where name="…" get Version /value` works:
+  the `datafile` alias, the `WHERE` clause and `/value` (backport) were missing, and the output
+  is ANSI text also when it goes into a pipe. The query looks only at the drive and the
+  directory it names; it used to walk every drive, with `Z:` the whole file system of the host.
+  Native Access reads the version of its daemon this way (issue 368)
+- **ntdll (queue of `RtlWaitOnAddress()`)**: the lock of a wait queue spins for a moment before
+  it yields, and there are 1024 queues with a better distribution instead of 256, so threads
+  that wait for different addresses share a lock less often (three commits by Marc-Aurel Zent,
+  upstream merge request 10829)
+- **advapi32 (`CloseThreadWaitChainSession()`)**: the function is exported as a stub like its
+  neighbours. The Grand 3 calls it on exit, and the missing export ended every run in a crash
+  dialog (issue 321)
 
 ### Video and Media Foundation
 
@@ -5534,6 +5751,9 @@ This is the recommended branch. What it changes, by subsystem:
   `bit out of range 0 - FD_SETSIZE`. With the helper, the plugin loads in the scanner, a
   crash there blacklists the plugin, and the application never sees it (measured with a
   forced full rescan: media source created, two streams, where the same run aborted before)
+- **winegstreamer (caps of a decoder)**: no raw format is derived from the caps of a pad before
+  the first frame has fixed them. The result was the same, but every video that was loaded
+  printed a critical GStreamer assertion
 
 ### WinRT classes and prefix defaults (wine.inf)
 
