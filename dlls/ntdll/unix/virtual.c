@@ -4296,6 +4296,32 @@ NTSTATUS WINAPI NtSetLdtEntries( ULONG sel1, ULONG entry1_low, ULONG entry1_high
 
 
 /***********************************************************************
+ *           virtual_other_threads_alive
+ *
+ * Check whether a Unix thread of any TEB but the current one still exists.
+ * A thread that was terminated counts until its TLS destructors have run.
+ */
+BOOL virtual_other_threads_alive(void)
+{
+    BOOL ret = FALSE;
+#ifdef __linux__
+    struct thread_data *data;
+    sigset_t sigset;
+    int pid = getpid();
+
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    LIST_FOR_EACH_ENTRY( data, &teb_list, struct thread_data, entry )
+    {
+        if (data == get_thread_data() || !data->unix_tid) continue;
+        if ((ret = !syscall( __NR_tgkill, pid, data->unix_tid, 0 ))) break;
+    }
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+#endif
+    return ret;
+}
+
+
+/***********************************************************************
  *           virtual_clear_tls_index
  */
 NTSTATUS virtual_clear_tls_index( ULONG index )
