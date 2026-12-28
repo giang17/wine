@@ -14,17 +14,640 @@ and run stable in production use.
 
 **Base**: Wine 12.0-rc3 devel (`wine-12.0-rc3` tag) — this branch.
 
+## Contents
+
+- [Branches](#branches)
+- [Tested Applications](#tested-applications)
+- [Building](#building)
+- [Note: JUCE 8.0.13+ and the hidden `wine_get_version` export](#note-juce-8013-and-the-hidden-wine_get_version-export)
+- [Font Setup](#font-setup)
+- [Steinberg installers: PowerShell hosting in Wine-Mono](#steinberg-installers-powershell-hosting-in-wine-mono)
+- [Related](#related)
+- [License](#license)
+- [Full Stack (Branch: `d2d1-dcomp-11.0`)](#full-stack-branch-d2d1-dcomp-110)
+  - [D2D1 and DirectWrite](#d2d1-and-directwrite)
+  - [DirectComposition, DXGI, Direct3D 11 and WineD3D](#directcomposition-dxgi-direct3d-11-and-wined3d)
+  - [Windows, surfaces and input (winex11, win32u, wineserver)](#windows-surfaces-and-input-winex11-win32u-wineserver)
+  - [Runtime and system libraries (ntdll, sockets, C runtime, COM, crypto)](#runtime-and-system-libraries-ntdll-sockets-c-runtime-com-crypto)
+  - [Video and Media Foundation](#video-and-media-foundation)
+  - [WinRT classes and prefix defaults (wine.inf)](#winrt-classes-and-prefix-defaults-wineinf)
+
 ## Branches
 
 | Branch | Description |
 |--------|-------------|
 | `d2d1-dcomp-11.0` | **Recommended for stable users.** Full stack on Wine 11.0 stable: D2D1 + DComp + DWrite + WineD3D performance + winex11. Actively maintained. |
 | `d2d1-dcomp-<version>` (newest devel) | **Recommended for devel / rolling-release users** (e.g. `wine-tkg-dev`). The same full stack as `d2d1-dcomp-11.0`, rebased onto the latest WineHQ devel tag or release candidate and rolled forward with each new one. The branch is named after its base tag: `wine-11.23` gives `d2d1-dcomp-11.23`, `wine-12.0-rc1` gives `d2d1-dcomp-12.0-rc1`. **Use the branch of the newest tag**: it is always the current rolling base; older ones are previous snapshots, superseded. Plugin-tested by the maintainer before each push. |
-| `d2d1-v6` | **Deprecated** (last update 2026-02-14). The original upstream-targeted D2D1-only series; superseded by the D2D1 work in `d2d1-dcomp-11.0`. Kept for reference. |
+| `d2d1-v6` | **Deprecated** (last update 2026-02-14). The original upstream-targeted D2D1-only series; 15 patches against vanilla Wine 11.0 (`git format-patch wine-11.0..d2d1-v6`), superseded by the D2D1 work in `d2d1-dcomp-11.0`. Kept for reference; no successor series is planned. |
+
+## Tested Applications
+
+| Application | Framework | Status |
+|-------------|-----------|--------|
+| Serum2 (VST3 in Reaper) | VSTGUI + DComp | Fully functional, all waveform views + envelopes + presets; dragging the envelope, LFO and macro handles shows the drag bitmap with per-pixel alpha and no flicker |
+| VProm3 (VST3 in Reaper) | SynthEdit/GMPI + D2D1 | Fully functional, correct colours (needs the Color Management effect patches) |
+| Korg Trinity (VST3 in Reaper) | JUCE 8.0.13 + DComp | Fully functional on the DComp path — with the `HideWineVersion` entry, which `wine.inf` sets for Reaper; the standalone needs its own entry |
+| Korg Prophecy (VST3 in Reaper) | JUCE 8.0.12 + DComp | Fully functional |
+| Pianoteq 9.1.2 (standalone + VST3) | JUCE 8.0.10 + DComp | Fully functional; with unmodified Wine 11.0 the standalone opens no window (3 of 3 runs) |
+| Pianoteq 9.3.1 (standalone + VST3) | JUCE 9.0.6, which draws with GDI on Wine | The standalone also runs on unmodified Wine 11.0, five views compared pixel by pixel are identical; the VST3 plays in REAPER on Wine and through yabridge |
+| FL Studio 2026 (Wine + ntsync) | Custom | Runs without xruns at 64 samples / 48 kHz; Cloud plugins install (needs the AF_UNIX patches) and stream |
+| UVI Portal | WebView2 | Installs and signs in, including special characters typed into the login fields |
+| Ableton Live 12 (Intro / Lite) | Custom (D3D11 + WebView2) | Fully functional — window decorations, stable move/resize, F11 fullscreen both ways, menu bar hit testing, Splice view; the content indexer (`Ableton Index.exe`) runs on the built-in VC runtime |
+| VirtualDJ 2026 (build 9583) | Custom skin engine (D3D11, FLIP_SEQUENTIAL swapchains with an R8G8B8A8 back buffer) | Runs — decks, browser, and the skin re-lays out while the window is being resized (4–5 relayouts per second during a corner drag). Needs two patches from this branch: the wined3d GL present for flip-model swapchains without a BGR back buffer, without which both windows stay black, and the wined3d shared between all DXGI factories of the process — the application calls `CreateDXGIFactory1()` before every frame and several times per relayout, and at 60–480 ms per call on an NVIDIA card the skin followed a resize only seconds after the drag |
+| Native Access 3.25.2 | Electron/Chromium (D3D11 + DComp) | Installs, signs in and installs products (verified with a Kontakt 7 update, Supercharger and the bundled NTKDaemon). Needs the `powershell` patch from this branch: without it the installer loops forever on "Native Access is running" and the bundled NTKDaemon is never installed, leaving the app stuck at "grant permission to install dependencies". Kontakt 8's own installer aborts under Wine for unrelated reasons (InstallAware) |
+| Kontakt 8 Player 8.12.1 | Custom; installer: InstallAware/MSI | Installs and runs. The official installer needs the `msi` string-pool fix of this branch — without it it aborts after 77 s with "Setup has failed: FALSE", writes no installer log and leaves the product missing (WineHQ bug 59056). The fix is the backport of fd1a09b8702 and its test af2f3f557f2 from upstream master after Wine 11.22 (Selim Bucher); it replaces the fork's own patch, which bounded the saved string pool the same way, at the highest id with a persistent reference. Both routes were verified with the fork's patch: running the setup executable directly, and a reinstall through Native Access 3; each produces the desktop shortcut and registry entries. Both the standalone and the VST3 in Reaper run: the Player browser lists its 1940 presets and instruments load and play, alongside Kontakt 6 and 7. Clicking a preset in the browser needs `basic_ios::set_rdbuf()` from this branch when the prefix uses the builtin `msvcp140` (checked with 8.13.1) |
+| SynthEdit 1.5 | Custom engine (D2D1 + winex11 client surfaces) | Fully functional — the MDI canvas draws completely and stays stable: no permanently black regions after a menu closes, no caption flicker while resizing or moving the top-level window, and canvas children no longer vanish mid-resize. Needs the winex11 client-surface and d2d1 bitmap-brush fixes from this branch |
+| EPROM - Memory Rites (VST3 in Reaper) | JUCE 8.0.13; splash/login via WebView2 | Fully functional — the splash and login window render through WebView2, and once signed in the GUI is entirely JUCE. Requires the `HideWineVersion` entry (`wine.inf` sets it for the plug-in hosts); without it JUCE 8.0.13 detects Wine, falls back from Direct2D to GDI and the plug-in comes up with a black background and missing GUI elements |
+| Minimal Audio Current / Evoke / Lucid (VST3 in Reaper) | JUCE 8.0.13 | Fully functional, same `HideWineVersion` requirement as above — without it the GDI fallback leaves the background black and parts of the interface missing |
+| Minimal Hub | Tauri v2 + SvelteKit + WebView2 | Starts, signs in and installs products (an 11.8 MB update completed). Needs the `secur32`/schannel `DecryptMessage` fix from this branch: without it the `oauth/token` request stops after a partial response and the app waits indefinitely, because reqwest has no response timeout. Its installer step also shells out to `powershell Start-Process`, but in a form the `powershell` patch does not recognise — it ran both with and without that patch |
+| Fender Studio Pro 8 | CCL (DXGI + DWrite + DComp) | Fully functional — the song view draws completely and stays stable, no stale tool bar or transport and no flicker; the transport playhead and the selection rectangle no longer flicker while the transport runs, and video on the timeline plays, seeks, loops and jumps without stalling or going black. Starting at all needs the `UIAnimationManager2` and `UIAnimationTransitionLibrary2` implementation from this branch; without it the CCL framework aborts with "requires Windows 10 or later" |
+| Steinberg Cubase Pro 15.0.30 | Custom (DComp + D2D1 + DirectWrite) + WebView2 | Installs through Steinberg's own bootstrapper and runs: project window, MixConsole with live meters, Hub. Installing needs the `msi` feature-cost fix (the setup crashed before its first dialog) and the Script SIP for signed PowerShell — without `pwrshsip`/`wintrust` the installer stops at "preinstall.ps1 … not trusted". Starting needs the `Windows.Globalization.Calendar` runtime class, without which `headtracking.dll` aborts behind the licence splash, and the `comdlg32` folder-dialog fix, without which the Hub reports the project folder as read-only. The window itself needs the dcomp virtual-surface resize and child-surface readback work — and the d2d1 WIC target fix, without which the MixConsole level meters stay empty. The video player needs the planar NV12 textures in the OpenGL renderer, the `CPU_LOCKABLE` format bit, custom Direct2D effects and the larger decoder sample pool (see the video-player entry below) |
+| Steinberg Nuendo 15.0.30 | Custom (as Cubase) | The Ambisonics Mixing and Audio Post Production templates and the demo project "The Crone" open and play; the Ambisonics template brings up the MixConsole with the 3OA bus and the VST MultiPanner. The ProRes 422 demo clip (10-bit, decoded by Steinberg's own `VideoCodec-Apple-ProRes.dll`) plays in the video player, which needs the d2d1 bitmap-format table from this branch — without `R10G10B10A2_UNORM` in `IsDxgiFormatSupported` the engine never builds its 10-bit upload path and the player stays black. Needs the `ucrtbase` complex-math functions from this branch; without them the template aborts while the MultiPanner loads |
+| vatSys 1.4.20 (VATSIM ATC radar client) | .NET Framework 4.8 WinForms + SharpDX Direct2D/DirectWrite; GDI+ for the application's own controls | Runs with the Australian profile: map with labels and symbols, menus and strips with the bundled Terminus (TTF) font, strip bays and VSCS, spoken ATIS with the Speech SDK 5.1 voices (`scripts/speechsdk51-setup.sh`), AFV voice. Needs from this branch: `FillOpacityMask()`, the serialised draw calls of a multi-threaded factory, the embedded-strike GDI metrics together with the GDI+ outline metrics, the compatibility layers under the full path, the lock-key toggle states, the winemenubuilder backport, the sapi default voice token, the keyboard sink for push-to-talk while another window has the focus, for a fluid map resize without DXVK the 32-bit buffer mapping and index buffer suballocation of `wined3d`, for several map windows with traffic on NVIDIA OpenGL through GLX (`wine.inf` sets `UseEGL=N` for `vatSys.exe`), and — with DXVK per application, which takes the process from 113 % to 24 % of a core on NVIDIA — the offscreen Vulkan surfaces of Direct2D window targets and the GDI present of a target with child windows. On a Wayland desktop keep Wine on Xwayland; for push-to-talk while a Wayland window has the focus, KDE's Legacy X11 App Support has to pass the key to X11 applications |
+| NinjaTrader 8.1.8.4 | .NET Framework 4.8 WPF (Direct3D 9); chat in WebView2 inside an `UpdateLayeredWindow()` window | Runs with native .NET Framework 4.8 (`winetricks dotnet48`; under Wine-Mono it stops at start-up, WineHQ bug 59948): logs on to the simulation data servers, charts with live data, the chat, and the built-in self-update (8.1.8.3 → 8.1.8.4). Needs from this branch: the `websocket.dll` WebSocket Protocol Component, without which the logon fails in the .NET `WebSocketProtocolComponent` type initializer; the wineserver changes that keep the client area of an `UpdateLayeredWindow()` window in its surface region and let a DirectComposition child of another process draw over it, without which the chat shows only its grey background; and the present blit no longer replayed over a layered window's content, without which the welcome window keeps an L-shaped hole at its top-left corner |
+| UTAU 0.4.19 (singing voice synthesis) | Visual Basic 6 | Installs (`utau0419cInstaller.zip`, Japanese MSI) and starts with `LANG=ja_JP.UTF-8`: project window with piano roll and the voicebank report at start-up. The project window is owned by a 1x1 window that skips the taskbar; it gets its own taskbar entry from the owned `WS_EX_APPWINDOW` change in this branch, without which it has none under KDE Plasma (KDE bug 514758). In a fresh prefix the installer's text shows as boxes, the application's own text does not. Editing and rendering were not tried |
+| D16 Group Echolite 1.0.0 / Frontier (VST3 in Reaper) | JUCE 7.0.8 | Online activation with a D16 account holds across re-insertion and REAPER restarts. Needs the `ntdll` creation-time patch from this branch: without it the plug-in asks for activation again on every load, because writing the key changes the creation time Wine reports for its folder (WineHQ bug 51870) |
+| Power BI Desktop 2.158 | .NET Framework 4.8 WinForms + WebView2 (report views, title bar) + IE web browser control (dialogs); Analysis Services engine `msmdsrv.exe` | Runs on the devel branch only: the local NTLM sign-in to the Analysis Services engine needs Wine 11.17 or later, on `d2d1-dcomp-11.0` the start ends in "Authentication failed". Also needs native .NET Framework 4.8 (`winetricks dotnet48`), Gecko for the IE control and `ntlm_auth` from Samba's winbind package (the daemon need not run). Then: the untitled report with its semantic model, the options and error dialogs, move, resize and maximize without flicker or black frames, clean exit; importing the sample workbook and editing it in the classic Power Query editor ("Transform data") work; publishing was not tried. Needs from this branch: `NtImpersonateAnonymousToken()`, the Windows Runtime metadata files (without them the start fails on `Windows.Storage.Streams.IInputStreamReference`), the dcomp clipping of covered `WS_EX_TRANSPARENT` hosts and the hold of an absent swap-chain leaf, the wineserver fixes for the surface flush over foreign children and for the sibling list during an unlink, the winex11 capture during a window-manager move, the IE flex minimum and the canvas text measuring in mshtml, and the `uiribbon` framework start-up. `Windows.System.Launcher` and `IStorageItemProperties` are defined in no IDL yet |
+| Waves Central 17.1.5 | Electron | Installs, starts, signs in and installs products (the Waves Ultimate demo, 254 plug-in bundles). Needs the `powershell` and `taskkill` patches from this branch: without the version queries it stops at start with "Waves Central cannot access PowerShell", and `taskkill /t` could leave the product installation stuck at "Closing COSMOS". Its cache cleanup ("Clear cache") calls `robocopy.exe`, a stub in upstream Wine; with the `robocopy` of this branch it removes the download cache (6.3 GB down to 3.5 MB in the measured run), keeps the two server folders, and Waves Central restarts |
+| Waves V17 plug-ins (VST3 in Reaper) | Waves framework (WaveShell + WavesLib); the editor draws through OpenGL (measured for API-550A) | The editors draw, also side by side and after closing and reopening them — checked with API-550A, Abbey Road Reel ADT Live and CLA Guitars; audio passes and the meter moves (checked with the Clavinet instrument, stereo). Needs the `wglShareLists()` patches from this branch: without them the editor stayed black and REAPER froze. Flow Motion's editor opens and can be operated; it needs the `ShowWindowAsync()` patch, without it REAPER crashed when the plug-in was inserted. Checked with the demo licence, which mutes the audio periodically |
+| Waves COSMOS Sample Finder 17 | Electron 36, frameless window | The window resizes at edges and corners, maximizes, restores and moves, also by dragging the title bar of the maximized window (checked on KWin X11; the sample analysis itself is not checked). Needs the size hint and window state patches from this branch: it answers `WM_GETMINMAXINFO` with a maximum of `INT_MAX`, which fixed the window at its minimum size, and a drag on the maximized window left it fullscreen. |
+| oeksound bloom 1.2.1 (VST3 in Reaper) | JUCE 8.0.6 | Loads, the editor draws and can be operated, next to Serum 2 on the same track (checked in the Windows build of REAPER on KWin X11) |
+| oeksound soothe3 1.0.6 (VST3 in Reaper) | JUCE 8.0.6 interface and a spectrum display of its own, each in a DComp target on the editor window; PACE/iLok wrapper | Loads after the iLok activation, the editor draws and the display follows the audio signal (checked in REAPER 7.82 on KWin X11 with an NVIDIA card). With the builtin `msvcp140` it loads only with the money facet ids from this branch; the editor is the case of the third-party subclass and two-targets entries |
+| Avid Pro Tools 2026.11 (Ultimate, iLok licence) | Qt 6 with Qt WebEngine (dashboard); dialogs through D2D1 on DXGI swap chains; PACE/iLok | Runs: splash, dashboard with the Avid account sign-in (a Qt WebEngine page), sessions created, opened and saved, clean quit. JUCE 8.0.13 AAX plug-ins (EPROM, Current) draw with the `HideWineVersion` entry that `wine.inf` sets for `ProTools.exe`. Needs the kernelbase/powrprof/concrt140, user32, d2d1, dxgi/d3d11, wined3d, services and `wpnapps` changes of this branch listed below; the tutorials under Dashboard > Learn also need the powershell (SoundFlow's login) and ncrypt (SoundFlow's signed configuration) changes. Also needs `icu.dll`, `icuuc.dll` and `icuin.dll` (`Qt6Core.dll` imports `icuuc.dll`), which Wine builds only from 11.5 on, and their data file `share/wine/nls/icudtl.dat`: a prefix created by the 11.0 branch has none of them, and Pro Tools stops with "Import DLL QtUI.dll cannot be loaded". The tested 11.0 prefix carries the three DLLs from a later Wine development build and the data file from the 12.0-rc1 build; the rolling branch builds all four. Without the data file SoundFlow 6.2.4, which Pro Tools starts, quits at once ("Could not load ICU data"). Recommended on a 96 dpi display: an empty file `DisableHiDPI` in `%APPDATA%\Avid\Pro Tools` (`drive_c/users/<user>/AppData/Roaming/Avid/Pro Tools`), which Pro Tools reads at start. With HiDPI on (the default) Pro Tools renders at 192 dpi and keeps the edit controls of dialogs without `WS_CLIPCHILDREN` at twice the drawn size behind its output, and the part of their caret outside the drawn field flashes as a thin line (issue 711); with the file the controls have the drawn size and the caret blinks inside the field |
+| Universal Audio UA Connect 1.11.2 | Electron, with the native helper `uacloudhelper.exe` (C++/WinRT) and PACE/iLok | Installs, signs in, starts plug-in demos and installs them (VST3, AAX and LUNA component), checked with five demos in `~/.wine`. The helper keeps running after an install; its notification ends at the `CreateToastNotification()` stub of wpnapps, which it catches. "Download All" with several products is not checked. The UADx plug-in editors (WebView2) draw and take input in native REAPER through yabridge without WebView2 flags or a `dcomp` override, checked with Cooper Time Cube Delay (issue 724) |
+| FM-Alive DX Manager 5.5.10 | .NET Framework 4.8 (WinForms/WPF), ClickOnce | Installs through `rundll32 dfshim.dll,ShOpenVerbApplication` in a prefix with the native .NET Framework 4.8 (Wine Mono has no ClickOnce, and the application refuses to start outside it), talks SysEx to a Yamaha DX11 and lists all five voice banks in its Patch Viewer. Needs the `winealsa` MIDI input patch from this branch: without it the first bank of a sync arrived short and the Patch Viewer never finished |
+| Softube Central 3.1.0 | Electron, with the Installer Helper service and PACE License Support | Installs, starts, signs in, and installs, activates and uninstalls a plug-in (verified with Marshall Silver Jubilee 2555 2.6.49). Needs the script interpreter of the `powershell` patch from this branch: without it the Installer Helper ends with "The Installer Helper could not be stopped (error 1)" and Softube Central is not installed. The plug-in loads as VST3 in REAPER 7.86 with its iLok activation and its editor works; it is Softube's own code (the VST3 module loads a `.ssx` module without JUCE or VSTGUI strings), and its picture (1160x549) reaches the window through GDI `BitBlt` — neither `wglSwapBuffers` nor a wined3d present in 25 s with the editor open, on llvmpipe and on NVIDIA |
+| Soundtoys 5.5.5.19885 (VST3 in FL Studio 26.2.3) | - | Decapitator opens a preset, shows its editor and plays (reported by manub5 with `build-11.0-1625`, Xwayland; giang17/wine issue 55). The other plug-ins of the bundle were loaded on a build of `d2d1-dcomp-11.22` only |
+
+## Building
+
+```bash
+git clone https://github.com/giang17/wine.git
+cd wine
+git checkout d2d1-dcomp-11.0
+./configure --prefix=/opt/wine-d2d1 --enable-archs=i386,x86_64
+make -j$(nproc)
+sudo make install
+```
+
+**Build both architectures.** `--enable-archs=i386,x86_64` builds the 64-bit and the
+32-bit PE side (new WoW64, the Unix side stays 64-bit) and needs the `i686-w64-mingw32`
+cross compiler next to the x86_64 one. It is what this branch is built and tested with,
+and it matters for plug-ins: 32-bit hosts and plug-ins load `d2d1`, `dcomp` and `dxgi`
+directly, and a 32-bit half left over from an older build keeps running old code without
+anything failing. `--enable-win64` still works and gives a 64-bit-only build. Use a
+separate `--prefix` to avoid overwriting your distro's Wine installation. (Thanks to
+@jibeape for working out the `--enable-archs` form for Bottles.)
+
+**`wine.inf` is part of the install.** `make install` also puts `loader/wine.inf` into
+`<prefix>/share/wine/`; it carries this branch's registry defaults — the `HideWineVersion`
+entries for the plug-in hosts, see the JUCE note below. New prefixes get them at creation,
+existing ones at their next start. If you update an installation by copying DLLs rather
+than running `make install`, copy `loader/wine.inf` as well: nothing fails when it is
+missing, the plug-in hosts simply keep rendering with GDI.
+
+**Visual style.** Upstream `wine.inf` activates the Light theme in a new prefix. This
+branch sets `ThemeActive` to `0` instead; the `DllName`, `ColorName` and `SizeName` entries
+stay, so winecfg still offers the theme under Desktop Integration. Existing prefixes are not
+changed, the entries carry the no-clobber flag. The reason, seen in Reaper 7.80: with the Light
+theme active, Win32 dialogs lose their 3D edges, and the first activation replaces the system
+colours with the theme's (white windows, menus and tree controls, button face 245 245 245);
+setting the classic colours again while the theme is active did not bring the grey dialog
+background back. The *WinRT theme* selector next to it only writes `Themes\Personalize\AppsUseLightTheme`,
+which `windows.ui` UISettings and uxtheme's `ShouldAppsUseDarkMode()` report to applications
+that ask; the Win32 drawing reads neither, so light and dark look the same.
+
+When switching the theme on in winecfg, two things follow. The first activation also writes
+the theme's `[SysMetrics]` fonts (Tahoma 8 and 10pt) into `WindowMetrics`, so run
+`wine-font-setup.sh` again afterwards to get Segoe UI 9pt back. And Ableton Live 12's dark
+menu bar is only drawn with an active theme, as on Windows. Switch the theme off in winecfg,
+not by deleting the registry value: only uxtheme restores the system colours and fonts it
+saved when the theme was first activated.
+
+**ntsync** (recommended, upstream Wine feature): with a kernel that provides the
+`ntsync` driver (`/dev/ntsync`), make sure `/usr/include/linux/ntsync.h` exists before
+running `./configure`; check with `grep HAVE_LINUX_NTSYNC_H include/config.h` afterwards.
+NT synchronisation then runs in the kernel instead of through the wineserver, and the
+audio thread keeps up at 64 samples / 48 kHz without xruns (measured here with Serum 2 and
+FL Studio).
+
+**GNU ld 2.47 and `--rosegment`** (the linker default on Fedora 45 and later): on x86_64,
+when the compiler cannot link `-static-pie`, `configure` falls back to linking the preloader
+at a fixed address with `-Wl,-Ttext=0x7d7d00000000`. With `--rosegment` that linker puts the
+read-only data in front of the code at its default base address, out of reach of the code's
+PC-relative references, and the link fails with `relocation truncated to fit: R_X86_64_PC32
+against '.rodata'` (WineHQ bug 60552, binutils bug 34714). On i386 (`-Ttext=0x7d400000`)
+the link succeeds, but `.rodata` then lies at 0x08048000, inside the low memory area the
+preloader reserves, and the preloader crashes right after reserving it. `configure` adds
+`-Wl,--no-rosegment` to these fixed-address links when the linker is GNU ld and accepts the
+option, so no change to `loader/Makefile.in` is needed. Measured with GNU ld 2.47 built with
+`--enable-rosegment`: the x86_64 fallback build fails without the option, and with it `cmd`
+and the six system processes of a prefix run through the preloader; the i386 preloader
+crashes without it and gets past the reservation with it; with the option both come out
+byte-identical to a GNU ld 2.46 link. A `-static-pie` link, the usual case and the one this
+branch is built with, is not affected: it links and runs with GNU ld 2.47 as well.
+
+**DXVK**: not a hard conflict, but the two do not combine inside one application — in a
+prefix DXVK replaces `dxgi.dll` and `d3d11.dll`, while this branch's composition-swapchain
+and DComp popup handling live in `dxgi` (the GL present in `wined3d`). The simplest setup
+is to leave DXVK out of the prefix; the package alone changes nothing, it takes effect
+once `setup_dxvk.sh` has run there. If it is needed for something else on the same
+machine, select per application rather than per prefix — and for a 32-bit D3D11
+application that per-application route can be the cheaper one by a wide margin: vatSys
+(PE32, SharpDX Direct2D on D3D11) took 24 % of a core with DXVK 3.1.1 against 113 % with
+wined3d on an RTX 2000 Ada, where wined3d's command stream thread stays near one core even
+after the wow64 mapping fix below (`opengl32 (WoW64)`), while the map rendered identically
+and nothing in that application needs this branch's `dxgi` or `wined3d` presentation
+path. The switch is
+`WINEDLLOVERRIDES="d3d11,dxgi,d3d10core=n"` (the prefix copies, DXVK) against `=b` (the
+builtins of this branch); a setup that survives desktop-icon launches and keeps `system32`
+untouched puts DXVK's three DLLs next to the host's executable (Wine looks there first
+for native DLLs), sets the same three overrides under
+`HKCU\Software\Wine\AppDefaults\<host>.exe\DllOverrides`, and points
+`DXVK_CONFIG_FILE` in `HKCU\Environment` at a `dxvk.conf` — DXVK reads that file from the
+working directory otherwise, and hosts like REAPER change theirs before the first D3D
+call. Moving the trio together is the predictable choice, since a partial override runs
+one implementation's D3D11 against the other's DXGI; a single override has worked here
+(EZ Keys 2 with `d3d10core=n`), but that combination is not something this branch tests.
+Korg's modwave native and opsix native, listed here before with `d3d11=n`, need no DXVK:
+opsix native 1.3.0 presents through `wglSwapBuffers` (JUCE's OpenGL context) and modwave
+native 1.4.2 loads neither `d2d1` nor `d3d11`, as standalones and as VST3 in REAPER, with
+the builtins of this branch. Two things not to read as "DXVK is not
+active": DXVK's HUD appears only in an image DXVK presents itself, and none of the
+plug-ins measured here let it — EZ Keys 2 draws through a Direct2D DC render target and a
+GDI blit, Serum 2 through a DComp surface and this branch's blit, JUCE 8 plug-ins through
+a composition swapchain that `dcomp` reads back — so a missing HUD says nothing, while
+`WINEDEBUG=+loaddll` (the DLL next to the host as `native`) and `DXVK_LOG_LEVEL=info` do.
+
+**DXVK and DComp plug-ins**: `DxgiFactory::CreateSwapChainForComposition` returns
+`E_NOTIMPL` unless `dxgi.enableDummyCompositionSwapchain` is set, and DXVK's own
+`dxvk.conf` still calls that option *not a valid implementation of DirectComposition
+swapchains*. The code has moved past its own description — since the fix for DXVK issue
+5053 the present path also runs for a swap chain with no window at all, which is the
+composition case. What is missing on that route is the other half: something has to
+composite the result, and upstream Wine's `dcomp` does not. This branch's `dcomp` does: a
+swapchain that publishes no composition window of this `dxgi` is read back through public
+D3D11 (buffer 0 into a staging texture, fetched per readback and never held) and composited
+like a composition texture, with `WM_PAINT` passed on to the application, which draws into
+its swapchain from there. Measured with the option set: a reproducer shows the swapchain
+colour over the whole client area where it showed the window's own before, and a JUCE 8
+test window comes out pixel-identical to the builtin run. Plug-ins that draw into a DComp
+surface instead of a swapchain (Serum 2) do not need the option: their Direct2D runs on
+DXVK's D3D11 and the surface reaches the window through this branch's blit as before —
+measured complete and stable. What decides whether a swapchain plug-in is usable is DXVK
+itself: two things in DXVK 3.1.1 get in the way, both found with an app-free reproducer
+and both fixed in DXVK master the same day (issue 5919). The first `Present1` with dirty
+rects after a single full `Present` composed over black — a deferred-clear regression for
+shared images, `8438318`. And the back buffers stayed incomplete across `Present1` with
+dirty rects, which is how JUCE 8 paints, so a readback alternated between two partial
+frames (KORG Trinity flickered at 60 Hz) — `ba62c42` writes the composed frame back into
+the last back buffer, as native D3D does, measured against Windows 10. With a DXVK build
+from master at or past `ba62c42`, Trinity through this branch's readback is stable; with
+3.1.1 the per-application switch above remains the answer for JUCE plug-ins. The readback
+path costs nothing while no foreign swapchain is set as content.
+
+**GL present for top-level windows** (default ON): D3D11 swapchains on top-level windows
+present through the driver's SwapBuffers (EGL by default in Wine 11) directly from the GPU
+instead of the GDI readback path — this removes a large per-frame GPU→CPU copy (order of
+650 MB/s display-server traffic during continuous UI activity in Ableton Live) and fixes
+main-window flicker when an app hosts WebView2 content (Ableton Live's Learn View).
+`WS_CHILD` and `WS_POPUP` windows keep the GDI path, unless their flip-model or sequential
+swapchain has a back buffer the GDI path cannot hand to a DC (any format other than the BGR
+ones, e.g. `R8G8B8A8_UNORM`): those present through GL as well, because the GDI path drew
+nothing for them — VirtualDJ 2026 showed only black windows. Adopted from shibco/ableton-linux
+patch 0055 (diagnosis: ClickSentinel). If you see misplaced frames, set
+`WINE_DISABLE_GL_PRESENT=1` to restore the GDI path for every window.
+
+**One wined3d per process in dxgi**: every `CreateDXGIFactory*()` call created a new wined3d
+object, and with it a full adapter initialisation — a window, a GL context, the extension
+strings, the card guess. Measured with VirtualDJ 2026, which creates a factory before every
+frame: 36 ms per call on llvmpipe, 60–480 ms on an NVIDIA card, and a render loop throttled
+to 20 frames per second by it. The factories now share the first wined3d of the process
+(0.03 ms per call); on Windows and under DXVK the call is trivial.
+
+**Serum2 settings** (recommended — DComp gives the best performance):
+- `"Disable DirectComposition": false`
+- `"Disable Partial Redraw": false`
+
+The GDI fallback (`"Disable DirectComposition": true`) is supported as well: the plugin's
+HWND is marked so `needs_offscreen_rendering()` returns FALSE and its X11 child is attached
+directly to the host's toplevel, instead of an offscreen-redirected child that wined3d's
+GDI present never composited.
+
+**SynthEdit / GMPI plugins**: plugins built with SynthEdit — recognisable by the `.sem`
+modules inside the bundle — render through GMPI's DirectX backend, which maps straight
+onto the modern, colour-space aware D2D1 interfaces (`ID2D1GradientStopCollection1`, the
+Color Management effect, sRGB bitmaps). Without those patches such a plugin crashes on
+load or draws its GUI far too dark. No configuration is required. VProm3 is the plugin
+these were developed against, but they are not specific to it.
+
+## Note: JUCE 8.0.13+ and the hidden `wine_get_version` export
+
+Since JUCE 8.0.13 (upstream commit `5179690ff7`, "Restore Wine functionality") every JUCE
+plugin falls back to the GDI renderer as soon as it detects Wine. That fallback exists
+because stock Wine does not implement the Direct2D 1.3 / DirectComposition surface JUCE
+needs — but this branch does, so the fallback only costs functionality here. Measured with
+one plugin: 23 d2d1 calls with the fallback, 2.6 million without it. What the GDI path
+loses is bitmaps: background artwork, icons and keyboard graphics vanish while text and
+vector shapes survive, which is the fingerprint to look for.
+
+This branch therefore hides `wine_get_version` from `GetProcAddress`. Doing so restored
+the complete UI of a WebView2-based JUCE plugin whose artwork, icons and content had been
+missing, and removed flicker that had been chased for weeks in the wrong place.
+
+The switch is a per-process registry value. `wine.inf` (section `[JuceHosts]`) sets it for
+the plug-in hosts that have been checked here, so a prefix created or updated with this
+branch has it without further setup:
+
+```
+reaper.exe · FL64.exe · Studio Pro.exe · Studio One.exe · Ableton Live 12 {Intro,Lite,Standard,Suite,Trial}.exe
+yabridge-host.exe · yabridge-host-32.exe
+BitwigAudioEngine-X64-{AVX2,SSE41}.exe · BitwigPluginHost-{X64-AVX2,X64-SSE41,X86-SSE41}.exe
+Cubase{12,13,14,15}.exe
+ProTools.exe
+```
+
+The entries use the INF "do not overwrite" flag, so a value you set yourself — including
+`"N"` to turn the switch off for one of these hosts — survives every prefix update.
+Existing prefixes pick the defaults up on their next start after the branch is installed
+(the usual `wineboot` update). For any other host, or for a single run:
+
+```bash
+# single run
+WINE_HIDE_WINE_VERSION=1 wine your-host.exe
+```
+
+```
+# per application
+HKCU\Software\Wine\AppDefaults\your-host.exe\HideWineVersion = "Y"
+# globally, if you know what runs in this prefix (not recommended, see below)
+HKCU\Software\Wine\HideWineVersion = "Y"
+```
+
+The per-application value wins over the global one, so `"N"` can carve out an exception
+where the global switch is on. **It keys on the process name, not on the plug-in**: a
+plug-in that renders correctly in one host and loses its artwork in another has simply
+landed in a host without the value. Bridged hosting runs the plug-in in a different
+process, which needs its own entry: yabridge's hosts are in the list (checked with JUCE
+8.0.13 plug-ins in a Linux DAW), FL Studio's `ilbridge.exe` is not. The Bitwig entries
+name the processes Bitwig runs plug-ins in; they were added by name and have not been
+exercised here yet.
+
+**Why not system-wide:** the switch applies to the whole process, so anything else probing
+for Wine stops finding it — and some software depends on the answer. Ableton Live's
+embedded Splice view stopped loading with the global switch, which also hides Wine from the
+`msedgewebview2.exe` child processes Splice renders in — with the per-host entry that
+`wine.inf` now sets, Live runs and Splice loads. Standalone JUCE applications are
+deliberately not in the list; add them per application.
+
+The switch has not affected PACE/iLok copy protection in the cases checked here. Pro
+Tools 2026.11, itself PACE-protected, does not ask `GetProcAddress()` for
+`wine_get_version` before its first AAX plug-in loads, and it passes its license check
+with the switch on; EPROM - Memory Rites (AAX, JUCE 8.0.13) then shows its artwork instead
+of a black background. UVI Workstation as a standalone application does ask for the export
+and starts the same with and without the switch, with the same window and messages and
+without Error 2000 (Pro Tools and both UVI runs started from a cold prefix).
+PACE-protected plug-ins inside a host were not affected either (checked with UVI
+Workstation as a plug-in under yabridge). An earlier version of this note said that
+PACE-protected standalone applications fail with *"Error 2000: An iLok background component
+required to validate the license for this product is not running"* when the switch is on;
+that does not reproduce. Error 2000 does occur when a PACE program is the first program
+started in a prefix while the iLok service is still initialising, which the `services`
+entry below fixes.
+
+An upstream fix is proposed as [juce-framework/JUCE#1701](https://github.com/juce-framework/JUCE/pull/1701),
+which would add the same opt-in inside JUCE and make this workaround unnecessary.
+
+## Font Setup
+
+The DWrite patches fix font rendering in VSTGUI-based plugins, but some applications
+also require system fonts to be configured correctly (Unicode symbols, GDI menus).
+
+**[scripts/wine-font-setup.sh](scripts/wine-font-setup.sh)** does the
+host part for you:
+
+```bash
+scripts/wine-font-setup.sh --prefix ~/.wine
+scripts/wine-font-setup.sh --prefix ~/.wine --check   # report only
+```
+
+It locates the fonts through fontconfig (so distribution paths do not matter),
+copies them into the prefix, registers the copies under the Fonts key, writes the
+`FontLink` fallback chain and switches on this branch's text rendering. It is
+idempotent, and `--check` shows whether everything is still in place — worth running
+after a prefix update. Wine rewrites the FontLink chain with its own defaults whenever
+its stored codepage record does not match the running process, and one process
+started under `LC_ALL=C` already triggers that; since 2026-09-02 this branch therefore
+carries the two fallback entries in win32u's own defaults, so the rewrite no longer
+loses them. The fonts themselves still have to be in the prefix, which is this
+script's job.
+
+Four of those steps matter more than they look:
+
+- **MS Core Fonts** are not cosmetic. Some plugins check for font *files* during DLL
+  initialisation — FL Studio's "Fruity Delay 3" looks for `C:\windows\Fonts\Arialbd.ttf`
+  and Verdana — and crash with an access violation and no usable error message when
+  they are missing.
+- **Consolas** is not part of the MS Core Fonts, and iZotope Neutron 3 and Neutron 4.3.0 crash
+  while opening their window when the prefix has none (giang17/wine issue 51, WineHQ bug 50847).
+  The script puts DejaVu Sans Mono in its place unless a Consolas is registered;
+  `winetricks consolas` installs the genuine font, before or after.
+- **FontLink** is what makes symbol glyphs resolve; without it Serum 2's star
+  ratings render as tofu boxes.
+- **The text rendering switches live in the prefix, not in the build.** Enhanced
+  contrast, linear blending and outline rasterisation are all read from the
+  registry once at startup, and each falls back to stock behaviour when its value
+  is absent. A prefix that never saw this script therefore renders text the way
+  stock Wine does, however carefully the branch was built — and nothing in the
+  log says so. If text looks unchanged after installing this branch, check here
+  before suspecting the build:
+
+  ```bash
+  scripts/wine-font-setup.sh --prefix ~/.wine --check
+  ```
+
+  The values themselves are `text_enhanced_contrast`, `text_linear_blend`,
+  `text_grayscale_blend` and `text_cleartype_blend` under `HKCU\Software\Wine\Direct2D`, and
+  `outline_in_natural_modes` under `HKCU\Software\Wine\DirectWrite`. Enhanced
+  contrast is also in winecfg's
+  graphics tab (*Off* / *Medium (50)* / *Strong (70)*). winecfg stores *Off* as
+  the absence of the value, so the script writes a contrast only on its first run
+  (when no switch is set yet) or when `--contrast N` is given; a choice made
+  there, *Off* included, survives a re-run, and `--check` does not count a
+  missing contrast as a gap.
+
+See **[documentation/wine-font-setup-guide.md](documentation/wine-font-setup-guide.md)**
+for the full guide, including working around the missing `BitPDisp-10` tooltip font in
+Serum 2, which the script deliberately leaves out.
+
+Not every application needs any of this. Some ship their typefaces as binary
+resources and load them with `AddFontMemResourceEx` into a private DirectWrite
+collection, never touching the prefix' font directory for their own UI — Fender
+Studio Pro 8 loads 25 faces that way, from its "Nimbus Sans Novus" interface
+family to the notation fonts. Running the setup script changes nothing for those,
+and text that looks wrong in such an application is not a missing system font.
+The guide's *Which font is the application actually using?* section tells the two
+cases apart from a single `WINEDEBUG=+font,+dwrite` log.
+
+Since 2026-09-17 the branch also keeps such embedded fonts. A font that an
+application registers with `AddFontMemResourceEx` is visible to GDI in that process
+only; DirectWrite builds its system collection from the registry font list and
+never sees it, so an application that embeds its GUI font and then asks DirectWrite
+for it *by family name* gets whatever DirectWrite falls back to — JUCE 5 to 7 take
+family 0 of the collection, which under Wine is the first installed font in
+alphabetical order (the Kurzweil KM88 Editor rendered its whole interface in
+Dorico's serif *Academico* that way). `win32u` therefore writes each memory font
+to `C:\windows\fonts\wine-embedded\<hash>.<otf|ttf>` and registers it in the
+`Fonts` key the way an installer would, and `dwrite` rebuilds a cached system
+collection when that key changes. The first start of such an application still
+shows the fallback (it asks for the font before it registers it); every later
+start finds it. Font collections, bitmap fonts, PDF-style subset fonts and fonts
+whose OS/2 `fsType` forbids embedding altogether are left alone;
+`HKCU\Software\Wine\Fonts` → `PersistMemoryFonts` = `"0"` switches the feature
+off, `"installable"` limits it to fonts whose `fsType` allows installable
+embedding. `HKCU\Software\Wine\Fonts\Embedded Fonts` lists what has been kept.
+
+The other half of that fallback are families that every Windows ships and no Wine
+prefix has: KORG Legacy Cell asks DirectWrite for *Meiryo UI* for its menus and
+dialogs and ended up in the same serif. DirectWrite on Windows knows no
+substitution, but since 2026-09-17 this branch's `dwrite` resolves a family that
+`FindFamilyName` cannot find through the GDI `FontSubstitutes` key (up to three
+steps; if the chain ends at a missing family too, the system message font stands
+in), and `wine.inf` and the setup script point *Meiryo UI*, *Meiryo*, *Yu Gothic
+UI*, *Microsoft YaHei UI*, *Microsoft JhengHei UI* and *Malgun Gothic* at Segoe UI.
+Families without an entry still report "not found", so applications that probe
+for a font before bundling their own keep working. `--check` reports the entries.
+
+### Subpixel (ClearType-style) text
+
+The subpixel text patches are inert until the prefix says it wants them. A fresh
+prefix carries no `FontSmoothingType`, and its absence means "follow the host", so
+these three values are what turns the feature on:
+
+```bash
+wine reg add 'HKCU\Control Panel\Desktop' /v FontSmoothing            /t REG_SZ    /d 2 /f
+wine reg add 'HKCU\Control Panel\Desktop' /v FontSmoothingType        /t REG_DWORD /d 2 /f
+wine reg add 'HKCU\Control Panel\Desktop' /v FontSmoothingOrientation /t REG_DWORD /d 1 /f
+```
+
+`FontSmoothingType` is the switch: 2 is ClearType, 1 is greyscale. Orientation is
+1 for an RGB panel and 0 for BGR — a BGR panel driven as RGB fringes the wrong way.
+Match it to the host (`XftSubPixel` in `kdeglobals`, or
+`gsettings get org.gnome.desktop.interface font-rgba-order`).
+
+What to expect: DirectWrite text is rendered with three coverage samples per pixel
+and reaches the screen that way. Measured on Fender Studio Pro 8, counting pixels
+whose channels differ by more than 15 of 255 — that is, pixels carrying a visible
+colour fringe: 0.00 % without the patches, 29.05 % (body text) and 8.47 % (file
+list) with them; in a test program the GRAYSCALE and ALIASED lines stay at exactly
+0.00 %, which is what makes the measurement trustworthy. FL Studio's Sounds tab is
+a good place to see the difference by eye.
+
+A font's embedded bitmap strikes used to defeat this: where a face carries one,
+FreeType returns the strike, which has a single coverage sample per pixel. Wine's
+bundled Tahoma carries strikes for 8 to 16 ppem and `MS Shell Dlg` resolves to Tahoma,
+so the default interface font lost its subpixel resolution across the whole size range
+interface text uses. DWrite now asks for the outline when the caller wants a ClearType
+texture; a face with no outline for a glyph keeps its strike.
+
+### Greyscale text and embedded strikes
+
+Greyscale text still takes the strike, and Tahoma does not carry one for *every* size
+in its range, so at 96 dpi the character of the text flips between neighbouring sizes —
+12, 15 and 16 px come out as hard 1-bpp bitmaps while 14 px and everything from 17 px
+up is antialiased. Windows selects by **rendering mode** instead: the GDI-compatible
+modes take the strike, the NATURAL modes take the outline — and applications measured
+here request NATURAL exclusively (Fender Studio Pro 8 in 1625 of 1625 glyph-run
+analyses).
+
+```bash
+wine reg add 'HKCU\Software\Wine\DirectWrite' /v outline_in_natural_modes /t REG_DWORD /d 1 /f
+wineserver -k
+```
+
+With the key set, greyscale follows the same rule as Windows and the size-to-size
+inconsistency disappears; unset, rendering is unchanged. It is opt-in because the
+strike is hand-tuned and crisp: switching to the outline makes small greyscale text
+softer, which is a matter of taste. With `FontSmoothingType=2` it barely matters,
+since almost everything then goes through the ClearType path anyway.
+
+### Linear-space text blending
+
+Coverage is a geometric area, so a correct composite linearises source and
+destination, mixes there, and encodes the result back. Direct2D's text path mixes
+in the target's *encoded* space instead, which makes the same text carry a
+different amount of ink depending on its polarity — light text on dark comes out
+thinner than dark text on light, from the arithmetic alone.
+
+```bash
+wine reg add 'HKCU\Software\Wine\Direct2D' /v text_linear_blend /t REG_DWORD /d 1 /f
+wineserver -k
+```
+
+Measured against identical text drawn in both polarities, the polarity bias goes
+from up to -0.57 (half coverage) to 8-bit quantisation noise. On a dark audio
+interface black-on-white becomes more restrained, white-on-black slightly heavier —
+the expected direction. **It costs about 500 µs per `DrawText`** (+12 to +13 % of
+the call), which is why it is off by default; with the key unset rendering is
+bit-identical. Two things worth knowing: it deliberately departs from Direct2D on a
+plain UNORM target, where Windows blends in encoded values; and the cheaper route —
+an `_SRGB` render target view — does not work in Wine, because wined3d honours the
+sRGB cast only for swapchains with a single back buffer, so the blend is finished in
+the shader instead. `text_cleartype_blend` (see *Enhanced contrast*) reproduces what
+Windows does instead and takes precedence for text in a solid colour; the linear blend
+then only reaches gradient and bitmap brushes.
+
+### Enhanced contrast — worth setting on a dark interface
+
+DirectWrite reports an *enhanced contrast* value alongside gamma and ClearType
+level; Wine hardcodes it to zero, so nothing is applied. This branch honours it and
+lets the prefix override it — in winecfg (*Graphics* tab, *Direct2D text*, three named
+settings) or by hand:
+
+```bash
+wine reg add 'HKCU\Software\Wine\Direct2D' /v text_enhanced_contrast /t REG_DWORD /d 70 /f
+wineserver -k    # the value is read when d2d1 loads, so restart the application
+```
+
+The value is in hundredths; deleting it restores the default. On its own it raises
+partial coverage while leaving fully covered and empty samples alone, so at 0 — the
+default — rendering is bit-identical to not having the feature at all. `AppDefaults`
+works as for the other keys, so it can be set for a single application. With
+`text_cleartype_blend` (below) the value feeds DirectWrite's own curve instead, where
+it only reaches dark text.
+
+| value | when |
+|---|---|
+| `0` | default. Clean as it stands; leave it unless you have a reason |
+| `50` | what Windows runs. A safe middle if you want a little more weight |
+| `70` | dark interfaces with dense body text — light text on dark looks thinner than it geometrically is, and this puts the weight back |
+
+On a **light** background the effect works against you — there the same setting makes
+text look heavy. Watch small sizes if you go high: at 11px a strong setting can start
+closing the counters in `e`, `a` and `g`.
+
+All of the above reaches ClearType text only. Direct2D draws ClearType on opaque
+targets alone, so text on a target with an alpha channel is greyscale, and that covers
+whole interfaces: Cubase 15's Hub draws everything into premultiplied DirectComposition
+surfaces, and its light-on-dark sidebar looked thin however the ClearType settings
+were tuned. Wine handed greyscale coverage through unchanged; DirectWrite does not. It
+applies its greyscale enhanced contrast only to dark text (scaled down to nothing as the
+text colour gets light) and then corrects the coverage for the gamma of a blend in
+encoded space, which gives light text weight and takes most of the contrast back from
+dark text. The branch does the same when asked to; `scripts/wine-font-setup.sh` sets it
+with the other text switches:
+
+```bash
+wine reg add 'HKCU\Software\Wine\Direct2D' /v text_grayscale_blend /t REG_DWORD /d 1 /f
+# or for one application only:
+wine reg add 'HKCU\Software\Wine\AppDefaults\Cubase15.exe\Direct2D' /v text_grayscale_blend /t REG_DWORD /d 1 /f
+```
+
+Gamma and greyscale contrast come from the DirectWrite rendering parameters, as on
+Windows; text in a gradient or bitmap brush keeps the plain coverage. Measured against
+Windows 10 with Segoe UI at 12 px on a premultiplied target, as extra ink over the bare
+coverage: light-on-dark text +12.8 % on Windows and +13.5 % here, dark-on-light +2.7 %
+and +3.9 %, black on white -2.7 % and -2.3 % — with Windows' parameters (gamma 1.8). Wine's
+dwrite reports gamma 2.0, which makes light text about three points heavier than that.
+Bold and larger text stay a few points above Windows, from FreeType's coverage rather
+than the blend. With the value unset, greyscale text is bit-identical. An earlier
+`text_grayscale_enhanced_contrast` applied the ClearType curve above to every greyscale
+pixel regardless of colour; it made dark text on light backgrounds blotchy and was
+replaced by this.
+
+ClearType text gets the same treatment on request. DirectWrite scales the enhanced
+contrast for the text colour as above, applies it per subpixel channel, corrects each
+channel for the gamma of an encoded-space blend with that channel of the text colour as
+its intensity, and blends in encoded space. The branch's own curve ignored the colour,
+and `text_linear_blend` on top of it corrected the gamma a second time: with Windows'
+parameters black on white lost 22 % of its ink against 10 % on Windows, and without
+the contrast 35 %.
+
+```bash
+wine reg add 'HKCU\Software\Wine\Direct2D' /v text_cleartype_blend /t REG_DWORD /d 1 /f
+wine reg add 'HKCU\Software\Wine\Direct2D' /v text_enhanced_contrast /t REG_DWORD /d 50 /f
+```
+
+The contrast belongs with it: Wine's dwrite reports 0 where Windows reports 0.5, and
+at 0 the blend takes 23 % of the ink from black text on white (Windows: 10 %). With
+both set, Segoe UI at 12 px on an opaque target measures against Windows 10 as
+light-on-dark +17.0 % here and +11.5 % there, black on white -11.5 % and -9.7 %; the
+light-on-dark rest comes from FreeType spreading subpixel coverage over more partial
+pixels than Windows' rasteriser, not from the blend. For a run in a solid colour this
+takes precedence over `text_linear_blend`; gradient and bitmap brushes keep the
+previous path. Unset, ClearType text is bit-identical.
+
+Unrelated to the above, FL Studio 2026's piano roll needs one more font file to show the
+flat sign (♭) in its chord names instead of a box. FL draws that text with its own font
+code, not through DirectWrite or GDI, and opens the font files by name in
+`C:\windows\Fonts`: `segoeui.ttf`, and for a glyph that file lacks a list of further
+files, of which `malgun.ttf` is the first with a flat sign on Windows 10. Wine's font
+substitution and fallback are not on that path, and a Wine prefix has none of those files
+(measured with FL Studio 26.1.7, issue 618). `scripts/wine-font-setup.sh --segoe-from DIR`
+copies `malgun.ttf` along with Segoe UI from a Windows font directory. Without Microsoft
+fonts, [giang17/flstudio-wine-font-fix](https://github.com/giang17/flstudio-wine-font-fix)
+puts DejaVu Sans, which has ♭ and ♯, in place of `segoeui.ttf`. (FL Studio 2025 still
+looked glyphs up through DirectWrite's `GetGlyphIndices` on a Segoe UI face, which returns
+no glyph for a character the font lacks.)
+
+While Segoe UI is missing, `scripts/wine-font-setup.sh` points the family at Wine's Tahoma in the
+`FontSubstitutes` key. TX16Wx asks DirectWrite for Segoe UI by name and throws on a miss, which left
+its editor empty (report by manub5, who found the entry, giang17/wine issue 53). `--check` reports it.
+A run with the genuine family in the prefix removes the entry: the font enumeration of GDI follows it
+first, and the system UI font would stay at Tahoma.
+
+## Steinberg installers: PowerShell hosting in Wine-Mono
+
+The complete setup in a new prefix, this step included, is in
+[documentation/steinberg-setup-guide.md](documentation/steinberg-setup-guide.md).
+
+Steinberg's `Setup.exe` (the bootstrapper behind every Download Assistant package) runs
+the `preinstall.ps1` scripts from `setup.xml` by hosting PowerShell in-process through
+`System.Management.Automation`, an assembly Wine-Mono does not ship. The load fails,
+Setup.exe swallows the exception, logs "Finished Installation" and exits with 0 —
+without installing a single MSI. Nothing in the setup log says so. The Script SIP from
+this branch (`pwrshsip`/`wintrust`) gets such scripts past the "not trusted" check;
+this is the step after it.
+
+**[scripts/mono-sma-shim](scripts/mono-sma-shim/README.md)** is a
+`System.Management.Automation.dll` with the identity Setup.exe asks for (version
+3.0.0.0, delay-signed with Microsoft's public key; Mono does not verify strong-name
+signatures) that implements the hosting API the installer uses and runs the script
+with a small interpreter for the PowerShell subset those preruns are written in.
+Constructs outside that subset raise an error, so a script the shim cannot run is
+reported as failed rather than as done. It is a prefix-side component, not part of
+the Wine build: Wine-Mono ships the C# compiler it needs, and it goes into the
+prefix' Wine-Mono GAC.
+
+```bash
+scripts/mono-sma-shim/build.sh
+scripts/mono-sma-shim/install.sh --prefix ~/.wine          # then a probe through the GAC
+scripts/mono-sma-shim/install.sh --prefix ~/.wine --status # after a Wine-Mono update
+```
+
+A `wineboot -u` with a newer Wine replaces Wine-Mono and the shim with it; `--status`
+reports that (exit 3). Verified with MediaBay 1.3.100: removed with `msiexec /x`, then
+installed again through `Setup.exe --silent`, the setup log showing the prerun's
+`Write-Host` output and `preinstall.ps1 executed successfully`.
+
+## Related
+
+- Discussion: [yabridge#413](https://github.com/robbert-vdh/yabridge/issues/413)
+- Upstream: [wine-mirror/wine](https://github.com/wine-mirror/wine)
+- Subpixel text: [shibco/ableton-linux](https://github.com/shibco/ableton-linux),
+  pull request 155 by Cade (@shibco), who wrote the nine patches and wants to take
+  them to WineHQ. Reviewed there by @ClickSentinel, whose measurements are worth
+  reading before touching this code
+
+## License
+
+Same as Wine -- GNU LGPL. See [LICENSE](LICENSE) for details.
 
 ## Full Stack (Branch: `d2d1-dcomp-11.0`)
 
 This is the recommended branch. What it changes, by subsystem:
+
+### D2D1 and DirectWrite
 
 - **D2D1 rendering**: the geometry pipeline that started as `d2d1-v6` — path geometry
   arcs, iterative constrained Delaunay triangulation with cycle detection, miter limits,
@@ -222,30 +845,6 @@ This is the recommended branch. What it changes, by subsystem:
   stroke width and stroke style; the flattening tolerance given at creation is not applied.
   `test_geometry_realization()` checks the pixels now (6 failures before, 0 after). No affected
   application is known — JUCE 8.0.0 to 8.0.15 never call the API
-- **winecfg (ProductName as in wine.inf)**: choosing a Windows version in winecfg wrote
-  `ProductName` under `HKLM\Software\Microsoft\Windows NT\CurrentVersion` as
-  `Microsoft Windows 10`, while wine.inf installs `Windows 10 Pro` and Windows 10 itself has
-  no "Microsoft" prefix there (`Windows 10 Education`, measured on 22H2; the prefixed form is
-  the WMI caption). Steinberg's setup bootstrapper (SetupBootstrapper 3.14.0.6526, shipped
-  with Cubase 13.0.55 and MediaBay 1.3.100) gets Windows 8 from `Environment.OSVersion` (no `supportedOS` in its
-  manifest) and lifts that to Windows 10 only if `ProductName` starts with "Windows 10" —
-  so in a prefix whose version had been set in winecfg it rejected the operating system.
-  winecfg now writes the wine.inf value for Windows 10 and no prefix from Vista on
-  (Windows 7, Windows 8.1, Windows 11); Windows XP and 2000 keep it. A prefix that already
-  carries the old value needs the version set once more in winecfg
-- **wine.inf, winecfg (DisplayVersion, ReleaseId)**: `HKLM\Software\Microsoft\Windows
-  NT\CurrentVersion` had neither value. Windows 10 22H2 (19045.6456) has `DisplayVersion`
-  = `22H2` and `ReleaseId` = `2009`, both `REG_SZ`, in the 64-bit and the 32-bit view.
-  wine.inf installs the two values (backport of f923f455557 from Proton, Paul Gofman, with
-  `22H2` in place of Proton's `21H1` to go with build 19045), and winecfg writes them when
-  the Windows version is changed: `22H2`/`2009` for Windows 10, `21H2`/`2009` for Windows 11
-  (after public reports, not measured), none for the other versions. SoundFlow 6.2.4,
-  which Pro Tools 2026.11 starts, asks for `DisplayVersion` through PowerShell
-  (`Get-ItemProperty ... | Select-Object -ExpandProperty 'DisplayVersion'`) for a version
-  text; the call now prints `22H2` like on Windows instead of failing. An existing prefix
-  gets the values with its next update; in a prefix set to a version older than Windows 10
-  that update adds them as well (as it does with `UBR`), until the version is set once more
-  in winecfg (issue 718)
 - **D2D1 layers on an opaque target**: a layer bitmap inherited the target's alpha mode,
   so on a render target created as `ALPHA_MODE_IGNORE` the layer's own coverage was thrown
   away and everything drawn inside it turned the background colour, usually black. All
@@ -284,217 +883,6 @@ This is the recommended branch. What it changes, by subsystem:
   both architectures (wined3d assertion in 32-bit, heap corruption in 64-bit) and complete
   8 of 8 runs now; vanilla Wine 11.0 crashed 3 of 3 32-bit runs. JUCE 8 creates its
   factory multi-threaded as well. Single-threaded factories are unchanged
-- **DComp**: IDCompositionDesktopDevice implementation with a D2D1 bitmap rendering path,
-  dirty-rect clipping and DIB+BitBlt presentation; IDCompositionDevice3/4/5, composition
-  and dynamic textures, D3D11 BeginDraw and surface handle export; rootless visual trees
-  composited onto the target window at ~60 Hz, cross-process targets, backdrop capture;
-  the backdrop under a transparent page is taken from the window only for a target's
-  first composition buffer (where two captures in a row agree) and is final from then on,
-  black after a size change — reading it back before every composite composited the
-  window's own stale pixmap memory and our own earlier frames under the page (FL Studio's
-  Sounds tab started offline: nested old frames after a resize, a ghost of the offline
-  card after a tab switch); when a hosted target moves, the area it leaves is handed back to the host only after a
-  round trip on our X connection, so the host's repaint cannot overtake the blit that is
-  still on its way (a docked WebView2 pane dragged in FL Studio left 3 px strips of the
-  plugin image behind, 30-70 px on a fast drag); the visual tree is serialized against the
-  composite walk: `SetContent()`, `AddVisual()`, `RemoveVisual()`, `RemoveAllVisuals()`, the
-  dynamic texture's `SetTexture()` and the last `Release()` of a visual take a tree lock under
-  which the walk snapshots the leaves with a reference each, and the readback runs outside
-  it — Chromium's compositor thread sets content and commits while the tree timer composites
-  the same target in the window's thread (measured with Ableton Live 12), so the texture a
-  leaf was being read from could be released under the walk, the access violation reported
-  for Power BI Desktop in giang17/wine pull request 24; `SetRoot()` holds a reference on the
-  root visual, which it never did (an application that releases its own reference after
-  `SetRoot()` left the target with a dangling pointer); a `Commit()` from another thread than
-  the window's no longer composites the tree in the caller but posts the composite to the
-  window's thread (`WM_WINE_DCOMP_COMMIT_COMPOSITE`), where the tree timer runs it as well —
-  measured with Ableton Live 12, Chromium's compositor thread entered the composite of a target
-  while the timer pass was still inside it, and both wrote the composition buffer and blitted it;
-  a target's delivery is clipped to what the targets of its process that lie above it in the
-  window tree have on the screen, the order the DWM composes them in — the GDI visible region
-  of the target's DC does not clip a `WS_EX_TRANSPARENT` sibling of an ancestor (for GDI
-  painting that sibling is painted afterwards and covers the lower window again), so the
-  covered targets kept delivering and the last one to deliver won. Power BI Desktop 2.158
-  keeps its five views in five WinForms hosts over each other, all visible and all
-  `WS_EX_TRANSPARENT`, each with a WebView2 inside: the main window showed the views in turns,
-  200–330 ms each, five brightness levels in an 8 s capture; now one, and the four covered
-  targets paint nothing. Nested targets are not ordered here, they are blended into one
-  frame as before; targets of other processes are not seen (`WINE_DCOMP_STACK_CLIP=0`
-  turns it off). The clip is computed at most every 50 ms, but anew for a `WM_PAINT` of a
-  window it takes something away from: with the position the upper window had before,
-  the delivery that answers the `WM_PAINT` left the area just uncovered out, and nothing
-  delivered it again. A Serum 2 under a second one in FL Studio 2026 kept stripes of the
-  plug-in frame after the upper one was dragged away (106299–122811 of 378304 pixels in
-  five drags, none in seven after). Found by Martin Osenkov (Mosen333/wine
-  `261c3c99e48`), whose rule skips the clip where the server clips the upper window itself
-  and so leaves the case of a `WS_EX_TRANSPARENT` one; a composite that finds a swapchain leaf with nothing published is held
-  back for up to 250 ms and the window keeps the frame it shows, as the DWM keeps the last
-  composed frame until the next `Commit()` — Chromium replaces its swapchain on every resize
-  step, and the old one takes the properties wined3d published on its window with it before
-  the new one has presented (5–81 ms per step, median 40), so the composite timer delivered
-  the tree without that leaf: the backdrop alone. Power BI Desktop 2.158 went black over the
-  whole window for one to four frames on resize steps and on every switch between maximized
-  and normal; in colour-marked captures 13 of 15 and 22 of 25 such events covered more than
-  half the window before, 0 of 12 and 0 of 25 after. The strip a growing window gains before
-  Chromium follows still shows the backdrop (`WINE_DCOMP_HOLD_ABSENT_LEAF=0` turns the hold
-  off); `WINE_DCOMP_REFUSE` makes `DCompositionCreateDevice()`, `DCompositionCreateDevice2()`
-  and `DCompositionCreateDevice3()` fail with `E_NOTIMPL` as vanilla Wine does — `1` in every
-  process that sees the variable (child processes inherit it), or a comma-separated list of
-  names, each matched against the executable of the process and against the module that
-  called the function — to check whether an application runs correctly without DComp.
-  `msedgewebview2.exe` keeps DComp in a plug-in host and refuses it in its WebView2 processes;
-  `Serum2.vst3` refuses one plug-in and leaves the others in the same host on DComp. The
-  calling module is the plug-in itself for JUCE 8 and VSTGUI plug-ins and `msedge.dll` for
-  WebView2 (measured); dcomp names it in the log with every device it creates and every one
-  it refuses, so the name to use can be read there. Unlike `WINEDLLOVERRIDES=dcomp=d` the DLL still loads, which the modules that
-  import it statically need to load at all (129 of 186 dcomp users in the test prefix: JUCE 8
-  plug-ins, Steinberg's `graphics2d.dll`, Studio Pro's `cclgui.dll`). Measured with it, the
-  plug-ins in REAPER on Xvfb: Serum 2 (VSTGUI) draws its editor through a plain swapchain,
-  pixel-identical at rest; Cymatics Hotline (JUCE 8, Direct2D) creates its composition
-  swapchain, never presents and stays black. Power BI Desktop 2.158 on an NVIDIA desktop: the
-  WebView2 155 GPU process ends on a breakpoint exception in `msedge.dll` and is restarted five
-  times, the window stays black and in the end no WebView2 process is left — the same as with
-  `dcomp=d`. Per module, REAPER with Serum 2 and a JUCE 8 plug-in open at the same time and
-  `Serum2.vst3` refused: Serum 2 takes the plain swapchain and draws pixel-identical, Cymatics
-  Hotline on Xvfb and EPROM - Memory Rites on the NVIDIA desktop keep their composition swap
-  chain and present as without the variable. Off by default
-- **DComp overlay (`WINE_DCOMP_HUD=1`)**: dcomp writes four lines into the top left corner
-  of the frame it is about to deliver — the path the content took (`surface`, `swapchain`
-  for a swapchain of this dxgi under a tree without root content, `readback foreign` for a
-  swapchain of another dxgi, `texture`), the adapter of the device behind the largest leaf
-  from `IDXGIAdapter::GetDesc()`, the size of the content and of the client area, and the
-  frames built and delivered per second with the mean cost of a texture or swapchain
-  readback. DXVK draws its own HUD into the Vulkan swap image at `Present`; its composition
-  swapchain presents into a hidden window and a DComp surface is never presented at all, so
-  in plug-ins on these paths that HUD has nothing to appear on, whichever device is
-  underneath. The adapter line tells the implementations apart: DXVK reports the Vulkan
-  device, wined3d the name from its card table. Measured in REAPER on an NVIDIA RTX 2000
-  Ada: Serum 2 shows `surface` and `NVIDIA GeForce GTX 470` on the builtin d3d11 and
-  `NVIDIA RTX 2000 Ada Generation` with DXVK set up for `reaper.exe`; Korg Trinity with
-  DXVK shows `readback foreign`, `NVIDIA RTX 2000 Ada Generation` and 6.7–6.9 ms a readback
-  at 1382x806 and 1459x851; EPROM - Memory Rites shows `swapchain` and
-  `NVIDIA GeForce GTX 470` in the same DXVK host, because its page is drawn by the WebView2
-  process, which the per-application override does not cover. Drawn on the composite of a
-  tree without root content and on the present of a surface root. A swapchain root of this
-  dxgi is a window handover that wined3d presents itself; there the lines go out as a layer
-  that wined3d draws into every frame it presents, the path reads `handover` and the last
-  line the presents per second, taken from wined3d's count of the frames it drew the layer
-  into (issue 590). Trinity on the builtin dxgi shows `handover` and 66 presents a second
-  at 1382x806, TruePianos in the 32-bit bridge of FL Studio 2026 `handover` and 5 a second
-  at 1191x540 — an idle plug-in reads 4 or 5, the presents of dxgi's 200 ms timer on the
-  target window. The region delivery below the coverage threshold and the layer route of
-  a tree's leaves have no overlay, nor does a Vulkan swapchain of wined3d. The box covers
-  what is under it and an idle tree is delivered again when the lines change, once a second
-  at most. Off by default; without the variable none of the overlay code runs (three
-  reproducers and `dcomp_test` with 554 tests give the same results as before, and the
-  three plug-ins in REAPER show no overlay)
-- **DComp on a layered top-level without attributes**: a rootless visual tree whose target
-  is a top-level window with `WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP` and no layered
-  attributes is presented with `UpdateLayeredWindow()`, composited over a transparent
-  backdrop and with its per-pixel alpha. Windows shows such a window only through the DWM;
-  winex11 does not map a layered window before it has attributes, so the GDI blit of the
-  rootless path left it unmapped for good (reported for NinjaTrader 8's embedded WebView2
-  chat, WineHQ bug 58921; the chat itself turned out to be a child target of another process
-  and needed the wineserver changes below). The dxgi swapchain bind already gave this window class an opaque
-  `LWA_ALPHA`, but only for a swapchain bound as root content. Measured app-free over 16
-  combinations of top-level/child target, four extended styles and root/rootless content:
-  the two that failed (top-level, layered without attributes, rootless tree) now render,
-  the other 14 are unchanged, and a tree covering half the window leaves exactly the
-  uncovered half transparent
-- **DComp leaves in the presented frame**: a visual tree that covers only a sliver of its
-  window — a transport playhead, a selection rectangle — used to be delivered *after* the
-  application's present by reading back the window and blitting, a race no CPU-side blit
-  can win. Such leaves are now composited into the buffer that is about to become the
-  frame, in the GL present path. Measured on Fender Studio Pro 8: the playhead was missing
-  in 14.9 % of captured frames before and 0.0 % after. A layer nobody draws would hide the
-  leaves in every frame, so dcomp returns to the blit path on its own after about 200
-  undrawn deliveries. The Vulkan present path is untouched
-- **DComp in 32-bit processes**: dxgi and dcomp agree on the name under which the
-  composition window of a swapchain is stored. The name was formatted with `%I64x` from a
-  pointer-sized argument, so in a 32-bit process its upper half came from the stack, dcomp
-  never found the window and took every composition swapchain of the process for one of
-  another process: in the dcomp tests 18 of 18 swapchain leaves went the foreign-swapchain
-  way and none was handed to wined3d, now all 18 take the path of a 64-bit process.
-  `DCompositionCreateDevice*()` with a NULL object pointer returns `E_INVALIDARG` instead
-  of crashing, `AddVisual()` of a visual to itself no longer hangs the next walk of the
-  tree, and a reference visual that is not a child is rejected, all as measured on
-  Windows 10. dcomp has tests now (`dlls/dcomp/tests`): device creation, the visual tree,
-  targets, surfaces and the leaf properties written for wined3d -- 266 tests without a
-  failure on Windows 10, 554 on the fork with the 97 known differences marked.
-- **DComp target windows that a third party subclasses**: dcomp and dxgi hook the window
-  procedure of a composition target, and both told by the installed procedure whether
-  their hook was in place. A plug-in that subclasses its own window after them, or
-  comctl32's `SetWindowSubclass()`, hid both: the next `CreateTargetForHwnd()` on the
-  window hooked a second time and the procedures called each other in a ring until the
-  stack was gone. oeksound soothe3 1.0.6 creates two targets on its editor window and
-  subclasses it in between; inserting it in REAPER through yabridge ended the Wine host
-  with a stack overflow (giang17/wine issue 32, reported by kn9ff with the analysis, a
-  reproducer and the patch the fix starts from). Both now keep on the window what their
-  hook calls next for as long as the hook is in the chain, and a message that no target
-  claims goes there, so a third party below the hook stays in the chain as well. A test
-  with six orders of hooking and releasing: three ended in the ring before, one of them
-  without return, and a fourth lost the third party's procedure once the target above it
-  was released; all six pass, 64- and 32-bit. soothe3 1.0.6 itself, inserted in REAPER 7.82
-  (the Windows build under Wine, not through yabridge), creates its two targets, draws and
-  lets REAPER exit cleanly
-- **DComp surface draws start with a clean Direct2D context**: `IDCompositionSurface::BeginDraw()`
-  hands out a new `ID2D1DeviceContext` for every draw. An application may leave a clip, a layer or
-  a transform behind at `EndDraw()`; on Windows 10 the next draw of the surface starts without
-  them, while a Direct2D context that is used again keeps a clip and a transform. The surface
-  reused one context, and the editor of Fuse Audio Labs Bucket-500 2.7.0 (VSTGUI), which leaves
-  one clip per frame, was cut to the area of its first partial update from then on: it looked
-  frozen after "Start Trial" or the first knob drag. Measured with
-  `projects/dcomp-bucket500-freeze/clip.cpp` (nothing, a clip, two clips, a transform, one pop too
-  many or a layer left behind): 6 of 6 cases as on Windows 10, 4 before; five pointer moves on and
-  off the buttons of the editor each repaint it, before only the first two did. A new context
-  costs about 10 us per frame on NVIDIA and 42 us on llvmpipe in a frame with text (issue 809)
-- **DComp surface presents keep up with 60 frames per second**: a `Commit()` within 15 ms of the
-  last present is held back and collected into the next one, because an application can commit
-  several hundred times a second while a knob is dragged. The 15 ms were counted from the end of
-  the present, so its own cost came on top, and an application that commits every 16.7 ms had
-  every second frame held back. They are counted from slot to slot now, the timer for a frame
-  held back waits only for the rest of its slot, and the pause after a present is at least as
-  long as the present was. Serum 2 (demo 2.1.4 in REAPER, NVIDIA), the list of its preset browser
-  scrolled with the mouse wheel, visible updates per second before and after: 30.5 and 59.9 at 60
-  notches per second, 34.9 and 63.8 at 70, 41.2 and 64.0 at 120, 49.9 and 66.0 at 300, with the
-  same picture at the end. `WINE_DCOMP_PRESENT_SLOT=0` restores the old counting (issue 822)
-- **Two DComp targets on one window**: Windows lets a window carry one target created with
-  `topmost` set and one without and composes the topmost tree over the other. Here the two
-  swapchains replaced each other on the window, and the transparent parts of the topmost
-  one arrived as black: the editor of oeksound soothe3 1.0.6, which draws its spectrum into
-  a topmost target 60 times a second and its JUCE interface into the other one, stayed
-  black in REAPER (giang17/wine issue 33, reported and analysed by kn9ff). wined3d now
-  puts both layers into every frame it presents; a top-level window, which presents
-  through GL while it has one target, takes the GDI present while it has both. Measured
-  against Windows 10 with two swapchains on one window (opaque blue below, transparent
-  with a red and a half transparent green square on top): Windows shows blue, red and
-  green over blue (0,128,127) in all six orders of creation and presents, with both layers
-  presenting from two threads, and when the second target is created after the first has
-  presented; the fork showed one layer or the other -- on a top-level window, with single
-  presents, that of the target created first whatever was presented last -- and now gives
-  the same values on a child and on a top-level window. Below a target that stands alone
-  Windows shows the GDI content of the window where the tree is transparent (white class
-  brush: 255,255,255 and 127,255,127 under the half transparent green; a yellow fill on
-  `WM_PAINT`: 255,255,0 and 127,255,0); the GDI present, the one a child window gets, now
-  puts the colour of a solid class background brush there, where it showed black. None of
-  the nine target windows of Minimal Audio Current, Serum 2, Trinity, Hotline and EPROM -
-  Memory Rites has such a brush (JUCE and VSTGUI: none; Chromium: black, and no
-  redirection bitmap), so nothing changes for them. Still different from Windows: what
-  the window draws on `WM_PAINT` below a single target, the window's content below a
-  single target on a top-level window (GL present), leaves below the topmost root while
-  the window has both targets, and the error for a second target of the same kind
-  (`0x88980800`; the fork lets the new target take the window over and says so in a
-  FIXME -- the five applications create one target per window and none on a resize).
-  soothe3 1.0.6 itself in REAPER 7.82 shows its interface and, while audio runs, the
-  display that follows the signal over it (checked on KWin X11 with an NVIDIA card); its
-  log has neither the FIXME for a second target of the same kind nor the one for leaves
-  below the topmost root, so it reaches none of these differences while its editor is open
-- **UIAnimation**: `UIAnimationManager2` and `UIAnimationTransitionLibrary2`. Wine ships
-  only the version 1 classes, so an application that creates the version 2 pair while
-  bringing up its Direct Composition engine fails there. Applications built on the CCL
-  framework — Fender Studio Pro 8, PreSonus Studio One 6.6 and newer — then abort with
-  "This application requires Windows 10 or later", the framework's generic alert for a
-  graphics engine that did not start, not a version check
 - **DWrite**: `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` is accepted instead of rejected,
   IDWriteFontSet::GetMatchingFonts is implemented, and the font fallback maps
   Miscellaneous Symbols and Arrows (U+2B00-2BFF), which fixes the star ratings in Serum 2,
@@ -591,221 +979,11 @@ This is the recommended branch. What it changes, by subsystem:
   three times horizontally and filters each row with the five-tap FIR FreeType uses for
   `FT_RENDER_MODE_LCD`; D2D1 blends such runs once per colour channel; GDI takes its
   antialiasing from the prefix rather than the host's fontconfig. Needs the registry keys
-  under *Font Setup* below — without them nothing changes. The one-pixel padding of a
+  under *Font Setup* above — without them nothing changes. The one-pixel padding of a
   ClearType glyph's bounds reads the glyph cache under the fontface lock like every other
   cache user: WPF rasterises on its render thread with the fontfaces its UI threads lay
   text out with, and NinjaTrader 8 crashed in the heap while a chart was resized. See
   `Related` for the origin
-- **DXGI**: composition swapchain, FLIP_SEQUENTIAL preservation, DComp popup handling,
-  monitored fence support. The swapchain-to-window mapping is published on the desktop
-  window, whose property list is shared across the window station, so it is keyed by
-  owning process id — otherwise a host application and its WebView2 child can allocate a
-  swapchain at the same address and resolve each other's window; the reblit timer of a
-  DComp target window presents only on the thread that presents the swapchain — JUCE
-  does so on the window thread and needs the timer's present, Qt Quick presents from a
-  render thread, and a second presenting thread left one of the two asleep in wined3d's
-  frame latency wait (Dorico 5 froze when an entry of its VST instrument menu was picked).
-  `IDXGIDevice2::EnqueueSetEvent()` sets the event once the commands queued before the call
-  have completed, from a thread pool callback, and returns at once, as on Windows (S_OK, and
-  E_INVALIDARG for a NULL or invalid handle, measured on Windows 10). It was a stub, upstream
-  as well; Chromium calls it after the first present of every swap chain it composes, and on
-  failure skipped its wait for the GPU and wrote a dump of about 112 MiB into the Crashpad
-  folder of the host instead — eleven had collected in the main prefix, ten of WebView2 hosts
-  and one of Native Access (issue 659). `IDXGIOutput::WaitForVBlank()` waits for the next
-  boundary of the output's refresh period, taken from its current display mode, instead of
-  a fixed 16 ms (from Berny23, giang17/wine pull request 35). JUCE 8 dispatches its repaints
-  once per call, so a window that repaints on every vertical blank was paced at 62 Hz
-  whatever the monitor's rate: at 144 Hz it drew 62 frames per second, now 145 (Xvfb); at
-  60 Hz 59 to 61 either way (X11, NVIDIA). The call returns only once the boundary has passed; returning just
-  before it gave a second vertical blank within the same period in 7 of 7200 calls. Upstream
-  returns E_NOTIMPL, JUCE 8 then never refreshes its window (WineHQ 56799), and its VBlank
-  thread checks its exit flag only after a successful call, so destroying the window waits
-  forever. The per-frame FIXMEs of `IDXGISurface1::GetDC()`, `IDXGISwapChain::GetDesc()` and
-  `SetMultithreadProtected()` of d3d10 and d3d11 are printed once (same pull request)
-- **D3D11**: ID3D11Fence with CPU timeline semantics. `DiscardResource()` and
-  `DiscardView()` are implemented, backported from Wine 11.18 (five upstream commits,
-  including the fixes for buffers without a structure byte stride, the sub-resource index
-  of array textures and the resource reference leaked by `DiscardView()`); before that
-  they were stubs whose FIXME made up 95 % of the log of a 9.5-minute Reaper session,
-  because a WebView2 plug-in issues `DiscardView()` dozens of times per second
-- **D3D11 shared textures**: `IDXGIResource1::CreateSharedHandle()` and
-  `ID3D11Device1::OpenSharedResource1()` were stubs returning `E_NOTIMPL`. Qt WebEngine 6.10
-  hands every Chromium frame from Chromium's D3D11 device to the device of the Qt Quick
-  scene graph through that pair, inside one process, so the web content never reached the
-  window: in Pro Tools 2026.11 the Avid sign-in page of the dashboard stayed
-  empty, while the DevTools protocol returned its text and a complete screenshot. Both
-  functions now work for 2D textures created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE`,
-  within one process. The handle is an NT handle that can be duplicated and closed. The
-  device that created the texture gets the texture itself; any other device gets a texture
-  of the same description that is filled when it is opened and again when the creating
-  device flushes after a write (wined3d devices share no GPU objects, the contents travel
-  through system memory). A test program with two devices (64- and 32-bit) reads the initial
-  data and, after `Flush()`, an `UpdateSubresource()`, a `ClearRenderTargetView()`, a draw
-  and a `CopyResource()` of the creating device on the other one, as on Windows 10 22H2
-  (a VM without a GPU, default adapter and WARP; there a read right after the flush is
-  sometimes one write behind). Three differences from Windows remain: a write on the opening device does not
-  reach the creating one, a handle does not keep the texture alive (opening it after the
-  last reference is gone fails with `E_INVALIDARG`), and a handle resolves only in the
-  process that created it. A frame that is written, flushed, shared, opened and released
-  the way Qt WebEngine does it takes 1.7 ms at 565x788 (the Pro Tools page), 5.7 ms at
-  1920x1080 and 21.6 ms at 3840x2160 in a 64-bit process, 13.9, 62.9 and 252 ms in a 32-bit
-  one (NVIDIA RTX 2000 Ada); a flush without a write takes no measurable time. In Pro Tools
-  the first 33 pairs of calls after the dashboard opens all succeed, the sign-in page is
-  drawn and the sign-in works (issue 715). Upstream has shared resources for the Vulkan renderer in
-  review (merge request 12897)
-- **D3D11 format support**: `CheckFormatSupport()` handed out what the backend can do with
-  the texture standing in for a format, so a typeless format was sampleable and a render
-  target, integer formats were filterable, blendable and resolvable, D32_FLOAT was readable
-  by shaders while R32_FLOAT had no comparison sampling, and the bits that are properties
-  of the format itself — `DISPLAY`, `CAST_WITHIN_BIT_LAYOUT`, `BACK_BUFFER_CAST`,
-  `SO_BUFFER` — were never set. FNA3D gates its swapchain on `DISPLAY` (WineHQ bug 56383).
-  Measured on Windows 10 for every DXGI format at feature levels 9_3 to 11_1: the answer is
-  restricted by what the format is (typeless, integer, depth, depth view, compressed, sRGB,
-  video) and completed with the format's own properties, `TYPED_UNORDERED_ACCESS_VIEW` needs
-  11_0. `CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2)` was `E_NOTIMPL`; it now reports
-  typed UAV stores, the guaranteed R32 loads and atomics, and fails like Windows when no bit
-  applies (tiled resources, logic ops and shared resources are not reported, consistent with
-  the `D3D11_OPTIONS` the device returns). Two `todo_wine` in the d3d11 and d3d10core tests
-  are gone; the tests pass on Windows 10 in both architectures
-- **FP16 swapchains**: DXGI presents an `R16G16B16A16_FLOAT` swapchain as scRGB — its
-  values are linear and are encoded for display, on SDR outputs too. wined3d copied them to
-  the window unencoded, so everything drawn into such a swapchain was too dark. GMPI, the
-  framework behind SynthEdit and its plug-ins, renders into one as soon as
-  `CheckFormatSupport()` reports `DISPLAY` for that format (see above): SynthEdit's tiled
-  panel background came out at 2,8,86 instead of 25,50,157, its structure view at 105
-  instead of 172. The present blit now encodes a floating-point back buffer to sRGB; a probe
-  writing 0.5 reads back 188 in the window (128 before), 8-bit swapchains are unchanged. The
-  Vulkan renderer presents it through a `B8G8R8A8_SRGB` swapchain image for the same reason
-  (it fell back to `B8G8R8A8_UNORM` before, or took a float surface format in the non-linear
-  sRGB colour space where one was offered).
-  A flip-model FP16 swapchain on a child window is presented by the GDI blit like an 8-bit
-  one, through an 8-bit sRGB copy made on the GPU. The blit needs a format GDI can read,
-  which a float back buffer is not, so since the format reports `DISPLAY` those swapchains
-  had been presented through GL. SynthEdit's window resized in steps 85 ms apart paints
-  202–222 frames per run instead of 123–144, with 3–5 gaps of 170 ms or more between frames
-  instead of 18–25 (KWin X11, NVIDIA); the picture is identical between the two paths.
-  `CheckColorSpaceSupport()` and `SetColorSpace1()` answer by the back buffer format, the
-  rule DXVK applies as well: scRGB only for `R16G16B16A16_FLOAT`, sRGB for every other
-  format (`SetColorSpace1()` accepted sRGB only, also for FP16, and the check was `E_NOTIMPL`)
-- **WineD3D**: composition buffer with dirty rect accumulation, GL buffer recycling pool
-  (70 % RSS reduction), and a `vs_out` initialisation that no longer trips NVIDIA's shader
-  compiler warnings. Client threads that wait for the command-stream thread (a map that
-  goes through the CS, a full queue, a busy resource) block on an event instead of
-  yielding in a loop — while the CS thread sits in a vsync'd swap, the loop cost a full
-  core per waiting thread; Kontakt 8, which maps dynamic index buffers through the CS
-  every frame, went from 66 % to 3 % on its render thread. The one wait that protocol
-  cannot serve is the STOP packet at device destruction: the CS thread releases the
-  queues on its way out and must not touch the command stream afterwards, so it sets
-  the event unconditionally from a copied handle and the destroying thread waits for
-  that — a device released while the CS thread was still busy used to hang the process
-  (Cubase 15 probes and releases a D3D11 device before its splash). What remains on NVIDIA is the
-  driver's own busy-wait for the vblank in the CS thread (`wined3d_cs` at ~95 % for a
-  static window); `__GL_YIELD=USLEEP` in the environment makes the driver sleep instead
-  and takes it to ~5 % at the same frame rate. The frame latency wait in
-  `wined3d_cs_emit_present()` counts its waiters and a woken waiter passes the signal on:
-  with one flag and one auto-reset event, the second of two threads presenting
-  swapchains of the same device was never woken (two threads at 20000 presents each hung
-  in 3 of 3 runs, 10 of 10 complete now). A client thread that waits for the command stream in a finish or a
-  resource-idle wait releases the global wined3d mutex for the wait and takes it back
-  afterwards, so threads of different devices no longer serialise on each other's CS
-  thread — SynthEdit's WPF chrome (D3D9) and its GMPI canvas (D3D11) at every resize
-  step, where the canvas thread spent ~106 of ~120 ms per step on the mutex, none now.
-  The wait for queue space keeps the mutex (the producer has captured the queue head),
-  and every waiter on the progress event counts itself and passes the signal on, since
-  two threads of one device may now wait at once (Cubase 15's video engine and GUI hung
-  on the single signal otherwise). The gamma ramp is saved when an application first
-  sets one and restored only then: reading and restoring it for every swapchain was two
-  X round trips under the mutex, 6–82 ms each while the X server is busy with a resize
-  (WPF creates a swapchain per resize step), and the restore also undid a night-light
-  ramp set outside Wine whenever a windowed D3D application exited. A viewport update
-  that does not change the state emits no packet (d2d1 set it per primitive). With the
-  Vulkan renderer a buffer the CPU does not access is no longer uploaded through a BO in
-  device-local memory, which the CPU cannot map: the initial data of a
-  `D3D11_USAGE_DEFAULT` buffer aborted the process on an assertion (SynthEdit 4 s after
-  start, `VK_ERROR_MEMORY_MAP_FAILED`). Such uploads go through system memory, as upstream.
-- **Backports from Wine 11.20** (six upstream commits, cherry-picked with their origin):
-  the `cs_queue` fields are aligned to cache lines so the client and the CS thread no
-  longer share one, the queue pointers are published with `WriteRelease()` instead of a
-  full `InterlockedExchange()`, the GLSL program key compares the pixel shader ID first
-  and `parse_channel_desc()` no longer calls `strlen()` (wined3d); `media_source_start()`
-  no longer reads an uninitialised stream count (winegstreamer, Wine bug 60241); and a
-  `RtlWaitOnAddress()` entry is unlinked with release semantics and re-checked with acquire
-  semantics, so a waiter cannot see its address cleared before the unlink is visible
-  (ntdll, the queue the loader-lock wake above runs through)
-- **Backports from Wine 11.21** (nine upstream commits plus one test, cherry-picked with
-  their origin): the QPC values the audio drivers return with a capture buffer and a stream
-  position are passed through instead of being converted with `stamp * 10000000 / frequency`
-  — Wine's counter already counts 100 ns from `CLOCK_BOOTTIME`, and the product overflowed a
-  signed 64-bit integer after about 25.6 hours of system uptime (all four drivers; built
-  here: winealsa, winepulse); a failed Vulkan swapchain recreation no longer leaves the
-  destroyed swapchain and its freed semaphores referenced for the next present (wined3d, Wine
-  bug 58935); `parse_effect_inputs()` fetches the `Inputs` property again after adding
-  `MinInputs`/`MaxInputs`, which can reallocate the property array, and the failure paths of
-  `d2d_effect_create()` and of the WIC target initialisation release what they created
-  (d2d1); a font-set property pointer starts out NULL and the `HIDDEN` flag of a variation
-  axis is tested after the byte swap, not before (dwrite); and the flatness of a Bézier curve
-  is measured relative to its start point, so curves far from the origin are no longer split
-  into many more points than needed, while a curve with non-finite points or zero flatness no
-  longer loops forever (gdiplus, Wine bug 60041). The test of the translated curve is taken
-  without the warp-path tests next to it upstream, which came after 11.0
-- **Backports from Wine master after 11.21** (seven upstream commits, cherry-picked with their
-  origin): a thread terminated after it has sent its `init_thread` request but before the
-  server has read it no longer blocks forever in `read_reply_data()` with its pipes — the write
-  end of the reply pipe is closed right after it is sent to the server, so the read sees
-  end-of-file (ntdll, Wine bug 60663; adapted to the 11.0 `server_init_thread()`); a request
-  that takes an fd from the client no longer returns the `STATUS_INVALID_CID` that a stray fd
-  of an already terminated thread leaves behind, so `NtCreateThreadEx()` no longer reports a
-  thread it created as failed (wineserver, Wine bug 60672); `CreateCustomFontCollection()`
-  skips a file the font-set builder does not support instead of failing the whole collection
-  (dwrite, Wine bug 60626); `ID2D1TransformedGeometry::Tessellate()` applies the geometry's
-  own transform, which it computed and then dropped (d2d1); and three failure paths release
-  what they hold (d2d1: the shared bitmap, the factory reference of a gradient stop
-  collection, the effect vertex buffer). Measured with `scripts/repro-post-1121-backports.sh`:
-  eight threads that each create 500 suspended threads and terminate them right away lost
-  68–78 creations per run to `STATUS_INVALID_CID` (in one run already the creation of a worker
-  thread) and left 736–801 Unix threads and 6636–6909 fds behind in the process; now none of
-  either in three runs. A 10×10 rectangle geometry scaled by 3 tessellated to 10×10, now to
-  30×30; a custom collection of `win.ini` and `tahoma.ttf` failed with `DWRITE_E_FILEFORMAT`,
-  now it holds one family. `d2d1_test d2d1` (llvmpipe) and `dwrite_test layout` fail in the
-  same places before and after. Not taken: the transform-graph rework of the same week (Wine
-  bug 60677) — on 11.0 no draw path reads the render info of a custom effect's transform
-  nodes, and the rework turns the creation failure for a node that is no draw transform into
-  an effect created without render info
-- **Backports from Wine 11.22** (three upstream commits, cherry-picked with their origin): the
-  Unix side of crypt32 opens a certificate file as a stream and closes it once —
-  `import_certs_from_file()` closed the descriptor with `fclose()` and
-  `import_certs_from_path()` closed the same number again, which hits whatever descriptor
-  another thread was given in between (crypt32); a host root certificate that cannot be added
-  to the cached store is skipped, where the code went on to set a property on and free a
-  certificate context it had not received (crypt32); and a resource lookup with an explicit
-  language ID that has no locale tries that ID, its neutral language and the neutral language
-  again — since the preferred-UI-language backport from Wine 11.17/11.18 such an ID dropped
-  out of the search list and `FindResourceEx()` failed (ntdll, Wine bug 60748). Measured with
-  `scripts/repro-1122-backports.sh`: a resource stored only under language `0x8301` was not
-  found (`ERROR_RESOURCE_LANG_NOT_FOUND`), now it is; opening the `ROOT` system store ended one
-  `close()` with `EBADF`, the second one on `/etc/ssl/certs/ca-certificates.crt` (strace), now
-  none; both probes give the same results on the Wine 11.22 build
-- **Backports from Wine 11.23** (seven upstream commits by Nikolay Sivov, cherry-picked with
-  their origin): a rounded rectangle that is a member of a geometry group is streamed into the
-  group's path at its own place — its arcs carried a rotation of 90 degrees and four of the
-  eight points had the radius applied with the wrong sign (d2d1); the arc-to-Bézier conversion
-  maps the centre of the ellipse with the off-diagonal matrix elements in the right order,
-  which moved the arcs of a rotated ellipse (d2d1); a geometry group that is streamed through
-  a transformed geometry keeps the transform (d2d1); a contextual lookup reads its sequence
-  lookup records as pairs of sequence index and lookup index, where every record after the
-  first was read from the wrong offset (dwrite); a character map of format 10 is read with
-  its 32-bit header fields (dwrite); a text layout that cannot allocate its cluster arrays
-  clears the pointers it freed (dwrite); and an EUDC collection releases the font file stream
-  when the family data cannot be created (dwrite). Measured with a test program through
-  `ID2D1Geometry::GetBounds()`: a group holding the rounded rectangle (10,20)-(110,70) with
-  radii 10 and 5 gave (-0.15,7.19)-(110.15,77.81), now (10,20)-(110,70); a group holding a
-  transformed geometry (translation 100,50) of a group with the rectangle (0,0)-(10,10) gave
-  (0,0)-(10,10), now (100,50)-(110,60); a path with one large clockwise arc from (100,100) to
-  (200,150) of an ellipse with radii 80 and 40 rotated by 30 degrees gave
-  (46.18,49.29)-(200.00,150.74), now (86.14,44.20)-(230.37,150.00), against
-  (86.14,44.22)-(230.37,150.00) from the centre parametrisation of the arc. The Wine 11.23
-  build gives the same three results. The d2d1 tests give the same counts before and after
-  on both architectures
 - **dwrite text layout, backport of the layout rework from Wine 11.1/11.2 and of `HitTestPoint()`
   from 11.21** (21 upstream commits by Nikolay Sivov, 14 for the code and 7 for the tests,
   cherry-picked with their origin; `dlls/dwrite/layout.c` is now identical to upstream master
@@ -844,1504 +1022,6 @@ This is the recommended branch. What it changes, by subsystem:
   installed the mapping is unchanged. Taken from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL).
   `dwrite_test analyzer` and `font` without a failure and `layout` with the one known `todo`
   success, before and after (issue 769)
-- **wintypes**: `RoResolveNamespace()` looks up the `.winmd` files in `system32\WinMetadata`
-  (backport of 5542cd8541f and 03d18c456aa from Wine 11.19, with their tests). The stub
-  returned `RO_E_METADATA_NAME_NOT_FOUND` for every namespace, and the .NET Framework resolves
-  a Windows Runtime type through this call: Power BI Desktop 2.158 stopped at start-up with
-  `Could not find Windows Runtime type 'Windows.Storage.StorageFile'` (WineHQ bug 57410, an
-  empty main window and a 2x2 "Something went wrong" dialog). `StorageFile` resolves; the
-  start then failed on `Windows.Storage.Streams.IInputStreamReference`, which no installed
-  `.winmd` defined — the next entry
-- **windows.*.winmd (widl, include)**: eight more Windows Runtime metadata files are generated
-  and installed — Windows.Foundation, Windows.Foundation.Collections,
-  Windows.Foundation.Metadata, Windows.Storage.Streams, Windows.Storage.FileProperties,
-  Windows.Networking.Connectivity, Windows.UI.Core and Windows.UI.Xaml.Interop — and
-  `windows.storage.fileproperties.idl` carries the content property classes (backport of
-  13289668fd1 from Wine 11.11). widl writes only the types of one IDL into its `.winmd`, so of
-  the Windows.* types the ten installed files refer to, 37 were defined in none of them; with
-  eighteen files the set holds 381 type definitions instead of 202, and 31 references stay
-  open (parameterized interfaces, which widl does not write, the Windows.Foundation.Metadata
-  attribute classes, `EventRegistrationToken`, `AsyncStatus`, `Windows.UI.Input.PointerPoint`).
-  widl itself needed three fixes to produce the files: the class column of the MethodImpl
-  table was written with the index width of the table that the class index happened to name
-  (backport of 8b963e98fe4 from Wine 11.17; `windows.networking.connectivity.winmd` had four
-  rows 8 bytes wide and every table after them shifted), the contract attribute of a method
-  is taken from the class (an interface without one crashed widl on `windows.foundation.idl`;
-  from Tao Wen's change for Power BI Desktop, taowen/wine f2ca524b98f), and a property with a
-  setter only is registered on the setter, as midlrt does (`ICoreWindow2.PointerPosition`
-  crashed widl on `windows.ui.core.idl`). Power BI Desktop 2.158 resolves
-  `Windows.Storage.StorageFile`, `Windows.Storage.FileProperties.StorageItemContentProperties`
-  and `Windows.Foundation.Metadata.ApiInformation` from these files and starts without the
-  `.winmd` of a Windows installation (measured on the devel branch, whose local NTLM sign-in
-  it also needs); `Windows.System.Launcher` and `IStorageItemProperties` are still defined in
-  no IDL
-- **msxml3**: the SAX writer (`MXXMLWriter`) accepts `putDocumentLocator()`, and with indentation
-  enabled it no longer writes a newline before the first element or indents the end tag of an
-  element with text, which changed the text content (backport of 7981b37f728 from Wine 11.4 and
-  of 138e23626e3 and 75b3d038b58 from Wine 11.11). The Analysis Services engine of Power BI
-  Desktop (`msmdsrv.exe` 17.0) rewrites its `msmdsrv.ini` through `SAXXMLReader` into an
-  indenting `MXXMLWriter`: the `E_NOTIMPL` from `putDocumentLocator()` aborted the parse and the
-  engine exited before it opened its port, and with the old indentation `<Port>0</Port>` came
-  back as `0` followed by a line break and a tab, so the next start rejected the file
-  (`msmdsrv_Failed_ini.bak`). The engine now starts and listens; the next stop was
-  `ImpersonateAnonymousToken()` (ntdll, below)
-- **ntdll (process exit watchdog)**: a process whose `exit()` did not finish within 31/64 s was
-  SIGKILLed by the wineserver, exit status 137 instead of what the application returned, output
-  complete. Measured with `d2d1_curve_edge_aa.exe` on `:99` (llvmpipe): 27 of 170 runs.
-  `ExitProcess()` has the server kill the other threads with SIGQUIT; in those runs the signal
-  hit the wined3d CS thread inside `_int_free()` with the lock of its glibc malloc arena taken
-  (it was deleting GL shader programs: Mesa `st_release_variants()` → `ralloc_free()`), its
-  `pthread_exit()` ran the TLS destructors, the one of `libEGL_nvidia` called `free()` on the
-  same arena and blocked for good, and the main thread's `exit()` blocked in Mesa's
-  `builtin_builder` destructor, freeing a chunk of that arena as well. The Unix exit path now
-  arms a 300 ms watchdog before `exit()` (SIGALRM, `_exit()` with the process's own status):
-  40 of 40 runs end with status 0, the hung ones 300 ms after the hang starts instead of 480 ms
-  later by SIGKILL. `WINE_EXIT_WATCHDOG_MS` sets the time, 0 restores the old behaviour (3 of
-  20 runs with status 137). The deadlock itself, between glibc's arena lock, Mesa's destructors
-  and the asynchronous thread kill, is not resolved; the kernel32 process tests fail at the
-  same places with and without the watchdog (issue 574)
-- **ntdll (threads end before exit())**: with the NVIDIA driver a program that had used Direct2D,
-  Direct3D or OpenGL sometimes ended with `Fatal glibc error: pthread_mutex_lock.c:460
-  (__pthread_mutex_lock_full): assertion failed: robust || (oldval & FUTEX_OWNER_DIED) == 0`
-  as its last line in the terminal. Seen with Pianoteq 9 standalone, reproduced with
-  `d2d1_curve_edge_aa.exe`: 7 of 75 runs, 10 of 60 with unmodified Wine 11.0, 0 of 75 with Mesa's
-  EGL instead of NVIDIA's; the output of the program was complete and its exit status 0.
-  `ExitProcess()` ends the wined3d CS thread, whose `pthread_exit()` runs the TLS destructor of
-  `libEGL_nvidia`; that releases the GL context while the main thread is already in the exit
-  handler of the same driver, waiting for a lock both of them take. The Unix exit path now waits
-  until the threads it had killed are gone before it calls `exit()`, at most 150 ms and within
-  the time of the watchdog above: 0 of 159 runs, and 0 of 162 on Wine 12.0-rc3 (5 of 75 there
-  without the change). The wait takes about 20 ms in the median; a thread that blocks itself for
-  good (7 of the 159) is left to the watchdog (issue 818)
-- **ntdll**: `NtImpersonateAnonymousToken()` lets the thread impersonate a new token for the
-  anonymous logon SID (S-1-5-7) at `SecurityImpersonation` level, without privileges, as
-  measured on Windows 10 19045; the stub returned `STATUS_NOT_IMPLEMENTED`, also upstream as of
-  Wine 11.20. Windows lists only the untrusted mandatory label as group and uses logon session
-  `0x3e6`; here the anonymous logon SID is the only group, because the server takes the primary
-  group from the group list. The Analysis Services engine of Power BI Desktop calls
-  `ImpersonateAnonymousToken()` right after `listen()` and stopped with "Invalid function"; it
-  now keeps listening and writes its port file
-- **mshtml**: `IHTMLTextAreaElement::disabled` is implemented (backport of f4880b7ee65 from
-  Wine 11.12, with its test); the stub returned `E_NOTIMPL`. Power BI Desktop shows its error
-  dialog as an HTML page in the WinForms web browser control, which stays 2x2 pixels until the
-  page script reports its size; the jQuery UI focus search read `textarea.disabled`, the
-  exception aborted the script, and the invisible modal dialog locked the main window. The
-  dialog now opens at its size and can be closed
-- **mshtml**: a document in IE10 or IE11 mode gets an agent style sheet that sets
-  `min-width` and `min-height` to 0, the minimum size IE 10 and 11 give flex items. Gecko
-  implements the automatic minimum size of the flexbox spec, the item's content size, and a
-  page written for IE that sizes a flex item to its container and lets a child scroll had that
-  item run out of the container instead. Power BI Desktop's options dialog: the options pane
-  grew to 1052 px in a 668 px dialog body and ran over the footer, where the transparent box
-  took every click meant for OK and Cancel (a hit-test probe found the click on the pane's
-  `SECTION`, not on the button); now the pane scrolls and the buttons work. The sheet changes
-  nothing for other elements, whose automatic minimum is zero already, and any rule of the
-  page overrides it; the mshtml `style`, `dom` and `events` tests give the same results with
-  and without it
-- **mshtml**: a `canvas` element has `getContext()`; `getContext("2d")` returns a context with
-  the `font` property and `measureText()`, whose `TextMetrics` result carries the text width
-  measured with GDI (CSS font shorthand: style, weight, size in `px` or `pt`, family list with
-  the generic families mapped to Arial, Times New Roman and Courier New). No drawing method is
-  defined, so a script testing for one still finds it missing; other context types return
-  `null`. Before, `CANVAS` was a plain `HTMLElement`: the HTML ribbon of Power BI Desktop's
-  classic Power Query editor measures its button and tab labels this way, stopped with "Object
-  doesn't support this property or method" and left the editor on its loading spinner. The
-  mshtml `script` test passes with the three objects (`HTMLCanvasElement`,
-  `CanvasRenderingContext2D`, `TextMetrics`) taken off its todo lists and a test of the
-  measuring calls added (issue 562)
-- **msi**: a commit that changes the size of the string references saves every table again. The
-  string pool sets two or three bytes per reference for the whole database, three once it holds
-  more than 65535 strings. Only the tables loaded in the session were written; the others kept
-  the old size, their rows read back empty, and every call returned success. In a test database
-  a table of 9000 rows came back as 6000 bad ones after another table had grown. The missing
-  tables are now read before anything is written. dguedry/vstenv describes the defect for the
-  setups of Native Instruments (Kontakt 8 8.15.2, Absynth 5); they were not run here (issue 750)
-- **msi**: a `DELETE` query deletes the rows it selected. Every deleted row moves the ones after
-  it up, and the rows were deleted from the first to the last: without a `WHERE` clause half of
-  the table stayed, with one that selects several rows others were deleted in their place (of 1
-  to 8, deleting the odd ones left 2 3 5 6 8). They are now deleted from the last to the first.
-  Wine 12.0-rc2 empties a table but leaves 5 6 7 8 in the second case. Both `msi` changes come
-  with tests that pass on Windows 10, 64- and 32-bit, and the other `msi` tests have no failures
-  (issue 750)
-- **msi**: the next dialog of an installer stays on the screen when the window manager minimizes
-  the one before. msi keeps the centre of the last dialog for the next one and took it from every
-  `WM_MOVE`, also from the one a minimized dialog sends with the place of its icon,
-  (-32000,-32000), read unsigned. On GNOME the first dialog of the Plugin Alliance Installation
-  Manager 1.4.0 setup was set to IconicState right after Wine activated it; the welcome dialog
-  then went to (32767,32767), was never mapped, and msiexec waited for a dialog that was not on
-  the screen. A minimized dialog no longer moves the centre, and the coordinates are read
-  signed. With the first dialog minimized as soon as it is shown, the welcome dialog is at
-  (711,338) and mapped in 3 of 3 runs, before (one run) at (32767,32767) and unmapped. Wine
-  12.0-rc2 has the same code; what Windows does with a minimized setup dialog was not measured
-  (issue 762)
-- **winhttp**: a WebSocket ping with data no longer breaks the connection. winhttp answered a
-  ping with an empty pong and left the data of the ping in the stream, where the next receive
-  took it for a frame header: `WinHttpWebSocketReceive()` failed with
-  `ERROR_WINHTTP_INVALID_SERVER_RESPONSE`, an asynchronous session got
-  `WINHTTP_CALLBACK_STATUS_REQUEST_ERROR`, and the connection was lost. A server that puts data
-  into its keep-alive pings lost every winhttp client at the first one; a ping without data
-  went through. The data is now read and sent back with the pong (RFC 6455, 5.5.3), also when
-  the pong of an asynchronous session is queued. With a server that sends pings with 3, 0 and
-  125 bytes, each followed by a text message, the first receive failed before; now the three
-  messages arrive and the pongs carry the same data. The new test passes on Windows 10,
-  64- and 32-bit, synchronous and asynchronous. A ping with more than 125 bytes, which RFC 6455
-  does not allow, fails the receive; what Windows does with one was not measured. Wine 12.0-rc2
-  has the same defect (issue 751)
-- **uiribbon**: `IUIFramework::Initialize()`, `LoadUI()`, `GetView()` and `Destroy()` succeed
-  instead of returning `E_NOTIMPL`; the application gets `IUIApplication::OnViewChanged()` for
-  a ribbon view of height 0, the framework object and the view each have the `IPropertyStore`
-  on which applications set the ribbon colours and `UI_PKEY_Viewable`, and
-  `UIRibbonImageFromBitmapFactory` (registered, but without an implementation) wraps a bitmap
-  in an `IUIImage`. The ribbon markup is not read, no command is created and nothing is drawn:
-  an application that relies on the native ribbon for its commands gets an empty one. Power BI
-  Desktop's classic Power Query editor ("Transform data") failed with "Could not initialize
-  ribbon framework"; it draws its ribbon in HTML and opens with these calls answered
-  (issue 562)
-- **winemenubuilder**: a shortcut without arguments no longer produces a desktop entry whose
-  `Exec` line ends in an empty `""` argument (backport of 1977760e374 from Wine 11.19). vatSys,
-  which registers the `vatsys://` URL protocol, exited silently during its .NET start-up when
-  launched with that argument from the desktop icon Wine had generated: no window, no crash,
-  nothing in its own error log
-- **winemenubuilder**: the waits for the menu-building semaphore and for the parent process
-  dispatch the messages that arrive in the meantime; the first message used to end them as a
-  failed wait. `winemenubuilder <lnk>` started in a prefix that was not running wrote no entry
-  and logged "failed wait for semaphore": `wineboot` starts `winemenubuilder -a -r` at every
-  prefix start, which holds the semaphore while it refreshes the file associations, and the
-  second process received a window message during that time (the X11 state notification for
-  its OLE apartment window, which is a top-level window there, issue 586). On the desktop
-  display 0 of 3 cold-prefix runs wrote the entry before and 5 of 5 after; wine-stable 11.0
-  fails the same way, 0 of 3 (issue 484)
-- **uninstaller**: `uninstaller --remove <key>` exits with 1 when no uninstall entry matches
-  the key; it exited with 0, like a completed removal, after reporting the miss in a message
-  box (on stderr with `--silent`). Scripts that remove packages one by one could not tell a
-  miss from a removal: removing "Wine Mono Runtime" also removes "Wine Mono Windows Support",
-  and the following call for the second GUID returned 0 as well. A matching entry still
-  returns 0, also through the 32-bit `uninstaller.exe`, which restarts the 64-bit one
-  (issue 576)
-- **powershell**: Wine's `powershell.exe` is a stub that returns 0 for every command, and
-  installers that ask PowerShell yes/no questions took that as "yes" (the Native Access
-  installer looped on "Native Access is running"). The fork runs the subset installers and
-  launchers use and returns 1 for anything it did not execute: `Start-Process`/`start` (also
-  on the right of `$p =`/`$p +=`, with `-FilePath`, `-ArgumentList`, `-Verb`, `-WindowStyle`,
-  `-WorkingDirectory`, `-Wait`, `-PassThru`), `Wait-Process` and `New-Item -ItemType
-  Directory`, from `-Command`, `-File` or a bare command line; a script that started a
-  process returns the exit code of the first awaited process that failed (Native Access and
-  its NTKDaemon setup, Minimal Hub; issues 293, 314). It also answers version queries:
-  `$PSVersionTable.PSVersion`, `$Host.Version` and `(Get-Host).Version` with their members,
-  quoted strings, numbers and the `-f` operator are written to stdout as PowerShell
-  5.1.19041.6456 on Windows 10 22H2 formats them, and a `& { ... }` block runs its body.
-  Waves Central 17.1.5 asks `'{0}.{1}' -f $PSVersionTable.PSVersion.Major,
-  $PSVersionTable.PSVersion.Minor` at start and stopped at "Waves Central cannot access
-  PowerShell"; it now continues to its licence dialog. 14 of 16 query forms give the same
-  bytes as the reference VM and 13 also the same exit code: comparisons and `Write-Host`
-  return 1 without output, and a script with a statement the subset skipped returns 1 where
-  PowerShell reports the last statement (issue 595). It answers the size of a directory tree
-  as well: `Get-ChildItem [-Recurse] [-Force] <path> | Measure-Object -Sum Length`, with the
-  aliases `ls`, `gci`, `dir`, `measure`, `select` and shortened parameter names, followed by
-  `| Select-Object -ExpandProperty Sum` or written as `( ... ).Sum`, writes the sum of the
-  file sizes (`Count`: the number of files; hidden entries only with `-Force`). Waves
-  Central asks for its cache size with `ls -r "<dir>" | measure -s Length | Select
-  -ExpandProperty Sum` and takes anything but a number for 0; the subset returned 1 without
-  output. 21 calls give the same stdout bytes and exit code as PowerShell 5.1 on Windows 10
-  22H2, 64- and 32-bit (issue 601). And it answers one property of the instances of a WMI
-  class or of a registry key: `(Get-CimInstance -Class <class>).<property>` and
-  `Get-ItemProperty <key> | Select-Object -ExpandProperty <value>`, each in both spellings,
-  with `Get-WmiObject`, `-Namespace`, `-Filter`, `-Query`, `-Name`, `Get-ItemPropertyValue`
-  and the aliases `gcim`, `gwmi`, `gp`, `gpv`, for the drives `HKLM:` and `HKCU:` and
-  `Registry::<root key>`. Every value is written on a line of its own (array elements, the
-  strings of a `REG_MULTI_SZ` and the bytes of a `REG_BINARY` one per line, a
-  `REG_EXPAND_SZ` expanded). SoundFlow 6.2.4, which Pro Tools 2026.11 starts, takes the MD5
-  of the first line of `(Get-CimInstance -Class Win32_ComputerSystemProduct).UUID` as its
-  machine hash; the subset returned 1 without output, SoundFlow logged "App client has
-  machine hash: undefined", and its server rejected the login Pro Tools hands over with
-  "Missing machineHash argument". It now logs a hash of 32 hex digits. 64 of 69 calls match
-  PowerShell 5.1 on Windows 10 22H2 in exit code, in whether stderr is empty and, where the
-  value does not belong to the machine, in stdout (64-bit; 63 before the registry had
-  `DisplayVersion`, see the wine.inf entry). The five others: a date from
-  `Get-CimInstance`, which PowerShell writes in the format of the locale (left out, exit
-  code 1), and four calls with a class that does not exist, which `wbemprox` answers with
-  an empty result, so no error is written (issue 717). A script with parameters, functions
-  or control flow is no longer taken line by line: it is parsed as a whole and carried out
-  by an interpreter if every command, parameter, member and type in it is one the
-  interpreter has, and left to the subset above otherwise. The interpreter binds the
-  arguments behind `-File <script>` to `param()` by position and name, runs functions,
-  `if`/`elseif`/`else`, `while`, `foreach`, `switch`, `try`/`catch`/`finally`, `throw`,
-  `return` and `exit`, follows `$ErrorActionPreference` and `-ErrorAction`, and has the
-  commands installers use on services (`Get-Service` with `.Status`, `.Start()`, `.Stop()`
-  and `.WaitForStatus()`, `New-Service`, `Start-Service`, `Stop-Service`,
-  `Restart-Service`, `Get-CimInstance Win32_Service`, `Invoke-CimMethod` with `Change`),
-  on processes (`Get-Process`, `Stop-Process`, `Wait-Process`, `Start-Process`), on files
-  (`Test-Path`, `New-Item`, `Remove-Item`, `Join-Path`, `Split-Path`) and for programs
-  (`& <exe>` and by name, with `$LASTEXITCODE`, `2>$null` and `| Out-Null`). The Installer
-  Helper of Softube Central 3.1.0 runs `powershell.exe -File service.ps1 stop` before it
-  installs; the subset did not pass the argument on, skipped 45 statements of the 88-line
-  script and returned 1, the helper showed "The Installer Helper could not be stopped
-  (error 1)", and Softube Central was not installed. The setup now completes: `stop`
-  returns 0, `pace-running` 1, the helper installs PACE License Support, and `start <exe>`
-  registers the `SoftubeInstallerDaemon` service and starts it. 73 of 73 calls (script
-  parameters, control flow, error handling, expressions, programs, files, a test service
-  that is created, started, stopped, changed and removed, and Softube's script without a
-  service) match PowerShell 5.1 on Windows 10 22H2 in exit code, in stdout and in whether
-  stderr is empty, 64- and 32-bit; 2 of 73 did before. The 21 and 69 calls of the two
-  references above give the same results as before (issue 695, giang17/wine issue 50)
-- **taskkill**: `/t` takes a process for the parent only if it was not created after the
-  child. A process keeps the ID of a parent that has exited, and Wine hands freed IDs out
-  again: Waves Central was started by process 0020, which exited, and 0020 later went to
-  `instl.exe`, a child of Waves Central. The two parent IDs formed a cycle, and the
-  installer's `taskkill /im COSMOS.exe /t /f` walked it at 100 % CPU without end, so a
-  product installation stopped at "Closing COSMOS"; `taskkill /pid X /t` also terminated a
-  process whose stale parent ID was X. With a reproduced cycle `taskkill /t` now ends after
-  about 63 ms (before: not within 10 s, 4 of 4 runs), and a real parent/child tree is still
-  terminated (issue 596)
-- **robocopy**: implemented in place of the stub that returned 16 and did nothing. It copies
-  a directory (`/S`, `/E` for the tree), removes what the source does not have (`/PURGE`,
-  `/MIR`), moves (`/MOV`, `/MOVE`), excludes (`/XO`, `/XN`, `/XC` for an older, a newer and
-  a changed file -- same time, other size -- and `/XF`, `/XD` by name with wildcards or by
-  full path; an excluded file stays in the source with `/MOV`, `/MOVE`), copies a file that
-  differs only in its attributes (`/IT`), accepts `/IS` and `/MT[:n]` (the copy runs in one
-  thread), accepts `/COPY:DATSOUX`, `/DCOPY:DATEX` and `/COPYALL` (data, attributes and times
-  are copied in any case; with the security flag a file with the same size and time is
-  copied again as "Changed", like on Windows; the auditing flag ends with 16 unless the
-  process can enable `SeSecurityPrivilege`, which a Wine process always can, so Wine behaves
-  like an elevated administrator), retries a failed copy (`/R:n`, `/W:n`), takes
-  file patterns after the two directories and the logging switches
-  `/NS /NC /NFL /NDL /NP /NJS /NJH`, and returns
-  robocopy's exit code mask (1 copied, 2 extra files or directories, 4 mismatch, 8 failed,
-  16 fatal). Any other option still ends with 16 and changes nothing. Waves Central 17.1.5
-  clears its cache with a batch script that saves two folders with `robocopy ... /e` and
-  mirrors an empty folder over `AppData\Local\Waves Audio` with `robocopy ... /mir`; with
-  the stub nothing was deleted (6.0 GB after one product installation). The post-install
-  scripts of Plugin Alliance plug-ins (Installation Manager 1.4.0, e.g. DS Audio Tantra 2 and
-  Thorn) move the presets out of `%TEMP%` with `robocopy ... /E /MOVE /MT ... /is /it`; with
-  the three switches rejected as invalid parameters no preset arrived. With "All plugins"
-  installed, 53 of 67 calls use `/E /MOVE /MT ... /xo /xc /xn` (Lindell, Unfiltered Audio
-  with the Battalion sample library, Louder Than Liftoff, Swivel, fiedler, Knif, Pro Audio
-  DSP, Manley, THX, bx_oberhausen) and 3 `/COPYALL` (the NKS files of Battalion); they ended with 16 at
-  `/xc` and `/COPYALL` and moved nothing. 104 calls give the same exit code and the same
-  tree afterwards (names, sizes, attributes, write times) as robocopy on Windows 10 22H2 run
-  as an elevated administrator, with the 64-bit and the 32-bit program; before `/XN`, `/XC`,
-  `/COPY`, `/DCOPY` and `/COPYALL` 22 of them ended with 16. Not elevated, Windows ends the
-  six calls with `/COPYALL` or `/COPY:...U` with 16. The console output is English and
-  follows robocopy's layout without being byte-identical (issues 597, 598, 674, 675)
-- **ntdll / kernelbase / wineserver**: the hidden and system attributes of a file stay where
-  Windows keeps them. `SetFileTime()` (`FileBasicInformation` with `FileAttributes` 0, which
-  means "unchanged") removed them and made a read-only file writable; `CopyFile()` dropped
-  them from the copy; together with read-only they were never stored, because the extended
-  attribute `user.DOSATTRIB` cannot be written to a file without write permission; and a
-  read-only file could not be opened with `FILE_WRITE_ATTRIBUTES` (`ERROR_ACCESS_DENIED`),
-  so `SetFileTime()` on it failed. wine-stable 11.0 gives the same results as the fork did;
-  upstream solved the last point in Wine 11.22 (`1a796c367ca`), the other three are open there.
-  A test program with 33 cases gives the result of Windows 10 22H2 in 32 of them (before:
-  14), 64- and 32-bit. Not changed: `CopyFile()` over a hidden file from a source that is
-  not hidden succeeds, Windows refuses it with `ERROR_ACCESS_DENIED` (issue 600)
-- **ntdll**: MADV_FREE for MEM_RESET (improved page reclaim behaviour)
-- **ntdll**: the heap enabled the LFH frontend only for size classes up to 1K; blocks between
-  1K and 16K stayed in the backend heap, whose free path writes the free-list links over the
-  first 16 user bytes of a freed block (the vtable pointer of a C++ object). Windows 10 19045
-  switches every class up to 16K once the frontend is active, after ~2040 allocations or 18
-  live blocks, and keeps the content of freed LFH blocks, so use-after-free bugs on such
-  objects are silent there and threw `std::__non_rtti_object` under Wine. Measured with
-  a probe on both sides, test in `kernel32/tests/heap.c` (`test_lfh_activation`)
-- **Unix pipes and sockets on the standard handles (ntdll)**: a FIFO or Unix socket
-  inherited on fds 0-2 — the journald stream socket of a desktop launcher, `wine app |
-  tee` — reads as `FILE_TYPE_PIPE`, but it is a plain file object and every named-pipe
-  call on it failed: `SetNamedPipeHandleState()` with `ERROR_INVALID_HANDLE`,
-  `GetNamedPipeHandleState()`/`GetNamedPipeInfo()` with `ERROR_INVALID_FUNCTION`,
-  `PeekNamedPipe()` with `ERROR_NOT_SUPPORTED`, `FlushFileBuffers()` with
-  `ERROR_INVALID_PARAMETER`. libuv's `uv_pipe_open()` turned the first into `EBADF`, and
-  Electron applications started from a `.desktop` file aborted with "Uncaught Exception:
-  Error: open EBADF" while creating `process.stderr` (Native Access). ntdll now answers
-  these calls for such a descriptor as Windows 10 does for an anonymous pipe: byte mode
-  and blocking waits are accepted, message mode is refused with `ERROR_INVALID_PARAMETER`,
-  `FilePipeLocalInformation` reports the real buffer size and the bytes pending, the
-  closing state once the writer is gone, `PeekNamedPipe()` returns the bytes available
-  (copied without consuming them, `tee()` for a FIFO and `MSG_PEEK` for a socket),
-  `ERROR_BROKEN_PIPE` on an empty pipe without writer and `ERROR_ACCESS_DENIED` on the
-  write end, `FileNameInformation` is an empty name, and a flush succeeds. Only
-  `PIPE_NOWAIT` is still refused (`ERROR_NOT_SUPPORTED`; Windows accepts it), because it
-  would need `O_NONBLOCK` on a file description the other end shares. Real named pipes
-  are untouched, the server still handles them
-- **ntdll heap**: the first-fit walk in `find_free_block()` tries 16 blocks of the first
-  free list and then continues with the next list, where every block is large enough.
-  With many free blocks of nearly the same size the walk took thousands of steps for each
-  allocation; blocks of 1 KiB and more are hit hardest, because their LFH bins need
-  thousands of live blocks before they are enabled. Dorico 6, ten mode switches: 399 → 9.9
-  steps per call, 15.5 % → 0.3 % of the process samples in the walk, 9 % less CPU time,
-  2 % more anonymous memory. `kernel32:heap` passes unchanged on both architectures
-- **ntdll**: `GetUserPreferredUILanguages()` and its process, thread and system variants
-  returned a one-entry dummy list with the current locale and printed a `FIXME` on every
-  call. JUCE 8.0.4 asks for the user's display language for every piece of text it shapes
-  (twice, for the size and the buffer): with the Cymatics Hotline editor open the message
-  came 552 times per second and made up 98 % of the log. Wine 11.17/11.18 implemented the
-  family (Alexandre Julliard, `c1197354dfc` to `1350cc58cdc`, cherry-picked with their
-  origin): the lists come from `HKCU\Control Panel\Desktop\PreferredUILanguages` and
-  `MuiCached\MachinePreferredUILanguages`, fall back to the user's and the system's UI
-  language, and resource lookup walks that list with en-US as the last resort. The message
-  is gone and the answer is the real list; notepad and winecfg titles under `de_DE` and
-  `en_US` unchanged, `kernel32:locale` passes
-- **ntdll (debugger attach, wow64)**: attaching winedbg to a 32-bit process — `attach`,
-  `bt all` — killed it with a page fault on execute access at an address like
-  `0xffbb11b0`. A 64-bit debugger creates its break-in thread at its own
-  `DbgUiRemoteBreakin`, and a thread of a wow64 process starts in 32-bit code, so it ran at
-  the low half of the 64-bit address (only the old wow64 had a workaround). Backport of
-  a9dd4878b14 from Wine 11.22 (Alexandre Julliard, Wine bug 59803): a thread whose entry
-  point lies above 4 GB stays in 64-bit code, and the break-in thread is created without
-  the thread attach notifications. It replaces the fork's earlier fix, which started the
-  thread at the `DbgUiRemoteBreakin` of the 32-bit ntdll; winedbg now shows the break-in
-  thread of a 32-bit process at the start of `RtlUserThreadStart`. A 32-bit program in
-  `Sleep()` survives `bt all`, an attach/detach and an attach with the 32-bit winedbg,
-  vatSys 1.4.20 (86 threads) `bt all` and an attach/detach; without the fix the 32-bit
-  program dies in 2 of 2 steps. 64-bit processes and the automatic crash handler, which
-  does not attach this way, are unchanged
-- **ntdll (file creation time)**: `struct stat` has no birth time on Linux, and Wine reported
-  the modification time as `CreationTime` — for a directory that moves whenever an entry is
-  created, renamed or removed in it, while a Windows directory keeps its creation time.
-  `statx()` with `STATX_BTIME` now supplies the creation time where the file system records
-  one (measured on ext4), for `NtQueryInformationFile` (basic, all, network-open and stat
-  information), `NtQueryAttributesFile`/`NtQueryFullAttributesFile` and the directory
-  listings; without it the modification time stays the fallback. D16 Group plug-ins (Echolite
-  1.0.0 and Frontier, JUCE 7.0.8) bind their activation to the creation time of their folder
-  under `AppData\Roaming\D16 Group` and write the key into that folder, so every activation
-  invalidated itself: "Plug-in requires activation" on the next load (WineHQ bug 51870, cause
-  WineHQ bug 36958). They now stay activated across re-insertion and host restarts; a key
-  created before this change needs one more activation. A creation time set through
-  `SetFileTime`/`NtSetInformationFile` was ignored; Linux cannot set a birth time, so ntdll
-  now keeps it in the extended attribute `user.WINECREATIONTIME`, which takes precedence when
-  reading and moves with the file on a rename. kernelbase follows Windows for the two calls
-  that touch it: `CopyFileW` no longer hands the source's creation time to the copy, and
-  `ReplaceFileW` gives the result the creation time of the replaced file. Measured against
-  Windows 10 19045 with a probe program (ten cases): Wine now agrees
-  in all but one — NTFS name tunneling, where a file recreated under a deleted name within
-  seconds keeps the old creation time, is not emulated. `test_file_creation_time` in
-  `kernel32/tests/file.c` covers the rest; `ntdll:file` and `kernel32:file` pass on both
-  architectures with 0 failures
-- **ntdll (exceptions through Unix frames)**: an exception that has to pass a frame of
-  Unix code on the Windows stack — the C++ code of a Winelib program such as yabridge's
-  `yabridge-host.exe.so` — ended in a stack overflow of that thread instead of reaching a
-  handler. Two defects, both on the way through such a frame: the DWARF decoder did not
-  read the operand of `DW_CFA_GNU_args_size`, which GCC emits at calls with stack
-  arguments, decoded the rest of the frame's unwind information as nonsense and faulted;
-  and the dispatcher called the frame's C++ personality routine from libstdc++ as an
-  exception handler, which it is not, and faulted on its answer. Each fault was dispatched
-  again on the same thread. Waves Flow Motion in Bitwig through yabridge: inside the
-  plug-in's `IPlugView::attached()` the GUI thread ran 608 times through yabridge's frame
-  and overflowed its stack, and the editor never opened; in REAPER for Windows under Wine
-  the same `attached()` stops with an access violation (WineHQ bug 60350 describes the
-  first defect). The decoder now reads the operands of the GNU and `DW_CFA_val_offset`
-  opcodes and stops at an unknown one, and a personality routine outside every module is
-  no longer called. A Winelib test program whose C++ frame calls a function that raises an
-  exception overflowed its stack and now reaches the unhandled exception filter;
-  `ntdll:exception` gives the same results before and after
-- **ntdll (read-only views under `mlockall()`)**: a read-only view of a section that was
-  mapped while `mlockall(MCL_FUTURE)` was in effect did not follow later writes to the
-  section. On Linux such a view is a private mapping, and Wine created it readable and
-  writable; the kernel fills a locked writable private mapping with copies of its pages,
-  which no longer change with the file. The view is now mapped without write access, as on
-  the other platforms, and stays a private mapping (from Kuenec, giang17/wine pull request
-  36). The shared session memory of win32u is such a view in every process, and upstream
-  WineASIO calls `mlockall(MCL_FUTURE)` when the host initialises the driver; the report
-  is FL Studio 2026 ending at random after "Failed to get shared session object for window
-  class". A test program that maps a read-only view after the call and writes through a
-  writable view of the same section read the old content before and reads the new one
-  now; `ntdll:virtual`, `ntdll:file`, `kernel32:virtual` and `kernel32:file` have 0
-  failures before and after on both architectures
-- **ntdll (xmm6–xmm15 across a system call)**: backport of 1d50ae9762c from Wine 12.0-rc2
-  (Alexandre Julliard, WineHQ bug 60504). The system call dispatcher saves the floating-point
-  state with `xsavec`, and its fast return path reloads MXCSR and xmm6–xmm15 from that frame.
-  `xsavec` leaves out a state component the processor holds in its initial configuration:
-  with every xmm register zero and MXCSR at its default the SSE area of the frame was not
-  written, and the registers came back with what an earlier system call had left there —
-  they are callee-saved in the Win64 ABI, so compiled code that kept a zero in one of them
-  across a call into the system saw it change. The dispatcher now stores MXCSR and
-  xmm6–xmm15 itself when `xsavec` reports the SSE component as not saved. The report is
-  from an AMD Ryzen 5 7600X. A reproduction after it (a pattern in xmm6–xmm15, `Sleep(0)`,
-  all sixteen registers zeroed, `Sleep(0)`) reads zero registers before and after the
-  backport on an Intel Core Ultra 7 265, 3 of 3 runs each, so that processor does not show
-  the defect; `ntdll:exception` passes there with 0 failures in 5425 tests after it
-- **ntdll (guard page at the stack base)**: backport of 45d4eab6918 from Wine 12.0-rc3
-  (Alexandre Julliard, WineHQ bug 60892). `is_inside_thread_stack()` took an address for
-  part of the stack when it lay in `(DeallocationStack, StackBase]`, so a guard page that
-  begins exactly at the `StackBase` of a thread, memory of another allocation, was handled
-  as stack growth: its first access raised no `STATUS_GUARD_PAGE_VIOLATION`, and
-  `Tib.StackLimit` changed (a regression of de89ce1bfed, Wine 6.11). The range is now
-  `[DeallocationStack, StackBase)`. A thread that puts three guard pages at its `StackBase`
-  and accesses each once has counted 0, 1 and 2 exceptions after the three accesses before
-  the backport and 1, 2 and 3 after it, as for an allocation elsewhere, and `StackLimit`
-  stays (`projects/upstream-120rc3-backports` in the workspace); `ntdll:virtual` and
-  `ntdll:exception` have 0 failures after it on both architectures
-- **ntdll (`RtlVirtualUnwind2()` with NULL outputs)**: backport of a55cddce983 from Wine 11.8
-  (Paul Gofman). On x64 `RtlVirtualUnwind2()` wrote the handler through its output
-  pointer without checking it for NULL, and cleared the handler data also for an unwind without
-  a handler type. The patch notes of the downstream Cabinet (`Mark12870/cabinet`, section
-  `yabridge-teardown-guard.patch`) trace a stack overflow of yabridge's plug-in host to this:
-  a plug-in that faults in its own destructor sends the dispatcher down the collided-unwind
-  path, which passes a NULL `HandlerData`, and the dispatch recurses until the main thread's
-  stack is gone; they name this commit as the upstream fix. That scenario was not run here.
-  The new cases in `ntdll:unwind` end the x86_64 test process before its summary with the
-  ntdll deployed before the backport (exit 5); after the backport the run passes 455166 tests with 0 failures
-- **Per-pixel alpha for GPU-painted layered windows**: `DwmExtendFrameIntoClientArea`
-  with `margins = -1` asks for full glass, which on Windows makes the client area
-  per-pixel alpha capable. Wine stubbed it, so a plugin dragging a bitmap around — Serum
-  2's envelope, LFO and macro handles — showed an opaque black box instead of the bitmap.
-  Alpha capability is now a property of the window: dwmapi records the request, winex11
-  keeps it in the window data, and both the window and its GL child end up on an ARGB
-  visual, chosen once when the window is created so no visual switch happens mid-drag.
-  A GL drawable released through `ReleaseDC` is parked on the window for the next DC
-  instead of being rebuilt every frame. Measured over a 20 s drag: one GL client window
-  instead of 8, no sample without a window, no brightness jump in the dragged bitmap.
-  On by default; `WINE_ARGB_PIXFMT=0` turns the whole path off without a rebuild. Smoke
-  tested across Korg Trinity, EPROM Memory Rites, FL Studio, Fender Studio Pro 8 and
-  Ableton Live 12
-- **dwmapi**: `DwmEnableBlurBehindWindow()` makes a window transparent where its pixels are. It
-  returned `E_NOTIMPL`, and Qt 6 calls it for every transparent window it draws with the GPU: such
-  a window came up opaque, so Komplete Kontrol 3.5.5, which draws its menus in a window of the size
-  of the screen, turned the whole screen black behind an open menu. The call now makes
-  the same request as full glass (entry above), and `fEnable` FALSE takes it back; return
-  values for 16 calls with odd arguments are as on Windows 10. Test program with a GDI bitmap, GDI
-  fills and a premultiplied DirectComposition swapchain, with and without `WS_EX_LAYERED`: the call
-  as Qt makes it gives the colours of Windows 10 in 6 of 6 cases and in none before, on
-  llvmpipe and on NVIDIA. What lies behind the window is not blurred, and a call after the window
-  has been painted has no effect unless it is layered and painted with GDI. The view popup of
-  Dorico 6, which makes the call as well, has round corners now; Vienna Assistant and
-  Kontakt 8 are drawn as before (issue 779)
-- **winex11**: an application that leaves the maximized state while keeping its window
-  rect no longer ends up at the geometry the window manager remembers from before the
-  maximize. With the rect unchanged there was nothing to request, so the window manager's
-  own restore geometry was adopted; it is now answered once with the application's rect,
-  which is where Windows leaves the window. Qt 6.5's `QWidget::restoreGeometry()` does
-  exactly this with a snapshot taken while maximized: Dorico 5 dropped out of its maximized
-  window on every switch to Engrave mode and every lower-zone toggle and shrank to its
-  previous size; it now stays screen-sized, only the maximized flag is gone, which is what
-  the application asks for (issue 18 on the public repository)
-- **winex11**: fullscreen switches hold against the window manager's own reconfiguration.
-  After a decoration or `_NET_WM_STATE` change the first `ConfigureNotify` that carries the
-  serial of our configure request but another geometry is the window manager's reaction to
-  that change, not its answer; it is no longer adopted, the desired geometry is requested
-  once more (Ableton Live 12 came back from F11 smaller by the frame extents every time —
-  upstream behaviour up to 11.18). And KWin acknowledges `_NET_WM_STATE_FULLSCREEN` before it
-  reconfigures the window: the config from before is now waited out instead of applied, which
-  took the window out of fullscreen again (Fender Studio Pro 8 reached fullscreen in about
-  half of the attempts, a regression of this branch); DComp window support, backing store; ownerless TOOLWINDOW popups are no
-  longer folded into the active window's group, given a transient_for owner, or mapped as
-  UTILITY — this fixes sticky, wrongly decorated and always-on-top plugin menus on KDE;
-  the opaque black X expose background is suppressed while a GL/D3D client window is taken
-  off the screen for offscreen rendering, so the client area no longer flashes black for a
-  frame (visible in Ableton Live 12 when toggling the Learn View panel); windows that are
-  neither DirectComposition swapchain windows nor layered no longer have an X background
-  at all (backport of `73f7ca409a9` from Wine 11.23, which reverts `9339e6cc854`, together
-  with `b591edd78a7`, which clears the padding of a window under display mode emulation
-  instead): the X server filled a newly revealed area black until the application painted
-  it, now it leaves there what was on screen. A test window that paints 400 ms after
-  `WM_PAINT` and grows in six steps showed black for 2300 ms in sum when it resized itself
-  and for 2381 ms when the window manager resized it (NVIDIA, kwin_x11, 60 fps capture),
-  and the previous screen content for that time afterwards, with no black frame; shown
-  again after being hidden, four times, 813 ms and none. The suppression above has no
-  background left to suppress; a window hidden
-  while its map was still unacknowledged no longer stays mapped and unpainted for the
-  session (upstream fix for Wine bug 59932, cherry-picked; FL Studio's Browser panel at
-  startup); a per-pixel-alpha layered window on a 32-bit visual no longer gets a bounding
-  shape on every change of its contour — the compositor composes the alpha itself, and
-  the shape update made KWin repaint between the resize and the new image of an
-  animated popup, which showed a strip of it or nothing for single frames (FL Studio's
-  About fruit, 16 flickers in 36 test cycles against 0); the mask is kept as the input
-  shape, so clicks on transparent pixels still pass through, set after the image is in
-  place and at most once a second during an animation; since the mask no longer cuts the
-  window, the pixels a `ULW_COLORKEY` colour key removes are cleared to transparent in the
-  image itself — they stay opaque in the surface, and with the bounding shape gone an
-  `UpdateLayeredWindow()` colour key had no visible effect at all (Microsoft Agent's
-  characters on a solid box; a 128×128 probe now keeps exactly its unkeyed 64×64 square,
-  like vanilla Wine); a colour key given as `PALETTEINDEX` keys nothing, as measured on
-  Windows 10, where Wine used to turn it into black and cut away the black pixels
-- **Window-surface repaints (win32u, winex11)**: a series of erase-and-repaint races in
-  the window-surface path. Flushes are held back while an erase waits for its repaint,
-  `XShmPutImage` is waited for before the surface is painted into again, a new surface
-  inherits its predecessor's pixels, a move invalidates a top level only when its size
-  changes and a child window only when its parent lays it out (see the win32u entry for
-  issue 587 below), the xrender PutImage path is flushed, and a client window that will render offscreen is
-  created under the dummy parent. Seen as MDI captions going dark during a resize, a
-  black toolbar after a menu and a stale MDI client after a drag in SynthEdit 1.5, and as
-  a one-frame black flash on a fast resize in FL Studio. An empty surface clip region now
-  disables the flush instead of lifting the clip: a top-level covered completely by a
-  child with a pixel format has nothing left to flush, and the unclipped flush painted the
-  surface over what the child had presented. A plug-in editor embedded by yabridge is
-  exactly as large as its top-level, so Mercurial Tones Dagon, which places a Direct3D 12
-  child over its whole editor, stayed black there while it rendered in a Wine-hosted DAW
-- **winex11, wineserver**: a window painted through `UpdateLayeredWindow()` shows its
-  window surface even when a Direct3D swap chain targets it. The client window the swap
-  chain puts on the top-level is rendered offscreen, so it no longer covers the surface,
-  and the surface region of a layered window without layered attributes keeps its client
-  area despite the pixel format. WPF renders a popup through Direct3D 9, hands the frame
-  to `UpdateLayeredWindow()` and never presents again; the client window then showed a
-  stale frame or undefined pixmap content, and SynthEdit 1.5's menus came up as a copy of
-  the screen below them or black once the empty-region flush above was disabled. WineHQ
-  bug 60173 reports the same for every WPF menu, tooltip and `AllowsTransparency` window.
-- **winex11**: the present blit that `x11drv_client_surface_reblit()` repeats on a
-  `VisibilityNotify` is dropped for a window's own swap chain once the window shows
-  `UpdateLayeredWindow()` content. WPF creates a Direct3D 9 swap chain for an
-  `AllowsTransparency` window, presents it once at start-up and from then on only hands
-  frames to `UpdateLayeredWindow()`; the pending blit was replayed on the `VisibilityNotify`
-  that follows a resize, over the window surface flushed a moment before, and only the parts
-  a later flush covered came back. NinjaTrader 8's welcome window grows from 378×550 to
-  902×502 for its trading-mode page and kept an L-shaped hole at its top-left corner (376×127
-  plus a 56 px column, 68 744 pixels with alpha 0 in the two measured starts, showing stripes
-  or a cyan tint from the undefined pixmap of the resized offscreen client window).
-  `scripts/repro-513-ulw-reblit.sh` shows 188 752 magenta pixels of a 902×502 window before
-  and 0 after. A child's swap chain inside such a window is still repeated.
-- **wineserver, winex11**: a child window of another process with
-  `WS_EX_NOREDIRECTIONBITMAP` shows its DirectComposition content over a top-level painted
-  through `UpdateLayeredWindow()`, as the DWM composes it on Windows. Such a top-level
-  hands out a one-pixel surface rect that keeps GDI out of it and its children, and dcomp
-  delivers a tree through GDI; the DC of that child now keeps the top-level's client area,
-  also when the child's class has `CS_PARENTDC` and its DC is clipped like the parent's
-  (only the top-left pixel showed the tree before, WineHQ bug 58921 comment 16). The
-  top-level's surface flush leaves the child alone like any foreign child, also when the
-  child carries `WS_EX_TRANSPARENT` (Chromium's "Intermediate D3D Window" does) or
-  covers the whole window: an empty surface region no longer means an unclipped flush for
-  a layered window. NinjaTrader 8's chat window, a WPF layered window around a
-  WebView2 page, showed only its grey background (WineHQ bug 58921). A child of the
-  layered window's own process still shows nothing, since it paints into the layered
-  surface that the next `UpdateLayeredWindow()` overwrites
-- **wineserver, winex11**: an OpenGL child window that draws on demand keeps its picture
-  when a window above it in the window tree moves, also when the child belongs to another
-  process (four commits from Kuenec, giang17/wine pull request 36). The frame of an
-  offscreen client surface is only in the top-level window, at the place the surface had.
-  winex11 copies it again when the surface has moved; the server tells the process that
-  owns a pixel format window when an ancestor moved it, keeps the DC of another process
-  out of the pixel format windows below its window, and invalidates the windows of other
-  processes in a subtree that moved. Measured with the test program of the pull request
-  (a frame, a movable form, a panel and a 480x300 OpenGL child that draws once and then on
-  `WM_PAINT`; 60 captured frames per second, a frame counts when the whole picture
-  shows): with the child in the host's process 14 of 180 frames while the form moved,
-  now 180 of 180; with the child in a second process 0 of 180 while the host repainted,
-  0 of 180 while the top-level moved and 0 of 120 afterwards, now 180, 180 and 120 (Xvfb
-  with llvmpipe; on the devel branch with NVIDIA 13 of 180 and 180 of 180 for the first
-  case, 0 and 180, 180, 120 for the second). The pull request names FabFilter Pro-DS in
-  FL Studio, an OpenGL editor in FL Studio's plug-in bridge and the WebView2 panel of
-  iZotope Nectar 4 Voices; these are not installed here and not measured. The opengl32
-  test of rendering into a window of another process, the time until the GDI output of a
-  child of another process shows (0.0 to 0.1 s) and `user32:msg` (28 lines) are the same
-  before and after; `user32:win` reports no line it did not report before
-- **winex11**: an offscreen OpenGL drawable presented through EGL waits for its swap with
-  `glFinish()` instead of `eglWaitClient()` before the present blit copies it (from Johnny
-  Wishoff, giang17/wine pull request 38). The pull request measured `eglWaitClient()` at
-  18-19 ms per swap under Xwayland on NVIDIA, against about 2 ms for `glFinish()`. FabFilter
-  Pro-Q 4, whose OpenGL editor is a child window and therefore always offscreen, ran at 37
-  instead of 60 frames per second in REAPER for Linux over yabridge, and quitting REAPER
-  stopped in `IPlugView::removed()` of the editor in 3 of 3 runs; now 60 frames per second
-  and a clean quit in 3 of 3 (Plasma Wayland with KWin 5.27, Xwayland 23.2.6, NVIDIA 580).
-  Under X11 both waits give 60 frames per second. The wait itself came in for the black
-  Studio Assistant popup of Studio Pro 8 (issue 308); that popup no longer comes up black
-  even without any wait (0 of 12 under X11 and under Xwayland), and with `glFinish()` it
-  stays at 0 of 12 in both
-- **winex11**: an offscreen OpenGL drawable presented through EGL is shown with the frame that
-  was swapped, not with the one before (issue 746). An OpenGL or Direct3D child window is
-  presented by copying its redirected client window, and with a swap interval the swap lands
-  there with the next refresh of the monitor only; `glFinish()` (the entry above) does not wait
-  for that. In a row of swaps the copy took the frame before in 297 of 300 cases (NVIDIA 580,
-  Xwayland, KWin 5.27): everything was shown one frame late, and the last frame of a row not at
-  all until the application drew again (0 of 24 runs, unmodified Wine 12.0-rc2 as well). Such a
-  drawable is now swapped without an interval, copied, and the swap returns when the next frame
-  of the monitor begins: 300 of 300 and 24 of 24, with 60.1 frames per second for an interval
-  of 1 and 30.1 for 2 on a 60 Hz monitor. `eglWaitClient()`, used before `glFinish()`, showed
-  the right frame but held every such window at 53 frames per second or less. vatSys, which
-  draws each of its map windows without a pause, uses 33 to 35 % of a core instead of 44 %
-  with four of them and no aircraft drawn (giang17/wine issue 46). Drawables that are on screen keep
-  their interval
-- **winex11**: a DC on a window whose top-level belongs to another process takes the
-  visual that top-level was created with instead of the default one. The xrender picture
-  format follows the DC's visual, and a format whose depth differs from the drawable's makes
-  `XRenderCreatePicture` fail with BadMatch, a fatal X error. WebView2's GPU process
-  presents a DirectComposition swap chain into its intermediate D3D child window under the
-  browser process's tooltip top-level, which carries a depth-32 ARGB visual
-  (`WS_EX_NOREDIRECTIONBITMAP`); the GDI present of the first tooltip killed the GPU process
-  (Splice INSTRUMENT with WebView2 runtime 154). The visual id is published on the window as
-  a property next to the X window id, so the lookup is a client-side `XGetVisualInfo`
-  without a round trip.
-- **d3d11**: the immediate context exposes `ID3D11VideoContext1` (the methods beyond
-  `ID3D11VideoContext` are stubs). WebView2 runtime 154's GPU process queries it right after
-  `ID3D11VideoDevice1` while initializing DirectComposition and aborts with a CHECK when the
-  query fails; it crashed six times at startup until Chromium fell back to a software
-  compositor, which is also the configuration the tooltip crash above surfaced in. With the
-  interface the first GPU process survives and composites normally.
-- **d3d11**: `ResolveSubresource()`, `CopyResource()` and `GenerateMips()` ignore a NULL resource or
-  view instead of dereferencing it, for D3D11 (immediate and deferred context) and D3D10. All 36
-  cases of eleven calls with NULL and a control are as on Windows 10, where only `UpdateSubresource()`
-  faults; 18 of them faulted only here before. Guitar Rig 7 resolved from a texture whose
-  creation had failed and ended about 8 seconds after its start on llvmpipe (issue 780)
-- **d3d11**: on feature level 11_0 an 8xMSAA texture is created with 4 samples when the driver has no
-  more. The feature level guarantees 8 samples for the common formats, llvmpipe stops at 4, and
-  Qt 6 creates such textures without asking: the window of Guitar Rig 7 stayed black there and
-  is complete now. `GetDesc()` returns 8, `CheckMultisampleQualityLevels()` still reports what the
-  driver has. A driver with 8 samples (NVIDIA) is not affected. The d3d11 and d3d10core tests
-  have the same failures as before on llvmpipe (issue 780)
-- **hidparse.sys**: a HID device whose report descriptor lists 32 or more single usages in the first
-  input, output or feature item is no longer refused. The array for them grew once, to 32
-  entries, and the list of one item ended at 255, so the device did not appear at all. Of 18
-  synthetic descriptors with 1 to 5000 usages (`projects/hidparse-limits-684`) 12 were handled
-  wrongly before and none is now: up to 629 usages every value lands in its own place, and from 630 on,
-  where the 16-bit size of the preparsed data ends, the descriptor is refused. Before, one with
-  1000 usages in small items was accepted with its size cut off to 38524 bytes. The HID driver
-  test of dinput passes. The report comes from dguedry/vstenv (Komplete Kontrol S88 MK1, 264
-  usages in one item); not tested with the device (issue 684)
-- **win32u**: `ShowWindowAsync()` returns TRUE for a window of the calling thread. Wine
-  shows such a window directly and returned whether it had been visible before, so a
-  hidden window gave FALSE although it was shown; the return value tells whether the
-  request was started. The OpenGL view of the Waves V17 plug-ins shows its window this
-  way and takes a 0 with a last error set for a failure; the editor then went on without
-  its frame and read through a NULL pointer. Waves Flow Motion crashed REAPER when it was
-  inserted (WaveShell `+0x86b80`), and through yabridge the same fault ended in the stack
-  overflow described under *ntdll (exceptions through Unix frames)*. Test program: the
-  hidden window of the own thread gave 0 and gives 1, a visible one, windows of another
-  thread and an invalid handle are unchanged. Flow Motion's editor opens in REAPER and
-  can be operated
-- **win32u / wineserver (hook chains)**: a thread keeps the hooks it calls for a hook id
-  and asks the wineserver only when the hooks of its queue change; the server counts every
-  change in the queue's shared memory (from Kuenec, giang17/wine pull request 36).
-  Calling a hook took a server request to start the chain, one for each
-  `CallNextHookEx()` and one to finish. FL Studio 2026 sends itself thousands of messages
-  per second, and a plug-in that sets a `WH_CALLWNDPROC` hook on its thread puts a hook
-  call on each: with the editor of Minimal Audio Current open, 9211 `WH_CALLWNDPROC` calls
-  per second (REAPER: 81). FL's main thread went from 14.4 to 11.2 % of one core, the
-  wineserver from 8.0 to 4.5 %, the main thread's context switches from 25900 to 7800 per
-  second (devel branch, NVIDIA). `SendMessage()` to a window of the own thread with one
-  `WH_CALLWNDPROC` hook takes 0.61 µs instead of 10.62 µs (0.35 µs without a hook). The
-  order of calls in a chain whose hooks remove themselves is the same as before and as on
-  Windows 10; low-level and WinEvent hooks are not cached. `user32:msg` reports the same 28
-  lines before and after, `user32:input` the same apart from one line that varies between
-  runs
-- **win32u / wineserver (layered child windows)**: a child window that is given a bitmap
-  through `UpdateLayeredWindow()` shows that bitmap over everything its top-level window
-  draws, as on Windows, and is not asked to paint. Before, such a child got a window
-  surface and a host window of its own: a window procedure that does not validate (the
-  editors of iZotope's plug-ins, according to giang17/wine pull request 36) received
-  `WM_PAINT` without end, 124368 in one second in a test program, and no timer of the
-  thread ran. The bitmap is now kept and blended over the bits of the top-level window's
-  surface for the duration of each flush; the surface never holds it. The server takes the
-  child out of the regions its parent and siblings are clipped by and gives it no visible
-  region (new paint flag, server protocol 934). Three commits of the pull request
-  (Kuenec) take the bitmap away from a host window of its own and keep `WM_PAINT` from
-  the window procedure; the composition replaces their drawing into the surface, which
-  left the picture of the parent under a translucent child at what it was at the first
-  update. Measured against Windows 10 with a half transparent red child (`0x80800000`),
-  `COLORREF` values read from the screen: a parent that turns from blue to green shows
-  under the child with and without `WS_CLIPCHILDREN` (`007f80`; before `007f80` without
-  and `7f0080` with it), a parent shown only after the child's first update as well
-  (`7f0080`, before `000080`); six updates read like one; after a move through `pptDst`
-  or `SetWindowPos()` the old place shows the parent; the kept half of a colour-keyed
-  bitmap shows (before the bitmap was missing); the child stays in place when the
-  top-level window moves (before it was gone); it is drawn over a sibling above it in the
-  Z order, and a child of its own does not show. The window procedure gets no `WM_PAINT`
-  and a 50 ms timer fires 20 times in one second (Windows 15). All of these read the same
-  on Windows. A window that presents through a client surface (OpenGL, Vulkan) draws past
-  the window surface: the bitmaps of the layered windows above it are blended over each of
-  its frames, put together in a pixmap and sent in one blit, and when such a layered window
-  changes its bitmap, place or visibility the last frame is presented again. Measured
-  against Windows 10 with an OpenGL window that presents green, then blue, under a layered
-  child (or a layered sibling above it) of half transparent red, fully transparent and
-  opaque white parts: the 32 screen pixels read the same as on Windows (`007f80`, then
-  `7f0080`; the transparent part shows the frame; after the layered window is hidden the
-  last frame shows although the GL window does not present again). iZotope Aurora 1.2.0
-  draws its editor through OpenGL and its dialogs (trial mode, usage data, options) and
-  its Presets popup into layered children of the GL window: with the bitmap composed only
-  at the surface flush the editor stayed on its first frame, the dialogs never showed and
-  every click went to the invisible dialog; with the layered children clipped out of the
-  GL window the editor under the Presets popup was black. Now the editor shows dimmed
-  under the dialogs and under the popup as drawn. Blended over the window after the frame,
-  the popup was missing from 40 single frames of a 30 s capture at 60 fps while the mouse
-  moved over it; put together in the pixmap it is in all 1800 frames of two 30 s captures
-  without mouse movement, and under the mouse it no longer blinks (observed at the screen,
-  not captured). Below a top-level window of another process (a plug-in editor in the
-  window of its host) the process of the child cannot reach the surface. It drew the
-  bitmap through the window DC there: a second half transparent update blended over the
-  first, and the picture stayed when the process ended without destroying the window. The
-  bitmap is now in a section that the server hands to the process that owns the top-level
-  window (server protocol 935); that process is told when the bitmap, the place or the
-  visibility of the child changes and when the child is gone, and composes the bitmap as
-  it does for its own children; a window of the child's process that presents through a
-  client surface blends it over its frames. Measured against Windows 10 with a host and a
-  client process (`projects/layered-foreign-670` in the workspace, 32 result lines, 30 of
-  them screen pixels, two Windows runs the same): 18 lines differed before, 2 differ now,
-  in 3 of 3 runs. A half transparent red child of the host's blue top-level window reads `7f0080`
-  after an opaque update (before `0000ff`) and `007f80` when the host repaints green
-  (`0000ff`), and the place shows the parent when the client ends without
-  `DestroyWindow()` (before the picture of the child); below a child window of the host
-  it reads `7f7fff`, then `007f80` (before `3f3fff`, `1f1fff`); below an OpenGL window of
-  the client it follows the frames (`7f0080` over blue, before `007f80`) and the frame
-  shows after it is hidden (before `003fc0`); moved with `SetParent()` into the host's
-  window and back it shows in both (before it was missing after the way back). Two
-  differences remain: a layered child that paints itself and never calls
-  `UpdateLayeredWindow()` shows (Windows shows nothing), and a layered child inside a GDI
-  window of its own process below a top-level window of another process is still drawn
-  through the window DC, since the output of that window goes straight to the drawable
-  and nothing holds it (a second half transparent update reads `0000ff` there, Windows
-  `7f7fff`). The DC of the parent does not return the bitmap, as on Windows.
-  `user32:msg` reports the same 28 lines before and after, `user32:win` no line it did not
-  report before; REAPER 7.78 starts, paints and quits as before
-- **win32u**: a mouse capture taken without a menu or move/size loop ends with
-  `WM_CANCELMODE` when the window manager moves, resizes or changes the state of a window
-  of that thread, unless a mouse button is held. The press on the window manager frame
-  never reaches Wine; on Windows it would go to the capture window as a client click. WPF
-  menus (SynthEdit 1.5) take the mouse that way, so an open menu stayed open and stayed
-  behind at its old screen position while the window was dragged away. Win32 drop-down
-  lists lose their capture the same way but have no handler for it, so they still stay
-  until the next click. WineHQ bug 12027.
-- **win32u**: `TrackPopupMenu()` keeps the mouse capture on the owner window, as Windows
-  does, instead of moving it to the menu window, and a popup menu that does not track the
-  right button (no `TPM_RIGHTBUTTON`) no longer swallows that button. Its `WM_RBUTTONUP`
-  goes to the owner in screen coordinates, where `DefWindowProc` turns it into
-  `WM_CONTEXTMENU`, and a right click outside the menu ends it and stays in the queue like
-  a left click; neither happens while the left button is held for the menu. During the
-  menu `GetCapture()` and `GUITHREADINFO.hwndMenuOwner` name the owner, the owner gets
-  `WM_CAPTURECHANGED` when the menu ends, and a second `TrackPopupMenu()` from one of its
-  handlers fails with `ERROR_POPUP_ALREADY_ACTIVE` unless it passes `TPM_RECURSE`. An
-  application that opens a context menu from `WM_RBUTTONDOWN` and finishes the press in
-  `WM_RBUTTONUP`, `WM_CONTEXTMENU` or `WM_CAPTURECHANGED` never saw those messages; Groove
-  Agent SE opens its menus with an invisible `SMTG MessageOnlyWindow` as the owner. The
-  pointer grab of the X11 driver stays on the menu window, since the owner need not be
-  mapped. Measured against Windows 10 19045 with a self-driving probe: the eleven gestures
-  of the first reference run now give the same messages. The new `test_menu_owner_input`
-  passes, and the two capture checks in the user32 message tests that were marked todo now
-  pass as well. Still different: the middle button, which Windows passes to the owner
-  during a menu, and `WM_MENURBUTTONUP`, which Wine does not send.
-- **winex11 / win32u / wineserver**: the driver reports the pointer on the frame the window
-  manager draws around a window (`LeaveNotify`), as the non-client area of that window.
-  Without a report the position the server holds stays where the pointer was last seen inside
-  the window, and the `WM_MOUSEMOVE` the server synthesizes after every window move falls on
-  a different part of the window after each step of a window manager drag: in SynthEdit 1.5,
-  and in vatSys under KWin on Wayland, the menu bar items lit up one after another while the
-  window was dragged by its title bar. The visible rectangle of a window does not contain the
-  frame, so a plain position there went to the window behind: the pointer on the title bar of
-  a sub-window activated the main window if that takes the focus on mouse moves. The driver
-  now names the window, win32u runs `WM_NCHITTEST` for it, and the server keeps the position
-  with that window while it is moved (`is_point_on_host_frame()`), so the window gets
-  `WM_NCMOUSEMOVE` with `HTCAPTION`, as on Windows.
-- **winex11**: on Xwayland the pointer is taken to be on the frame only when no X window has
-  it. Xwayland does not see the pointer once it is on a surface that is no X window, the
-  frames a Wayland compositor draws included; it then puts it on the root window, at the
-  point where it was last seen inside the window. With a real mouse it does the same for an
-  instant on every crossing from one X window to another, and the driver used to take that
-  for the title bar as well: it sent a position just outside the window, the window behind
-  got it, and a drop-down closed under the pointer (vatSys, giang17/wine issue 44).
-  `XQueryPointer()` tells the two apart; a window that really was entered reports the pointer
-  itself. Enter and leave events at the point where Xwayland lost the pointer are ignored for
-  other windows, which come under it when the window is moved away, and `GetCursorPos()`
-  returns the place outside, so `WM_MOUSELEAVE` still arrives. Measured with
-  `projects/stale-leave-739` (a window that takes the focus on mouse moves, an owned window
-  over it, a popup that closes when that is deactivated; relative pointer motions as from a
-  mouse), before and after: popups closed under the pointer, KWin 6.8.4 with Xwayland
-  24.1.15 17 of 60 and 0 of 60, KWin 5.27.11 with Xwayland 23.2.6 1 of 60 and 0 of 60; mouse
-  moves the main window got during a title bar drag of 159 steps, 159 and 0, 96 and 0, and
-  126 and 0 with KWin 5.27.11 on X11. vatSys itself under KWin 6.8.4, position menu of the
-  Ground window: 1 of 40 and 0 of 80. The user32 `input`, `msg` and `win` tests have no new
-  failure, and `input` gets 12 spurious `WM_INPUT` messages less.
-- **winex11**: while the window manager moves a window on `_NET_WM_MOVERESIZE` (a title bar
-  the application reports as `HTCAPTION`), the driver holds the capture on that window and
-  the loop waiting for the end of the move no longer passes it mouse messages — what the move
-  loop of win32u does, and Windows. The window manager has the pointer grabbed for the whole
-  drag, so the position the server holds stays where the drag started, and the
-  `WM_MOUSEMOVE` the server synthesizes after every step of the move went to whatever window
-  the moved window had under that point; the `LeaveNotify` report above never comes when the
-  drag starts inside our own window. Power BI Desktop 2.158 draws its title bar in WebView2:
-  its six title bar buttons lit up one after another while the window was dragged, the
-  frozen point wandering across 331–1493 px of the window's width in one capture; with the
-  capture on the moved window in 405 of 412 samples of a drag, none lit up. A plain capture:
-  with `GUI_INMOVESIZE` the driver would grab the pointer the window manager holds.
-- **winex11**: a window manager move ends when the button is released, also while the thread
-  always has a message to dispatch. The loop that waits for the end of the move
-  (`move_resize_window()`) looked at the pointer only once the message queue was empty. A
-  window that is invalidated again before its `WM_PAINT` returns never lets it run empty, nor
-  does a timer whose handler takes longer than its interval: the thread stayed inside
-  `SC_MOVE`, mouse clicks went nowhere, and a press on the caption of another window started
-  the next `SC_MOVE` inside the first one. This matches the stacks of a vatSys that stopped
-  responding with live traffic (giang17/wine issue 43); in vatSys itself it is not reproduced.
-  The loop now returns to the pointer after 100 ms of messages. Measured with a window that
-  is invalidated every 10 ms (`projects/move-loop-busy-43`, KWin 6.8.4, Xwayland 24.1.15): with
-  a `WM_PAINT` of 30 ms the move did not end within 4 s, with unmodified Wine 11.0 either, and
-  ends 144–249 ms after the release now; with one of 400 ms, 423–778 ms after it; without load
-  5–17 ms, as before. The move loop of win32u, used without a window manager, gets the release
-  as a message and was not affected (issue 740).
-- **winex11 / win32u**: at scaled DPI the geometry a window manager chooses is not sent back to
-  it rounded. Win32 coordinates cannot express every pixel row at a scale of 1.5, so the visible
-  rect of a window the window manager has placed comes back up to two pixels off, and it was
-  requested like a wish of the application. KWin insists on the geometry of a maximised window
-  and confirms its own again: an exchange without an end, invisible to the application, whose
-  win32 rect does not change, but a `SetWindowPos()` and a caption repaint per round on its UI
-  thread (vatSys at 144 DPI, giang17/wine issue 45). While KWin moves a window it does not
-  answer requests; the one sent at the end of a title bar drag stayed pending, all later changes
-  waited for it, and the X window stood still from then on, also when the application moved or
-  maximised the window. winex11 now remembers the geometry it passed on and the rect it became,
-  and neither requests that rect nor reports it as a change again. A rect that differs from it by
-  a single pixel is a request as before. The exchange also cost clicks, on this branch only: each
-  round cancels a plain mouse capture, and one between the arrival of a button release and the
-  moment the thread read it took the capture from the pressed button. win32u now keeps the
-  capture until the thread has read the release. Measured with
-  `projects/maximized-dpi-fight-45` (KWin 6.7.5, Xwayland 24.1.14, 144 DPI, client area of the
-  maximised window at row 31), `ConfigureNotify` per second with the pointer moving and clicks
-  that arrive: this branch 10042 and 18 of 60 before, 0 and 60 of 60 now, 60 of 60 also with the
-  win32u part alone; unmodified Wine 11.0 3808, 12.0-rc2 80, 60 of 60 clicks each. After a title
-  bar drag, five steps of one unit by the application, maximising and restoring all reach the X
-  window; with unmodified 11.0 and 12.0-rc2 none does. Nothing changes at 96 DPI (issue 742).
-- **winex11**: the window manager is offered no close function (`MWM_FUNC_CLOSE`) while the
-  window's `SC_CLOSE` is grayed, disabled or missing in its system menu or the class carries
-  `CS_NOCLOSE`. That is the test `WM_DELETE_WINDOW` is already discarded under, and the
-  state the caption close button is drawn grayed in on Windows; the hints offered the
-  function for every enabled window, so KWin drew an active close button whose click went
-  nowhere. Qt 6 grays `SC_CLOSE` for a window created without `Qt::WindowCloseButtonHint`:
-  the preferences and view options dialogs of Dorico 6 could not be closed from the title
-  bar, while `Esc` and the dialog's own button worked. The button is now drawn disabled.
-- **winex11**: a tool window (`WS_EX_TOOLWINDOW`) with a full caption gets its frame from
-  the window manager like any other titled window. Since 2007 Wine has left every tool
-  window undecorated and drawn the caption itself, so REAPER's floating FX chain windows,
-  captioned `WS_EX_TOOLWINDOW` popups, showed Wine's own title bar inside the
-  desktop theme. Tool windows without a caption (menus, tooltips, shadows) and windows
-  that draw their own non-client area stay undecorated, and the window keeps its Windows
-  geometry: the smaller tool window caption is what the window manager's frame replaces.
-  Checked in REAPER, Cubase and Ableton Live 12; FL Studio and Fender Studio Pro 8 draw
-  their own frame and are unchanged. Setting `DecorateToolWindows` to `N` under
-  `HKCU\Software\Wine\X11 Driver`, or per application under
-  `HKCU\Software\Wine\AppDefaults\<app.exe>\X11 Driver`, restores the previous behaviour.
-- **winex11**: an ownerless layered popup that never takes the focus (`WS_EX_NOACTIVATE`) and is
-  neither click-through (`WS_EX_TRANSPARENT`) nor topmost is managed by the window manager. Codejock
-  Xtreme Toolkit Pro draws the drop shadow of its frames into such a window (`XTPFrameShadow`,
-  style `0x94000000`, ex style `0x08080080`, WineHQ bug 60187); `is_window_managed()` mapped it
-  override-redirect, so the shadow stayed above every other window and on every virtual desktop,
-  where on Windows it is an ordinary top-level window. The bug's proposed test leaves out
-  `WS_EX_NOACTIVATE` and `WS_EX_TOPMOST` and would also catch the four shadow windows JUCE 8
-  creates around every popup menu and tooltip (ex style `0x00080088`, no `WS_EX_TRANSPARENT`).
-  Measured on Xvfb with kwin_x11 with a reproducer carrying the Codejock styles
-  (`shadow524.c`): override-redirect before, managed after with
-  `_NET_WM_DESKTOP` and skip-taskbar states, below a foreign window that is activated; topmost,
-  click-through, owned and non-`WS_EX_NOACTIVATE` variants and the JUCE 8 menu shadows stay
-  override-redirect. SynthEdit's menus, REAPER with a JUCE 8 plugin editor and FL Studio reach the
-  new branch zero times.
-- **win32u**: a captioned window whose client area reaches into the caption or the borders
-  — an application that draws its own title bar from `WM_NCCALCSIZE` — is shown with its
-  full window rectangle and without a window manager frame (upstream `6cfa941df3f`,
-  Wine 11.20, cherry-picked with its origin; Wine bugs 59877 and 42877). Before, the frame
-  was derived from the standard caption and covered the top of the application's own title
-  bar: a test window that keeps its borders and drops only the caption got decorations
-  `0x7a` and an X window starting 23 px below its client origin; it now gets decorations
-  `0x0` and the whole window. The main windows of FL Studio 2026 (no
-  `WS_CAPTION`), Ableton Live 12 and Cubase 15 (client area inside the frame) keep their
-  frame and geometry unchanged.
-- **win32u**: a captioned window whose client top is not where `DefWindowProc`'s
-  `WM_NCCALCSIZE` put it, or whose client `DefWindowProc` never computed, is shown with its
-  full window rectangle and without a window manager frame as well (vatSys ASD window lost
-  its title bar when maximised, giang17/wine issue 26, issue 534). `DefWindowProc` records
-  the insets it returns from `WM_NCCALCSIZE` in the window, and the visible rect
-  computation compares the client top with that record. Before, the ASD window that
-  `Windows > Air` opens (`WS_OVERLAPPEDWINDOW`, its own 26 px title strip from
-  `WM_NCCALCSIZE`) was undecorated while restored, because its client reaches into the
-  frame; maximised by its own button, the application insets the client by 4/30/4/6, the
-  client lay inside the standard frame, the visible rect shrank to it, the decorations
-  flipped to `0x7a`, KWin put its title bar over the strip and moved the window down, and
-  the application's next `WM_NCCALCSIZE` flipped the hints back with the strip outside
-  the window. Now the decorations stay `0x0` through maximise and restore, the maximised
-  window is the work area ((0,0)-(1920,1080), client (0,26)-(1920,1078)) and the strip
-  stays on screen. A test window with a 30 px strip of its own
-  (`projects/nc-titlebar-test/ncfull.c`) behaves the same at 96 and 120 DPI and in a
-  prefix whose `CaptionHeight` makes the standard inset 30 px too, which a comparison
-  against the standard metrics could not tell apart. Nine standard non-client layouts
-  (plain, client edge, scroll bars, tool window, dialog frame, menu bar, a handler that
-  takes `DefWindowProc`'s answer unchanged, one that adds a band at the bottom) keep
-  `0x7a` and `0x1a` (`stdwin.c`). Unchanged, measured by the `_MOTIF_WM_HINTS` of every
-  mapped window and a `+win` trace: Pianoteq 9, REAPER 7 and its FX window, Ableton Live
-  12 Intro, Nuendo 15 (project window, MixConsole, VST MultiPanner), Power BI Desktop and
-  the NinjaTrader 8 log-in window (both undecorated before), and vatSys's main window and
-  tool windows. The window manager places the maximised undecorated window on the work
-  area, so an application frame that `WM_NCCALCSIZE` keeps at the edge is on screen there
-  (4 px for `ncfull.c`), where Windows keeps it off screen.
-- **dwmapi / win32u**: the sizing border that a window with its own title bar keeps is
-  drawn dark when the application asked for a dark frame.
-  `DwmSetWindowAttribute( DWMWA_USE_IMMERSIVE_DARK_MODE )` (also the value 19 of older
-  Windows 10 builds) was a stub; it now records the request at the window, and `nc_paint()`
-  fills what is left of the frame of a captioned window whose client starts above the
-  caption with the colour of a dark title bar (`#202020`) instead of the light 3D frame.
-  Softube Central 3.1.0 (Electron) drops its caption in `WM_NCCALCSIZE` and keeps a 4 px
-  sizing border on the left, right and bottom; the window has no window manager frame
-  (see the two entries above), so that border was Wine's classic frame and stood out on
-  three sides of a dark window (`D4D0C8 FFFFFF D4D0C8 D4D0C8` from the left edge), with
-  nothing at the top. Chromium takes the request from the Windows app theme: with
-  `AppsUseLightTheme` = 0 under `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
-  Softube Central sets the attribute to 1 and its border is `202020` on all three sides;
-  in a prefix without that value it sets 0 and the border is as before. A test window of
-  that kind (`ncdark.c`): light frame without the attribute, `202020` with it, the light
-  frame again after TRUE and then FALSE; a standard captioned window that sets the
-  attribute keeps its window manager frame (decorations `0x7a`) (issue 786)
-- **winex11**: dragging the caption of a maximised window restores it under the pointer
-  and moves it (vatSys ASD title strip, giang17/wine issue 26, issue 547). The driver
-  refused `SC_MOVE` for every maximised window and `DefWindowProc`'s own move loop returns
-  at once for one, so `WM_NCLBUTTONDOWN` on `HTCAPTION` did nothing; a window with a
-  window manager frame never showed it, because there the frame takes the drag. A move
-  started with the mouse is now passed to the window manager (`_NET_WM_MOVERESIZE`) for a
-  maximised window too; sizing and the keyboard move stay refused. A test window with a
-  30 px strip of its own that answers `HTCAPTION` (`projects/nc-titlebar-test/capdrag.c`,
-  KWin 5.27.11 on X11): before, the window stayed at (0,0)-(1920,1080) through press, ten
-  pointer steps and release; now KWin restores it after the third step to 800x500 with
-  the pointer at the same three quarters of the strip width, the window follows the
-  pointer, and the application sees `WM_ENTERSIZEMOVE`, `SC_RESTORE`, the moves and
-  `WM_EXITSIZEMOVE`. A press and release without a move leaves the window maximised; the
-  drag of the restored window is unchanged. The maximised vatSys ASD window (1920x1080)
-  is restored to 804x478 under the pointer and moved the same way.
-- **win32u**: the menu bar is laid out again when its window gets or loses `WS_CAPTION`
-  (giang17/wine issue 31). The items of a bar are measured through
-  `WM_UAHMEASUREMENUITEM` only for a captioned window, and the layout was kept until the
-  items or the width changed, so a window that dropped `WS_CAPTION` at the same width kept
-  the height its owner had answered. Ableton Live 12 makes its bar 4 px taller that way
-  and goes fullscreen by removing `WS_CAPTION` and `WS_THICKFRAME` and placing the window
-  19 px above the monitor; from a maximised window the bar keeps its width, the client
-  area started 4 px below the monitor's top, Live took 4 px off the window height again
-  and again, and the fullscreen request was dropped. Measured with
-  `projects/menubar-uah-caption-test/uahcaption.exe`: the bar is 18 px instead of 22 after
-  the styles are dropped at the same width. Live 12.4.5, KWin 5.27 on X11, F11 from the
-  maximised window: `_NET_WM_STATE_FULLSCREEN` at 1920x1080, before no fullscreen state.
-  Since the backport of upstream's `b94b54c62b7` (Wine 11.22) the bar is laid out at every
-  `get_menu_bar_height()` call, which covers this case without a condition of its own; the
-  test window and Live give the same result.
-- **win32u / user32**: a visible top-level window that loses both `WS_CAPTION` and
-  `WS_THICKFRAME` through `SetWindowLong()`, or gets one of them again, is posted
-  `WM_DWMNCRENDERINGCHANGED` (wParam: has a frame), and when the message is dispatched its
-  frame is computed again (`SetWindowPos()` with `SWP_FRAMECHANGED`, no size, move,
-  Z-order or activation), as on Windows 10, where that also happens when the window
-  procedure does not pass the message to `DefWindowProc` (giang17/wine issue 31).
-  Ableton Live 12 relies on it on the way back from fullscreen to a maximised window: it
-  sets the two styles again and calls `SetWindowPlacement()` with `SW_SHOWMAXIMIZED`,
-  which does nothing for a window that is maximised already, so the client area stayed
-  where the uncaptioned window had it and the window came back undecorated at the size of
-  the monitor. Measured on Windows 10 22H2 and here with
-  `projects/maxstyle-roundtrip-test/maxstyle.exe` (the sequence of Live on a maximised
-  window with a menu bar, the three variants `SetWindowPlacement()`, `ShowWindow()` and no
-  call; which style changes post the message): after the message loop the client area is
-  that of the maximised window again on both. Live 12.4.5, KWin 5.27 on X11, F11 twice
-  from the maximised window: fullscreen, then maximised with its frame at 1920x1045+0+35.
-  Not done: Windows also posts the message when a window is first shown, and it does not
-  compute the frame for a `WS_POPUP` window that got a caption.
-- **winex11**: with several monitors, each side of `_NET_WORKAREA` is applied to the
-  monitor whose edge is nearest to it instead of to every monitor (giang17/wine issue 26,
-  issue 546). `_NET_WORKAREA` is one rectangle for the whole X screen; KWin sets only that
-  and not `_GTK_WORKAREAS_D0`, and `get_work_area()` intersected it with each monitor, so
-  a panel at the bottom of a low monitor cut the work area of a taller monitor beside it
-  at the same height. A window the application maximises (`ShowWindow(SW_MAXIMIZE)`, a
-  maximise button it draws itself) is sized from `rcWork`, so it first stopped there and
-  reached the monitor's bottom only when the window manager placed it. A side of the
-  rectangle that lies inside several monitors now belongs to the monitor that a panel
-  explains with the least thickness; monitors at the same distance are all cut as
-  before, a single monitor and a window manager with `_GTK_WORKAREAS_D0` are unchanged.
-  The panels' `_NET_WM_STRUT_PARTIAL` cannot give the answer: Plasma 5.27 on X11 sets a
-  strut of zeros for a panel whose edge is not the edge of the X screen, and under a
-  Wayland session the panels are no X windows. Measured with
-  `projects/workarea-546/workarea.exe` (`GetMonitorInfo`, window rectangle after
-  `SW_MAXIMIZE`) on Xwayland with two outputs of 1024x600 and 1024x800 side by side and
-  `_NET_WORKAREA` set by hand: for `0,0,2048,560` the second monitor's work area ends at
-  800 instead of 560 and the maximised window at 804 instead of 564, the first monitor
-  keeps 560; a panel at the bottom or right of the second monitor, at the left of the
-  first and at the top of both give the expected work areas; one monitor with a 44 px
-  panel keeps 1036. A monitor with a panel of its own that another monitor's panel hides
-  in the single rectangle gets its whole area.
-- **win32u / winex11**: a top-level window the window manager raised on its own (a click
-  under X11) is brought to the top of the win32 Z-order as well, as Windows does on
-  activation, and the win32 order that results is applied back to the X stacking. An
-  application may keep another of its windows above the activated one from
-  `WM_WINDOWPOSCHANGING` — Cubase 15 implements *Always on Top* for its tool windows that
-  way (the Audio Performance monitor carries neither `WS_EX_TOPMOST` nor an owner) — and
-  Wine then saw no Z-order change at all: `set_active_window` never touched the Z-order,
-  so the project window already sat below the monitor in win32 terms while KWin had just
-  raised it over the monitor. `winex11` had no way to express a sibling-relative order
-  either: `XConfigureWindow` with `CWSibling` is refused with `BadMatch` under a
-  reparenting window manager, and a pure raise is dropped for managed windows (upstream
-  `69e3a51b3dc`). The driver now sends the EWMH `_NET_RESTACK_WINDOW` message for a
-  window the win32 order puts below a visible sibling, on every Z-order change and, flagged
-  by win32u, after a window-manager raise; a change of `_NET_CLIENT_LIST_STACKING` is
-  checked for the active window too, since a click on the frame never reaches Wine.
-  Verified with Cubase's monitor against clicks into the inactive and the active project
-  window, the monitor and the KWin title bar (12/12 keep the monitor above); the user32
-  window tests are unchanged. With the project window in KWin fullscreen that was not
-  enough: KWin stacks the active fullscreen window in a layer of its own, which no
-  `_NET_RESTACK_WINDOW` request crosses. While the win32 order keeps an ownerless, visible
-  tool window of the same process directly above a managed window, `winex11` therefore also
-  makes it transient for that window (`WM_TRANSIENT_FOR`), which KWin carries into the
-  fullscreen layer, and drops the hint again when the order changes or the window is hidden
-  or destroyed; a tool window has no taskbar entry to lose, and KWin minimises it together
-  with its main window. Measured with `scripts/repro-432-fullscreen-ontop.sh` (workspace) on
-  KWin X11: above the active fullscreen main window in 0 of 4 steps before, 6 of 6 after;
-  confirmed by the user in Cubase Pro 15.0.30. Cubase hides the monitor itself while another
-  application is active and shows it again on the next click into a Cubase window. On a
-  single monitor, with a fullscreen window that is not maximized as well (Wine clips the
-  cursor only to such a window, `clip_fullscreen_window()` skips maximized windows with a
-  caption; Cubase's project window maximized and then put in fullscreen is not clipped), a
-  tool window kept above stayed visible but could not be clicked: the Expose rectangles
-  of a window growing to fullscreen include the area beneath the tool window, and
-  `X11DRV_Expose()` passed them to `update_window_zorder`, which moved the fullscreen window
-  above the tool window in the win32 order while X kept the opposite. With the cursor
-  clipped to the fullscreen window (its monitor is the whole virtual screen), every click
-  arrives at the clip window and win32 hit-testing picks the target, so the clicks went to
-  the fullscreen window. An Expose beneath the window's transient tool window no longer
-  changes the win32 order (same repro on one 1920x1080 screen: 0 of 3 clicks reach the
-  tool window before, 3 of 3 after; issue 570).
-- **win32u / winex11**: the Z-order resync after a window-manager raise no longer counts a
-  window's own owned popups as predecessors. `sync_zorder_after_wm_raise()` looked for the
-  first visible window above the clicked top-level and, if there was one, requested
-  `HWND_TOP` with `SWP_WINE_ZORDER_SYNC`; an owned popup above its owner is the normal
-  win32 order (`swp_owner_popups()` puts it back there on every Z-order change of the
-  owner), so the request changed nothing in win32 and still made the driver send
-  `_NET_RESTACK_WINDOW(Below, popup)` to the window manager — on every click, as long as one
-  visible owned popup sat above the main window. vatSys (giang17/wine issue 21, 32-bit
-  WinForms, the map drawn with Direct2D) flickered on nearly every map click once one of its
-  owned forms (Jurisdiction, Error Window, the OzStrips form) had ended up above the main
-  window; in the clean launches all of them sat below it. The window manager keeps owned
-  windows above their owner anyway (`WM_TRANSIENT_FOR`, set by winex11 for owned windows).
-  The predecessor walk in win32u and the two in winex11 (`sync_window_position()` for the
-  sibling of a managed window, `net_client_list_stacking_notify()`) now skip windows owned by
-  the window, directly or through the owner chain; an unmanaged window still counts them for
-  "top", since it must not be raised over its own popups, and ownerless predecessors keep the
-  behaviour of the entry above. Measured with `scripts/repro-517-owned-popup-resync.c` (main
-  window with a child, 8 clicks into the child on `:99` with kwin_x11): one owned popup above
-  the main window — resync and `_NET_RESTACK_WINDOW` on 8 of 8 clicks before, 0 of 8 after,
-  the popup stays above in `_NET_CLIENT_LIST_STACKING`; the Cubase pattern (ownerless tool
-  window held above from `WM_WINDOWPOSCHANGING`) — 8 resyncs, 15 restack requests and the
-  tool window above after every click, before and after alike; with both windows the restack
-  now names the tool window instead of the popup. The reporter's build with the equivalent
-  win32u change: 0 resyncs in 26 map clicks against 9 of 13 before, no flicker. user32 `win`
-  tests: the same five failures before and after.
-  A click into a child of the active window (the map, not the main window itself) went
-  through the `WM_MOUSEACTIVATE` branch of `process_mouse_message()` and resynced as an
-  activation, i.e. with `SetWindowPos(HWND_TOP)`, although the window was active before the
-  click and Windows leaves the Z-order alone. Once owned `WS_EX_APPWINDOW` windows counted as
-  predecessors (group transients, entry below), every plain map click in vatSys moved the main
-  window to the top, `swp_owner_popups()` lifted the owned windows back above it, and the map
-  was erased and repainted in full — the map flicker the reporter still saw on Plasma 6.7.5
-  under XWayland with no change of the X stacking (giang17/wine issue 29). Such a click now
-  takes the path of a click into the window itself and only re-applies the win32 place.
-  Measured with `projects/appwindow-taskbar-test/childclick.c` (main window with a child map,
-  two owned `WS_EX_APPWINDOW` windows over it, five clicks into the map on `:99` with
-  kwin_x11): `WM_WINDOWPOSCHANGING` to the main window, `WM_ERASEBKGND` and full-size
-  `WM_PAINT` to the map 5/5/5 before, 0/0/0 after, also with the map focusing itself on
-  `WM_MOUSEMOVE` as vatSys does — the same messages as Windows 10 19045 in the reference VM
-  (`selfclick`: `WM_MOUSEACTIVATE` to the map and the main window, `WM_LBUTTONDOWN`, no
-  Z-order or paint message); vatSys map clicks resync as "already active" (3 of 3); the
-  Cubase pattern of `repro-517` (`tool`, `both`) keeps the tool window above after 8 of 8
-  clicks. user32 `msg` tests: identical failure lines; `win`: no new failure.
-  The re-application itself no longer touches the win32 Z-order either: it passed the nearest
-  *visible* predecessor as insert-after, and with windows that are never shown between that
-  predecessor and the main window (vatSys owns several, between its ATIS window and the main
-  window) the call moved the main window above them, ran `swp_owner_popups()` and invalidated
-  the whole window on every map click — the full map repaint the reporter still measured on
-  Plasma 6.7.5 after the change above, found and analysed by the reporter. It now passes
-  `SWP_NOZORDER`; the driver works the X sibling out of the win32 order anyway. `childclick.c`
-  with three never-shown owned windows (`hidden`): `WM_WINDOWPOSCHANGED`, `WM_ERASEBKGND` and
-  full `WM_PAINT` 5/5/5 before, 0/0/0 after, one restack request per click before and after;
-  Windows 10 19045 sends none of them with the same Z-order. vatSys map clicks: no
-  `swp_owner_popups()`, no post-move invalidation; `repro-517` keeps the owned and the tool
-  window above after 8 of 8 clicks.
-- **winex11**: a click into the main window no longer drops it behind windows of other
-  applications. The resync of the entries above asked the window manager to put the raised
-  window *below* its win32 predecessor (`_NET_RESTACK_WINDOW`, `Below`). KWin applies that to
-  an internal order in which the predecessor still has the place where it was last raised
-  itself, whatever is shown because of a transient relation, so the main window landed there,
-  behind everything that had come to the front since (vatSys with its VSCS window open and a
-  terminal behind it, giang17/wine issue 41; not limited to Wayland). `raise_predecessors()` raises
-  the windows of the same process that win32 has above the active window instead, only when
-  `_NET_CLIENT_LIST_STACKING` shows one of them below it, only once X and win32 agree on the
-  active window, and once per user input. Windows that are transient for the main window —
-  owned ones, and the tool window directly above it from the fullscreen case — need no
-  request at all. A raise without a sibling is used because KWin 5.27 drops a window to the
-  bottom when it is asked to put it above the window it is directly above already. A Z-order
-  the application sets between its other windows keeps the `Below` request. Measured on `:99`
-  with kwin_x11 5.27.11 and a window of another application over the main window
-  (`projects/appwindow-taskbar-test`): two owned `WS_EX_APPWINDOW` windows (`run-foreign.sh`) — the
-  clicked main window behind the foreign window after 5 of 5 clicks before, in front after 5
-  of 5 now, as with unmodified Wine, and no request instead of one per click; two main windows
-  and two tool windows the application keeps above them (`run-twomains.sh`, the Cubase
-  pattern) — wrong after 9 of 9 clicks before, right after 9 of 9 now. `repro-517`,
-  `repro-432` with and without fullscreen, `childclick` and `latemain` keep their order; user32
-  `win` and `msg` tests without a new failure. vatSys on a desktop with two monitors: five
-  clicks into the map of the active main window put it behind the foreign window before, none
-  of them does now; Cubase 15 keeps its Audio Performance monitor above the project window
-  and the MixConsole (issue 736)
-- **winex11**: a window no longer drops behind the main window of its application when it is raised
-  while a menu is open. In the standalone applications of KORG M1 Le and MS-20 (JUCE 5.4.7) a
-  click into a combo box of the *Audio Settings* window put that window behind the main window,
-  and only the drop-down list stayed visible. JUCE raises the window with
-  `SetWindowPos(HWND_TOP)` while it shows the topmost list and its four shadow windows, and
-  the driver passed the resulting place on as `_NET_RESTACK_WINDOW`, `Below` a shadow window.
-  The window manager does not manage that window (override-redirect); KWin does not find it among
-  its clients and lowers the window behind the others of the application instead
-  (`X11Window::restackWindow()`, kwin 5.27 and 6.7). `get_visible_predecessor()` in winex11 now
-  passes over windows the window manager does not manage, also those of another process, and
-  nothing is requested when no other window is above. Measured on `:99` with kwin_x11 5.27.11:
-  the window in front after 0 of 4 clicks before and 4 of 4 now, with the popup in the same and
-  in another process (`projects/popup-restack-816` in the workspace); M1 Le and MS-20 keep *Audio Settings*
-  in front with each of its four combo boxes open (issue 816)
-- **winex11**: an owned popup that is an ordinary application window — neither topmost nor a
-  tool window, not layered, click-through or `WS_EX_NOACTIVATE` — is managed by the window
-  manager even when it is shown without activation. Before, such a popup without caption,
-  frame, system menu or `WS_EX_APPWINDOW` was override-redirect, and KWin draws override-redirect
-  windows in a layer above every managed window, whatever their X stacking order
-  (`Workspace::updateXStackingOrder()`, kwin 5.27 and 6.7): Fender Studio Pro 8's save query on
-  quit (`#32770`, `WS_EX_TOPMOST`) opened below its video player and plug-in windows
-  (`CCLShadowWindowClass`, style `0x9e000000`, ex style `0`), and the application looked frozen
-  until the video player was closed (issue 568). The styles of all top-level windows were
-  recorded while Studio Pro 8, REAPER with a JUCE 8 plug-in, Ableton Live 12 and FL Studio were
-  operated (`scripts/window-style-census.sh`): every menu, tooltip, drop-down list, drag image
-  and framework popup carries at least one of these extended styles — Win32 menus and tooltips
-  `WS_EX_TOPMOST`, JUCE menus and WebView2 popups `WS_EX_TOOLWINDOW`, Studio Pro's small CCL
-  popups `WS_EX_LAYERED`, Live's popups `WS_EX_NOACTIVATE` — and stays override-redirect; FL
-  Studio's browser, channel rack and settings windows match the rule and were managed in the
-  recording already. Measured with `scripts/repro-568-unmanaged-stacking.sh` (an owned popup
-  shown without activation, a topmost captioned window over it, then destroyed; `:99` with
-  kwin_x11): the popup is managed and lies between the main window and the topmost window in
-  `_NET_CLIENT_LIST_STACKING` in 3 of 3 runs, and above the main window once the topmost window
-  is gone. In Studio Pro 8 the query shows above the video player and the plug-in window, and
-  Studio Pro, REAPER, Live 12 and FL Studio worked with their menus, drop-downs and tooltips
-  and quit cleanly (user check). user32 `win`, `input` and `msg` tests: no new failure (two
-  mouse-input failures in `win` and eight hotkey failures in `msg` came and went between runs
-  of the previous build as well). An earlier attempt that restacked the override-redirect
-  windows below the frames in X changed nothing on screen under KWin and is reverted
-  (`a8d19f0bb18`). Wine's own popup menus (class `#32768`) are excluded from the rule: they
-  are created as owned `WS_POPUP` with ex style `0` and get `WS_EX_TOPMOST` only when shown,
-  while `create_whole_window()` decides at creation — the census above saw them after they were
-  shown. Managed, a click on a menu item let KWin activate the menu window, the owner lost the
-  activation and the menu closed before the item was chosen: in REAPER on Plasma Wayland the
-  menu bar and right-click menus opened, but no item could be clicked, while shortcuts worked
-  (issue 629). With the class excluded, menu items work again in REAPER (user check, Plasma
-  Wayland)
-- **winex11**: a captionless popup with a system menu that is a tool window and is shown without
-  activation is no longer managed by the window manager, unless it is layered, click-through and
-  not topmost. JUCE up to 8.0.1 gives every window without a title bar `WS_POPUP | WS_SYSMENU`
-  and shows it with `SW_SHOWNA`; its popup menus (ex style `0x80`, topmost only later) and the
-  shadow strips around them were managed because of the system menu. With focus follows mouse
-  KWin focused a menu as the pointer entered it and then the window the pointer left it for, and
-  JUCE closes a menu once the focus is on a window that is not its own: a plug-in menu in a host
-  frame closed as soon as the pointer moved over it and back. Measured with a JUCE 7.0.9 test app
-  that embeds its editor in a plain Win32 frame (`:99`, kwin_x11, focus follows mouse): the menu
-  stays open in 4 of 20 rounds before and 20 of 20 after; with click to focus, and without the
-  frame, 20 of 20 before and after. The shadow strips JUCE keeps around a main window are tool
-  windows with a system menu too (ex style `0x800a0`, layered, click-through, not topmost) and
-  stay managed: Mosen333/wine `134d557f1c2` and `bf709f42fec` (Martin Osenkov), which this change
-  follows, made them override-redirect as well, and Dexed's shadow strips then stayed on screen on
-  another virtual desktop. The decision is taken when the window is created and on every
-  `SetWindowPos()` before it is shown, so `WS_EX_TOPMOST` cannot tell a JUCE menu from a
-  shadow; the shadows around a menu are decided again when their X window is created anew for
-  per-pixel alpha, by then topmost. In a recorded working session (Cubase 15, FL Studio, REAPER,
-  Studio Pro 8, Live 12 and five other applications, 240 windows) the only windows the rule
-  changes are the menus and menu shadows of a JUCE plug-in in FL Studio; Cubase's Audio
-  Performance monitor (issue 431) has no system menu (issue 769)
-- **win32u**: the palette messages of an activation are sent only on a palettized display.
-  `set_active_window()` sent `WM_QUERYNEWPALETTE` to every newly active window and, when the
-  window answered, broadcast `WM_PALETTEISCHANGING`. Wine's own user32 message tests, which
-  also run on Windows, never require the message: `dlls/user32/tests/msg.c` lists
-  `WM_QUERYNEWPALETTE` 35 times, 33 times as `optional` and twice as `wine_only`, and two of the
-  optional entries carry the note that the message should not be sent. Both messages serve the
-  realization of a logical palette, which only a palettized display has. WinForms answers
-  the message in `Control.WmQueryNewPalette` with `Invalidate(true)`, so under Wine every
-  activation erased and repainted the whole window with its children. vatSys (giang17/wine
-  issue 21) calls `SetFocus` on its map child on every `WM_MOUSEMOVE`; each time the pointer
-  came back onto the map from a popup the main window was activated and the Direct2D map
-  flickered. `is_palette_display()` now checks `RASTERCAPS` of the display DC once per process
-  (winex11 reports `RC_PALETTE` only for a palettized visual) and both messages are skipped
-  otherwise. Measured on a TrueColor display, 11 activations alternating between two windows:
-  11 `WM_QUERYNEWPALETTE` before, 0 after. user32 `msg` tests: the same failure lines before
-  and after; the `test_msg_setpos` steps that expect `WM_ACTIVATEAPP` where Wine sent
-  `WM_QUERYNEWPALETTE` now pass inside their `todo_wine` blocks (9 steps).
-- **win32u / winex11 / wineserver**: owned `WS_EX_APPWINDOW` windows get their own taskbar
-  entry, and owned windows follow their owner as on Windows. vatSys (giang17/wine issue 29)
-  owns its strip windows and VSCS and gives them `WS_EX_APPWINDOW`; on Windows each has a
-  taskbar button, under KDE none had one, because winex11 set `WM_TRANSIENT_FOR` to the owner
-  and task managers never list a transient window. winex11 now makes such windows transient
-  for the root window — a group transient (NETWM 7.3) — with the owner as group leader: KWin
-  keeps a group transient above every window of its group mapped before it, so the owner
-  never comes above them, and task managers list it (Plasma 5 X11 model
-  `xwindowtasksmodel.cpp:224` skips only transients for a known non-root window; the Plasma 6
-  Wayland model takes KWin's parent window, which a group transient does not have). The first
-  version of this change (issue 531) left the windows without any transient hint and had the
-  driver restack the owner after every raise; under KWin on Wayland each of those corrections
-  was a visible frame — the map click flicker of issue 517 came back — and an owner the
-  application activated during a move of an owned window (vatSys focuses its map on
-  `WM_MOUSEMOVE`) stayed above that window for good (giang17/wine issue 29, issue 538).
-  Measured with `projects/appwindow-taskbar-test/run-538.sh` on kwin_x11: with the group
-  transient the owned windows lie above the owner from the first map, and the driver's
-  stacking corrections after clicks and activations of the owner drop from 13 to 0 for
-  `tbtest` and from 11 to 0 for vatSys. Known cost of the group transient: KWin also keeps
-  it above the owned windows mapped before it, so an older owned window cannot be raised
-  above a younger one (vatSys VSCS, mapped before the strips, stays below them where they
-  overlap; the order changes with the map order after a minimise and restore). Taking the
-  owner's transient relation away in issue 531 also exposed where Wine's own owner Z-order
-  differed from
-  Windows 10 (measured with `projects/appwindow-taskbar-test/ownerz.c` in the reference VM):
-  `SetWindowPos(owner, HWND_TOP)` and showing the owner now lift all its owned windows above
-  it, also those below it because the owner was set with `GWLP_HWNDPARENT` after creation;
-  `ShowWindow` minimising the owner sends `WM_SHOWWINDOW(SW_PARENTCLOSING)` to its owned
-  windows and leaving the minimised state `SW_PARENTOPENING`, so they hide and come back with
-  it; `SW_HIDE` keeps the Z-order place of a top-level window that is neither active nor an
-  owner. On the X side the driver restacks such a window below its win32 predecessor after
-  the map (KWin stacks a window mapped without activation below the active one) and the owner
-  below it, and repeats the stacking check once the window manager confirms an activation;
-  the server's expose heuristic no longer moves a window above a window it owns, nor above a
-  same-owner `WS_EX_APPWINDOW` sibling. Measured: `ownerz` order, visibility and messages
-  identical to Windows 10 under kwin_x11 (and under the null driver on the 11.20 experiment);
-  vatSys with six taskbar entries, the strips and VSCS above the map after activation,
-  minimise and restore. user32 tests on the 11.20 experiment with the same changes: `win` no
-  new failure and five `todo_wine` checks succeeding, `msg` identical failure lines.
-  Smoke-tested on the desktop with Ableton Live 12, the KM88 Editor, FL Studio 2026 and
-  Cubase 15 (its tool windows are ownerless and unaffected).
-  A group transient is related only to the group members the window manager managed before
-  it (KWin `X11Window::checkGroup()`, the same in 5.27 and 6.7): an owned window shown before
-  its owner — vatSys shows VSCS and ATIS behind its splash screen and the main window after
-  it — stayed unrelated to the owner, and KWin raised the main window above those two on
-  every click and activation while OzStrips, shown later, stayed above (giang17/wine issue
-  29, issue 548). Such a window now takes the owner as `WM_HINTS` group leader only while
-  the owner is visible, and showing or hiding the owner rebuilds the hints of the owned
-  windows mapped before it, so KWin regroups them behind the owner and keeps them above it
-  from then on. Measured with `latemain.c` (owner shown 2 s after two owned windows) on
-  kwin_x11: the owner lies below them from the first snapshot and the driver's corrections
-  over five click rounds drop from 8 to 0; vatSys's main window, shown after VSCS and the
-  strip windows, is never above them after the start over map clicks and activations
-  (`run-vatsys-clicks.sh`, `xprop -spy`), where before every click raised and lowered it.
-  UTAU 0.4.19 has the same pattern with a 1x1 owner that skips the taskbar (KDE bug 514758):
-  its project window now has `WM_TRANSIENT_FOR` set to the root window and its own taskbar
-  entry, which stays while it is minimised (Plasma 5.27.12 on X11).
-- **Owned windows after their owner is hidden and shown again (winex11)**: an owned window
-  without `WS_EX_APPWINDOW` is transient for its owner (`WM_TRANSIENT_FOR`). When the owner
-  was hidden and shown again KWin did not take the relation up again, although the property
-  still named the owner's window, and raised the activated owner above the windows it owns —
-  the same for a window owned by a dialog after the dialog was hidden and shown. Writing the
-  property again with the same value changed nothing. The driver now removes
-  `WM_TRANSIENT_FOR` from the mapped windows a window owns when it is hidden and rebuilds
-  their hints when it is shown, as it does for the window group of owned `WS_EX_APPWINDOW`
-  windows. Nothing changes for a window whose owner was never shown or is on another thread.
-  Measured with `scripts/repro-508-owned-toplevels.sh --driver x11` from KWin's window list
-  (KWin 5.27, Plasma Wayland session through Xwayland): 4 of 22 checks failed before, none
-  now, also with the main window maximized; on kwin_x11 (stacking from
-  `_NET_CLIENT_LIST_STACKING`) 2 of 9 before, none now (issue 588). A window that loses its
-  owner at run time (`SetWindowLongPtr(GWLP_HWNDPARENT, 0)` and a frame change) no longer
-  keeps `WM_TRANSIENT_FOR`: KWin listed the former owner as its parent, now none; the
-  relation the driver itself gives an ownerless tool window is kept (issue 589)
-- **winex11**: a window shown without activation no longer flashes in the taskbar. KWin marks
-  every normal window it does not activate on map with `_NET_WM_STATE_DEMANDS_ATTENTION`;
-  Windows flashes a taskbar button only on `FlashWindowEx()` or when another process keeps the
-  foreground. The driver now removes the state once per map when the map did not ask for
-  activation or the foreground belongs to the same process, unless `FlashWindowEx()` set it.
-  vatSys's strip windows and VSCS came up flashing on every start.
-- **winex11**: a window with an area that is mapped without activation keeps the hint not to
-  focus it (`_NET_WM_USER_TIME` 0), as upstream sets it. The fork leaves the hint out so that FL
-  Studio comes to the front when it starts, and it did so for every managed window with a caption
-  and without an owner while another window of the process held the foreground. KWin then gave such a window
-  the focus: a top-level window that a second thread showed with `SW_SHOWNOACTIVATE` took the
-  foreground from the main window of the process, which keeps it on Windows 10 and in Wine 11.0
-  and 12.0-rc2. The exception now covers only a window without an area, the 0x0
-  `TApplication` window of a Delphi application, mapped while the main form holds the
-  foreground. FL Studio 2026 comes to the front over a window that had the focus as before (on
-  `:99` with kwin_x11), and without the exception it stays behind it. Of the 51 scenarios of
-  `attach3` (calls in four threads against Windows 10) 32 are as on Windows, 27 before; the
-  other 19 first differ in a `SetActiveWindow()` step. `msg.c:5690` of the user32 `msg` test, an
-  overlapped window shown with `SWP_SHOWWINDOW`, failed in every run and passes now (issue 773)
-- **winex11**: a full-screen popup of the application in the foreground that is shown without
-  activation leaves the activation with the main window. `window_set_wm_state()` requested the
-  activation for every full-screen window it mapped, whatever the application asked for, so a menu
-  drawn in a window of the size of the screen deactivated its owner. A popup with an owner, or
-  one with `WS_EX_TOOLWINDOW` or `WS_EX_NOACTIVATE`, is now left out while a window of its process
-  holds the foreground; the ownerless full-screen window of a game is activated as before.
-  Test program with nine cases on `:99` with kwin_x11 against Windows 10: the owner kept the
-  activation in none of the five cases with such a popup before and in all five after, and the popup
-  is on top; the two controls are unchanged, and the two ownerless cases still differ from Windows on
-  purpose. user32 `win`, `input` and `msg` have no new failure. The report comes from
-  dguedry/vstenv (Komplete Kontrol 2.9.6, menus closing at once), not reproduced with it:
-  version 3.5.5 asks for the activation itself (issue 752)
-- **win32u**: `GetGlyphOutline()` with a matrix that mirrors or turns the glyph no longer depends on the FreeType
-  version (backport of upstream merge request 13024, Paul Gofman, not merged yet). A negative value of the matrix
-  was passed on without its sign in the upper 32 bits, -1.0 became +65535.0. FreeType 2.13.2 ignores those bits,
-  2.15.0 does not: with it 140 of 160 cases (`projects/glyph-outline-mirror-812`: eight matrices, five formats, two
-  sizes) were wrong, black boxes up to 1.9 million pixels high and empty bitmaps, now none, as on Windows 10.
-  WineHQ bug 61115 reports long spikes instead of text in Sure Cuts A Lot 6 Pro and Easy Cut Studio 6 (not
-  checked here). `gdi32_test font`: 0 failures with both versions (issue 812)
-- **win32u**: `GetTextMetrics()` no longer ends the process for a font whose size rounds down to 0
-  pixels per em when it is created with a width of its own. The check for a too large width
-  divided by the text height, which is 0 for Emmentaler-Brace, a music notation font with a cell 24 times
-  as high as its em, at an `lfHeight` from 1 to 11. Windows 10 returns the height 0 too; height, ascent and
-  descent are the same in 108 of 108 combinations of height and width. The comctl32 `status` test,
-  which asks for every installed font in small sizes, ended there and passes now (issue 745)
-- **rstrtmgr**: the Restart Manager works. All its functions were stubs that returned success, so an installer
-  was told that nobody uses its files, and an update of a program whose DLL another process had
-  loaded ended with "DeleteFile failed; code 5": the updater of FL Cloud Plugins while FL Studio runs.
-  `RmGetList()` names the processes that have a file open or loaded, `RmShutdown()` asks them with
-  `WM_QUERYENDSESSION`, `WM_ENDSESSION` and `WM_CLOSE` and gives them 30 s, `RmRestart()` starts the ones that called
-  `RegisterApplicationRestart()`, which keeps its command line now. Measured against Windows 10: of
-  15 cases with a process that uses a file, all but one have the same return values, list entries and
-  messages (a console program ends with exit code 0 instead of 0xC000013A), from 32-bit and
-  64-bit callers; of a process with eight kinds of windows the same ones are asked and closed. That updater
-  (Inno Setup 6.7.1) shows the page with the application, closes it, replaces the DLL and restarts it as
-  on Windows. FL Studio itself refuses to be closed that way, because hidden helper windows of it answer
-  0; Windows asks hidden windows too. The updater then says so instead of failing on the file. Wine's own
-  processes and services are never listed; services and `RmAddFilter()` are not supported (issue 677)
-- **ntdll, wineserver**: `NtQueryInformationFile()` answers `FileProcessIdsUsingFileInformation`, the processes
-  that have a handle to a file or a view of it (issue 677)
-- **virtdisk, mountmgr.sys**: an ISO image can be attached as a drive. `OpenVirtualDisk()` returned
-  `ERROR_CALL_NOT_IMPLEMENTED`, `AttachVirtualDisk()` and `GetVirtualDiskPhysicalPath()` were stubs.
-  `NTKDaemon.exe` of Native Access mounts the products it downloads as an ISO image with these
-  functions and then looks for the volume whose device has the product name "Virtual DVD-ROM" and the
-  number from `\\.\CDROM<n>`. The image is attached through UDisks2 as a read-only loop device and
-  mounted where removable media go, which the default policy of UDisks2 allows to an active local
-  session without a password; mountmgr creates a CD drive for it that reports the vendor, product and
-  bus type of Windows 10. An attachment ends with `DetachVirtualDisk()` or when its handle is closed,
-  also by the end of the process (gone within 500 ms after a kill), unless it was attached with
-  `ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME`. Measured against Windows 10 22H2
-  (`projects/virtdisk-iso-735`: the call sequence of the daemon, flags, access masks, error codes, two
-  handles on one image): of 133 result lines 127 are the same, 14 were before; a 32-bit caller gives the
-  same lines, and five runs in a row leave no mount, loop device or drive letter behind. The six that
-  differ: Wine reports 221 instead of 110 as the longest file name of a CDFS volume, fewer volume
-  flags and the archive attribute for its files; `ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST` creates a
-  volume without a drive letter where Windows creates none; and Windows keeps an image from being
-  written to or deleted as long as a handle of its virtual disk is open, Wine as long as it is
-  attached. On `Monark.iso` of Native Instruments (UDF 1.50) the drive has the label and all three
-  files of the image; it is mounted with `unhide`, without which the UDF driver of Linux left out the
-  library package, which the image marks as hidden. `AttachVirtualDisk()` takes 63 to 96 ms here. The
-  `WM_DEVICECHANGE` broadcast for the new drive is sent from the device thread now: a thread that owns a
-  window waited 6.1 s in `AttachVirtualDisk()` for its own window. If the D-Bus system bus cannot be
-  reached, `AttachVirtualDisk()` returns `ERROR_CALL_NOT_IMPLEMENTED`; VHD images are not supported. The
-  virtdisk tests pass on Windows 10 and in the fork. With it come the backports of `b88f5b1a53d` (the
-  bus types after `BusTypeRAID`, Wine 11.2) and `c36a288fb3b` (the name
-  `OPEN_VIRTUAL_DISK_VERSION_UNSPECIFIED`, Wine 11.17). On the 12.0 branch the device of a CD volume
-  opens its Unix device since Wine 11.18, which the user cannot read for a loop device; the device of
-  an attached image opens the image file there, and 126 of the 133 lines are as on Windows
-  (`GetFileType()` of the handle of the virtual disk is 1 instead of 0). The setup of that image, run
-  from the attached drive with `/s`, ends with exit code 100 after 2.1 s and installs the same 392
-  files (64.0 MB) as from the files extracted with 7-Zip; started without the hidden library package it
-  had installed nothing after 301 s. The loop device has autoclear set once it is mounted, so it goes
-  away with the unmount also when Wine ends while an image is attached and the image is unmounted by
-  hand later. An installation through Native Access with daemon 1.33.1, of the product that is
-  delivered as `Native_Browser_Preview_Library.iso` (8.5 GB, UDF): the daemon starts the setup on the
-  attached image 88 ms after the download has ended, the setup ends with exit code 100 after 103 s
-  with 116462 files (8.6 GB) installed, and the image is detached; no mount, loop device or drive
-  letter is left (issue 735)
-- **win32u**: GDI text of an application that leaves the font height at 0 has the size it has on Windows. The
-  default was a cell height of 16 pixels, on Windows it is an em height of 16: Segoe UI came out 16
-  pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
-  10 with ten outline font names, for which 0 gives the metrics of -16, with and without a scaled mapping mode. A
-  height that is less than a pixel after scaling no longer selects that default: at a scale of
-  1/10 text with a height from 1 to 9 was 16 pixels high, on Windows it is 2, now 1. Bitmap fonts are
-  unchanged. gdi32 `font` and `mapping`, gdiplus `font` and `graphics` pass (found with issue 745)
-- **win32u**: a process with a user interface starts in 16 ms instead of 57. Each one opened and parsed all
-  fonts of the host and the prefix, about 1500 files here, and started fontconfig for it, 43 ms every
-  time; it counts where an application starts many processes, such as an installer with a helper per
-  file. Now one process records the font list in shared memory and the others take it over, after they
-  have checked that the font directories, the fontconfig configuration, the registry keys, the locale and the
-  environment are the same; otherwise the fonts are parsed as before. The font list is identical with and without
-  it (trace of all faces, and 8918 lines of a program that enumerates every font), 17 kinds
-  of changes to the fonts within a session are noticed, and gdi32 `font`, gdiplus `font` and dwrite `font`
-  and `layout` give the same results in a new prefix. A font file that is overwritten in place, without a
-  change to its directory, is noticed in the next session only. Nothing is stored on disk;
-  `WINE_FONT_LIST_CACHE=0` turns it off (issue 696)
-- **winex11, win32u**: a minimized window that is restored from the task bar is no longer minimized
-  again when the application calls `SetWindowPos()` before it has handled the restore. The window
-  manager had already mapped the window, but `WS_MINIMIZE` was still set, and the position change
-  asked for the iconic state again. A test program that calls it from posted messages
-  (`projects/wm-restore-688`, KWin) stayed minimized in 11 of 11 runs before and is restored in 12 of
-  12 now; the same messages without the call were never affected. A disabled window stays
-  minimized, as on Windows 10 after Alt+Tab and `SC_RESTORE`; its X window is minimized again too,
-  where it was left on the screen before. user32 `input`, `win` and `msg` have no new failure. The
-  report comes from dguedry/vstenv (Cubase 14 took many clicks to restore), not reproduced with
-  Cubase (issue 688)
-- **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
-  windows they render to no longer changes the caller's last error. In a process that never
-  set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
-  as the last error of the user32 call that led there: `EnableWindow( hwnd, FALSE )` returned
-  with error 2 (its `WS_DISABLED` change re-sends the window manager hints, which ask for
-  `__wine_dcomp_popup_parent`), and the user32 `win` test failed `win.c:3779` in every run.
-  With the change it failed in none of 3 runs, and no line appeared that the fork did not
-  show before (issue 587)
-- **win32u**: the full repaint the fork forces after a window moves or resizes
-  (`RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN`) reaches a child window only when it is moved
-  as part of a layout: inside a `DeferWindowPos` batch, or while another window's position
-  change is still in progress, as when a dialog places its controls from its own resize. A
-  child moved on its own keeps its update region and the copied bits, as on Windows. Reaper's
-  Preferences dialog grown by 240x160 in twelve steps keeps 10 485 stale pixels without the
-  repaint (old frame lines of its group boxes, cut buttons), 8 142 with it inside batches
-  only, and none with the layout rule; SynthEdit 1.5's MDI canvas dragged by its title bar,
-  the case of issue 260, leaves the same 0 and 33 pixels for a full repaint with and without
-  it. The user32 `win` test passes `win.c:10986` (`test_update_region`) in 3 of 3 runs instead
-  of failing in every one, and the `msg` test goes from 115 to 101 failures with no new one
-  (issue 587)
-- **winex11**: a null foreground follows the window manager to a foreign client: the desktop
-  window becomes the foreground. JUCE closes its `WS_EX_TOPMOST` menus only once
-  `GetForegroundWindow()` leaves the process, and with the foreground stuck at NULL the KM88
-  Editor's menus stayed above every other window (issue 85). A report of an X window that no
-  longer exists is ignored: during the user32 `win` test KWin named a destroyed window of the
-  test process right before `None`, the desktop process took the foreground and the test could
-  not take it back (`win.c:3240`, 8 of 14 runs before, 0 of 10 after). A null foreground still
-  follows the focus to `xmessage` (issue 587)
-- **win32u / winex11**: the window manager gets the application's minimum and maximum track
-  size as `PMinSize`/`PMaxSize`. `set_size_hints()` sent them only for windows that are not
-  resizable; a resizable window got position and gravity only, so the window manager shrank it
-  below the `ptMinTrackSize` of `WM_GETMINMAXINFO` during an interactive resize, win32 clamped
-  every step back to the minimum (`DefWindowProc`, `WM_WINDOWPOSCHANGING`) and asked for the
-  clamped size, which the interactive resize overrode — after the release the X window stayed
-  small while win32 kept the minimum, and the edges win32 placed outside the visible window could
-  not be grabbed (vatSys VSCS, 610x318 minimum, X window 430 px wide, giang17/wine issue 21).
-  `get_min_max_info()` now caches the track sizes it obtains in the window structure, and the
-  driver reads them through `NtUserCallHwndParam_GetMinMaxTrack` in raw pixels without sending a
-  message (the hints are updated under the driver's own lock, where application code must not
-  run); `PMinSize` goes out for every resizable window, `PMaxSize` only when the application set a
-  maximum. Measured with `scripts/repro-521-min-track-size.c` (minimum 400x300) on kwin_x11: an
-  interactive corner drag left the X window at 92x41 against win32's 400x300 before (19 `mismatch
-  config` warnings), and at 392x266 — the minimum less the frame — after, no mismatch. A
-  `ptMaxTrackSize` of 32767 or more on both axes counts as no maximum (on one axis it is that
-  limit): Chromium and Electron answer `INT_MAX` instead of leaving the default, mapping that
-  size from the window position left the `int` range, and the maximum came out anywhere down to
-  the minimum — the window manager got minimum = maximum, took `_NET_WM_ACTION_RESIZE` away and
-  kept the window at that size, also when maximizing (Waves COSMOS 17 fixed at 320x500, 1057 of
-  1236 hint requests; the repro with `INT_MAX`: "maximum size: 392 by 2147483642" after a corner
-  drag before, no maximum after, a real maximum of 900x900 still arrives as 892x866; issue 607)
-- **winex11**: `_NET_WM_STATE` requests wait while a state change of the window manager is
-  applied. When the window manager changes a window's state, win32u sends the matching
-  `WM_SYSCOMMAND` and the application may place its window several times on the way: Electron
-  answers `SC_RESTORE` with a `SetWindowPlacement()` to its own remembered normal bounds before
-  the window manager's rect is applied. If those bounds cover a monitor, the intermediate rect
-  asked for `_NET_WM_STATE_FULLSCREEN`; the request was dropped a moment later but the window
-  manager still carried it out, the late answer was taken for a fullscreen the window manager
-  had set on its own, and that state is kept on every maximize. Waves COSMOS 17 (normal bounds
-  saved as the full monitor) ended up fullscreen after a drag on the title bar of its maximized
-  window and could no longer be moved, resized or brought out of fullscreen. The driver now
-  marks the window whose state command win32u is applying, records the desired state only, and
-  sends the result once the thread processes events again; a fullscreen state at or after the
-  serial of a dropped fullscreen request no longer counts as the window manager's own. Measured
-  with COSMOS on kwin_x11 (`scripts/608-cosmos-unmaximize-run.sh` in the workspace): the drag
-  ended in FULLSCREEN without move and resize actions before, as a normal 1280x720 window with
-  both in 3 of 3 runs after; fullscreen set by the window manager on a maximized window and
-  Ableton Live's F11 round trip keep their results (issue 608)
-- **winex11**: a window that the window manager keeps hidden is no longer minimized. mutter
-  (GNOME) hides a decorated X11 window until its frames client, `mutter-x11-frames`, has drawn
-  the frame, and a hidden window gets IconicState; `_NET_WM_STATE_HIDDEN`, which mutter and KWin
-  set for a minimized window, is not set then. winex11 took every IconicState it had not asked
-  for as a minimize and sent `SC_MINIMIZE`. While the frames client is slow, as when it has just
-  been started, that reached the application: in a reported log the Arturia Software Center
-  2.13.0 setup (Inno Setup) answered by hiding its wizard for good, on the first start after
-  login, and the Plugin Alliance installer lost its next dialog (the `msi` entry, issue 762).
-  On a window manager that supports `_NET_WM_STATE_HIDDEN`, an IconicState without it is now
-  left to the window manager, and the driver waits for it to show the window instead of mapping
-  the window again. Measured with GNOME Shell 46 as the X11 window manager and its frames client
-  stopped for 2 s (`projects/wm-iconic-frame-765/run.sh` in the workspace): a test window that
-  hides itself on `SC_MINIMIZE`, as the Inno Setup wizard does, was gone before and is shown
-  without `SC_MINIMIZE` in 3 of 3 runs after; a minimize by mutter or by KWin still reaches the
-  application, and restoring the window after it still works (issue 765)
-- **wineserver**: hit tests and rectangle mapping work at negative screen coordinates when the
-  window's DPI differs from the monitor's. `scale_dpi()` (`server/user.h`) multiplied the
-  signed coordinate by an unsigned DPI, so a negative value wrapped around (−780 at 120 → 96
-  DPI became 35790769) and `is_point_in_window()` missed every window whose point lay left of
-  or above the primary monitor: `WindowFromPoint()` returned NULL, mouse messages went to the
-  desktop thread, and the window got neither `WM_SETCURSOR` nor clicks there. Only a DPI-unaware
-  (or system-aware) window on a winecfg DPI above 96 with a second monitor at negative
-  coordinates reaches the mapping; at 96 DPI `map_dpi_point()` returns before scaling. vatSys
-  maximised on a second monitor whose top is at −144 (giang17/wine issue 26, problem 1): the
-  band from the client top (−95) to y = 0 — the MenuStrip and the top of the map — took no
-  input, so the menus were dead and the pointer kept the map cursor until it left the window at
-  the top. The multiplication is now done in signed 64 bits, the form of upstream merge request
-  12210 (open, Rémi Bernon). Measured with `projects/menuhit-533/menuhit.exe` (DPI-unaware,
-  menu bar, 28 px strip child, map child) at 120 DPI on a nested weston with two Xwayland
-  outputs and the primary on the right, window at x = −1000: before, six pointer positions over
-  menu bar, strip and map all missed (`WindowFromPoint()` NULL, no `WM_MOUSEMOVE`) and a click
-  on the menu bar did nothing; after, `HTMENU`, strip and map hits at the expected logical
-  points and the click opened the popup — the same on 11.0 and 11.20. Positive coordinates
-  were unaffected before and after.
 - **d2d1**: the bitmap methods that use the D3D11 immediate context take the lock of a
   multi-threaded factory as well. Since the device-context lock of issue 511,
   `ID2D1Bitmap::CopyFromMemory()`, `CopyFromBitmap()`/`CopyFromRenderTarget()`, `Map()` and
@@ -3165,6 +1845,1756 @@ This is the recommended branch. What it changes, by subsystem:
   `DrawSpriteBatch()` recording, which needs the sprite batches 11.0 does not have. None of the
   measured applications (Serum 2, EPROM, Current, Studio Pro 8) records command lists; the change is
   preventive (issue 566).
+- **d2d1 / wined3d**: the masks of glyph runs go into a ring buffer that the pixel shader reads,
+  no longer into a texture. Each run used to upload its mask and then draw, and the card waited
+  at every change from an upload to a draw, about 5 us with the NVIDIA driver, wherever in the
+  texture the mask went. The buffer is written with `D3D11_MAP_WRITE_NO_OVERWRITE`, which
+  wined3d serves from mapped memory without a command in between. For that wined3d no longer
+  replaces the buffer object of a buffer with itself after such a map: D3D10 and D3D11 map the
+  whole buffer, so every map invalidated all the views of it, and with that the ring took 28.8 ms
+  per frame. 1420 small text draws into an HWND render target take 7.5 ms per frame for 15.4 ms in
+  a 64-bit process and 11.8 ms for 16.4 ms in a 32-bit one (RTX 2000 Ada, driver 580.196.07).
+  In vatSys a repaint of 20 or 40 flight strips takes about 6.2 ms for 10.3 ms, and scrolling them
+  the same; while the window is resized a repaint takes 22.6 ms for 20.6 ms, with less CPU
+  time of the whole process. Studio Pro 8 and Serum 2 draw little text this way and gain nothing
+  to speak of. Both are identical to the pixel, and so are 120 pictures of text on llvmpipe; the
+  d2d1, ddraw, d3d8, d3d9, d3d10core and d3d11 tests give the same results before and after. On
+  the NVIDIA card single pixels of crowded pictures differ by one step of 255, less than the
+  build before differs from itself with other pictures drawn first.
+  `WINE_D2D_GLYPH_BUFFER=0` brings the texture back (issue 748)
+- **d2d1**: consecutive pieces of text drawn with a solid brush go to the card together.
+  Every glyph run, and with `DrawText()` of single characters every character, was a draw
+  of its own: an upload of its coverage, one of the pixel shader constants (they held the
+  place of the coverage), one of the quad, and about 15 state changes. vatSys draws the
+  labels of its radar tracks one character per `DrawText()`, 390 a frame with 30 tracks,
+  and its main map ran into the limit of the wined3d command stream thread. Runs are now
+  collected until something else is drawn or a clip, layer, target or blend mode changes;
+  their coverage goes up in one piece, each quad carries the place of its coverage and its
+  colour, and one draw shows them all, three for ClearType, one per colour channel. A
+  frame of vatSys with 30 tracks takes 194 draws and 550 buffer maps instead of 556 and
+  1752. With 100 moving tracks on a map of 2892x1945 under Xwayland (RTX 2000 Ada) the map
+  runs at 60 frames per second instead of 34, the command stream thread at 73 % of a core
+  instead of 96 %. 1420 single characters in a 32-bit program take 1.2 ms instead of
+  11.6 ms. Text with a gradient or bitmap brush is drawn run by run as before. A quad lies
+  on the pixel grid and is drawn without edge antialiasing, which had scaled the outermost
+  pixels of a run by a hair less than 1: in 11 of 192 test pictures up to 6 pixels differ,
+  by one step of 255. `WINE_D2D_GLYPH_BATCH=0` switches it off. New test
+  `test_draw_text_order()` (issue 758)
+- **d2d1**: `DrawText()` keeps the text layouts of short texts. Every call made a new
+  DirectWrite layout, about 22 of the 23 us it takes for a single character in a 32-bit
+  process. The factory now keeps up to 512 of them, for texts of up to 32 characters, and
+  finds them by the text, the size of the rectangle and every property of the text format:
+  applications change the alignment of a format between two calls. Formats with a trimming
+  sign, a font fallback or a font collection of the application are left out, and so are the
+  GDI compatible measuring modes. 1420 single characters take 1.5 ms instead of 32.8 ms in a
+  32-bit and 1.2 ms instead of 29.5 ms in a 64-bit process. The thread that draws the main
+  map of vatSys takes 47 to 48 % of a core with 100 moving tracks instead of 77 to 80 %, and
+  25 to 27 % instead of 43 to 45 % with 60. 192 pictures with 2000 texts each, whose formats
+  change all the time, are byte-identical in both architectures.
+  `WINE_D2D_TEXT_LAYOUT_CACHE=0` switches it off. New test `test_draw_text_format_changes()`
+  (issue 758)
+- **d2d1**: a filled geometry realization keeps the antialiased meshes it was drawn with.
+  Every `DrawGeometryRealization()` built the mesh of the fill again, with some twenty
+  working arrays allocated, cleared and freed. vatSys makes one realization per track symbol
+  and draws it for every track and history dot with a transform of its own. A realization
+  keeps up to 512 meshes and finds them by the geometry, both transforms of the draw, the DPI
+  and the size of the target; a process keeps at most 64 MiB of them, a 32-bit process
+  16 MiB. With 100 moving tracks the thread that draws the main map of vatSys takes 35 to
+  39 % of a core instead of 44 to 49 %, with 60 tracks 20 to 23 % instead of 24 to 30 %, and
+  the whole process 149 to 158 % instead of 163 to 179 %. 300 small symbols at places that
+  stay take 2.0 instead of 3.05 ms of the drawing thread per picture in a 32-bit and 1.55
+  instead of 2.05 ms in a 64-bit process. Pictures with 300 and 3000 places, some of them
+  moving, are byte-identical with and without the cache in both architectures.
+  `WINE_D2D_REALIZATION_CACHE=0` switches it off. New test
+  `test_geometry_realization_transforms()` (issue 758)
+
+### DirectComposition, DXGI, Direct3D 11 and WineD3D
+
+- **DComp**: IDCompositionDesktopDevice implementation with a D2D1 bitmap rendering path,
+  dirty-rect clipping and DIB+BitBlt presentation; IDCompositionDevice3/4/5, composition
+  and dynamic textures, D3D11 BeginDraw and surface handle export; rootless visual trees
+  composited onto the target window at ~60 Hz, cross-process targets, backdrop capture;
+  the backdrop under a transparent page is taken from the window only for a target's
+  first composition buffer (where two captures in a row agree) and is final from then on,
+  black after a size change — reading it back before every composite composited the
+  window's own stale pixmap memory and our own earlier frames under the page (FL Studio's
+  Sounds tab started offline: nested old frames after a resize, a ghost of the offline
+  card after a tab switch); when a hosted target moves, the area it leaves is handed back to the host only after a
+  round trip on our X connection, so the host's repaint cannot overtake the blit that is
+  still on its way (a docked WebView2 pane dragged in FL Studio left 3 px strips of the
+  plugin image behind, 30-70 px on a fast drag); the visual tree is serialized against the
+  composite walk: `SetContent()`, `AddVisual()`, `RemoveVisual()`, `RemoveAllVisuals()`, the
+  dynamic texture's `SetTexture()` and the last `Release()` of a visual take a tree lock under
+  which the walk snapshots the leaves with a reference each, and the readback runs outside
+  it — Chromium's compositor thread sets content and commits while the tree timer composites
+  the same target in the window's thread (measured with Ableton Live 12), so the texture a
+  leaf was being read from could be released under the walk, the access violation reported
+  for Power BI Desktop in giang17/wine pull request 24; `SetRoot()` holds a reference on the
+  root visual, which it never did (an application that releases its own reference after
+  `SetRoot()` left the target with a dangling pointer); a `Commit()` from another thread than
+  the window's no longer composites the tree in the caller but posts the composite to the
+  window's thread (`WM_WINE_DCOMP_COMMIT_COMPOSITE`), where the tree timer runs it as well —
+  measured with Ableton Live 12, Chromium's compositor thread entered the composite of a target
+  while the timer pass was still inside it, and both wrote the composition buffer and blitted it;
+  a target's delivery is clipped to what the targets of its process that lie above it in the
+  window tree have on the screen, the order the DWM composes them in — the GDI visible region
+  of the target's DC does not clip a `WS_EX_TRANSPARENT` sibling of an ancestor (for GDI
+  painting that sibling is painted afterwards and covers the lower window again), so the
+  covered targets kept delivering and the last one to deliver won. Power BI Desktop 2.158
+  keeps its five views in five WinForms hosts over each other, all visible and all
+  `WS_EX_TRANSPARENT`, each with a WebView2 inside: the main window showed the views in turns,
+  200–330 ms each, five brightness levels in an 8 s capture; now one, and the four covered
+  targets paint nothing. Nested targets are not ordered here, they are blended into one
+  frame as before; targets of other processes are not seen (`WINE_DCOMP_STACK_CLIP=0`
+  turns it off). The clip is computed at most every 50 ms, but anew for a `WM_PAINT` of a
+  window it takes something away from: with the position the upper window had before,
+  the delivery that answers the `WM_PAINT` left the area just uncovered out, and nothing
+  delivered it again. A Serum 2 under a second one in FL Studio 2026 kept stripes of the
+  plug-in frame after the upper one was dragged away (106299–122811 of 378304 pixels in
+  five drags, none in seven after). Found by Martin Osenkov (Mosen333/wine
+  `261c3c99e48`), whose rule skips the clip where the server clips the upper window itself
+  and so leaves the case of a `WS_EX_TRANSPARENT` one; a composite that finds a swapchain leaf with nothing published is held
+  back for up to 250 ms and the window keeps the frame it shows, as the DWM keeps the last
+  composed frame until the next `Commit()` — Chromium replaces its swapchain on every resize
+  step, and the old one takes the properties wined3d published on its window with it before
+  the new one has presented (5–81 ms per step, median 40), so the composite timer delivered
+  the tree without that leaf: the backdrop alone. Power BI Desktop 2.158 went black over the
+  whole window for one to four frames on resize steps and on every switch between maximized
+  and normal; in colour-marked captures 13 of 15 and 22 of 25 such events covered more than
+  half the window before, 0 of 12 and 0 of 25 after. The strip a growing window gains before
+  Chromium follows still shows the backdrop (`WINE_DCOMP_HOLD_ABSENT_LEAF=0` turns the hold
+  off); `WINE_DCOMP_REFUSE` makes `DCompositionCreateDevice()`, `DCompositionCreateDevice2()`
+  and `DCompositionCreateDevice3()` fail with `E_NOTIMPL` as vanilla Wine does — `1` in every
+  process that sees the variable (child processes inherit it), or a comma-separated list of
+  names, each matched against the executable of the process and against the module that
+  called the function — to check whether an application runs correctly without DComp.
+  `msedgewebview2.exe` keeps DComp in a plug-in host and refuses it in its WebView2 processes;
+  `Serum2.vst3` refuses one plug-in and leaves the others in the same host on DComp. The
+  calling module is the plug-in itself for JUCE 8 and VSTGUI plug-ins and `msedge.dll` for
+  WebView2 (measured); dcomp names it in the log with every device it creates and every one
+  it refuses, so the name to use can be read there. Unlike `WINEDLLOVERRIDES=dcomp=d` the DLL still loads, which the modules that
+  import it statically need to load at all (129 of 186 dcomp users in the test prefix: JUCE 8
+  plug-ins, Steinberg's `graphics2d.dll`, Studio Pro's `cclgui.dll`). Measured with it, the
+  plug-ins in REAPER on Xvfb: Serum 2 (VSTGUI) draws its editor through a plain swapchain,
+  pixel-identical at rest; Cymatics Hotline (JUCE 8, Direct2D) creates its composition
+  swapchain, never presents and stays black. Power BI Desktop 2.158 on an NVIDIA desktop: the
+  WebView2 155 GPU process ends on a breakpoint exception in `msedge.dll` and is restarted five
+  times, the window stays black and in the end no WebView2 process is left — the same as with
+  `dcomp=d`. Per module, REAPER with Serum 2 and a JUCE 8 plug-in open at the same time and
+  `Serum2.vst3` refused: Serum 2 takes the plain swapchain and draws pixel-identical, Cymatics
+  Hotline on Xvfb and EPROM - Memory Rites on the NVIDIA desktop keep their composition swap
+  chain and present as without the variable. Off by default
+- **DComp overlay (`WINE_DCOMP_HUD=1`)**: dcomp writes four lines into the top left corner
+  of the frame it is about to deliver — the path the content took (`surface`, `swapchain`
+  for a swapchain of this dxgi under a tree without root content, `readback foreign` for a
+  swapchain of another dxgi, `texture`), the adapter of the device behind the largest leaf
+  from `IDXGIAdapter::GetDesc()`, the size of the content and of the client area, and the
+  frames built and delivered per second with the mean cost of a texture or swapchain
+  readback. DXVK draws its own HUD into the Vulkan swap image at `Present`; its composition
+  swapchain presents into a hidden window and a DComp surface is never presented at all, so
+  in plug-ins on these paths that HUD has nothing to appear on, whichever device is
+  underneath. The adapter line tells the implementations apart: DXVK reports the Vulkan
+  device, wined3d the name from its card table. Measured in REAPER on an NVIDIA RTX 2000
+  Ada: Serum 2 shows `surface` and `NVIDIA GeForce GTX 470` on the builtin d3d11 and
+  `NVIDIA RTX 2000 Ada Generation` with DXVK set up for `reaper.exe`; Korg Trinity with
+  DXVK shows `readback foreign`, `NVIDIA RTX 2000 Ada Generation` and 6.7–6.9 ms a readback
+  at 1382x806 and 1459x851; EPROM - Memory Rites shows `swapchain` and
+  `NVIDIA GeForce GTX 470` in the same DXVK host, because its page is drawn by the WebView2
+  process, which the per-application override does not cover. Drawn on the composite of a
+  tree without root content and on the present of a surface root. A swapchain root of this
+  dxgi is a window handover that wined3d presents itself; there the lines go out as a layer
+  that wined3d draws into every frame it presents, the path reads `handover` and the last
+  line the presents per second, taken from wined3d's count of the frames it drew the layer
+  into (issue 590). Trinity on the builtin dxgi shows `handover` and 66 presents a second
+  at 1382x806, TruePianos in the 32-bit bridge of FL Studio 2026 `handover` and 5 a second
+  at 1191x540 — an idle plug-in reads 4 or 5, the presents of dxgi's 200 ms timer on the
+  target window. The region delivery below the coverage threshold and the layer route of
+  a tree's leaves have no overlay, nor does a Vulkan swapchain of wined3d. The box covers
+  what is under it and an idle tree is delivered again when the lines change, once a second
+  at most. Off by default; without the variable none of the overlay code runs (three
+  reproducers and `dcomp_test` with 554 tests give the same results as before, and the
+  three plug-ins in REAPER show no overlay)
+- **DComp on a layered top-level without attributes**: a rootless visual tree whose target
+  is a top-level window with `WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP` and no layered
+  attributes is presented with `UpdateLayeredWindow()`, composited over a transparent
+  backdrop and with its per-pixel alpha. Windows shows such a window only through the DWM;
+  winex11 does not map a layered window before it has attributes, so the GDI blit of the
+  rootless path left it unmapped for good (reported for NinjaTrader 8's embedded WebView2
+  chat, WineHQ bug 58921; the chat itself turned out to be a child target of another process
+  and needed the wineserver changes below). The dxgi swapchain bind already gave this window class an opaque
+  `LWA_ALPHA`, but only for a swapchain bound as root content. Measured app-free over 16
+  combinations of top-level/child target, four extended styles and root/rootless content:
+  the two that failed (top-level, layered without attributes, rootless tree) now render,
+  the other 14 are unchanged, and a tree covering half the window leaves exactly the
+  uncovered half transparent
+- **DComp leaves in the presented frame**: a visual tree that covers only a sliver of its
+  window — a transport playhead, a selection rectangle — used to be delivered *after* the
+  application's present by reading back the window and blitting, a race no CPU-side blit
+  can win. Such leaves are now composited into the buffer that is about to become the
+  frame, in the GL present path. Measured on Fender Studio Pro 8: the playhead was missing
+  in 14.9 % of captured frames before and 0.0 % after. A layer nobody draws would hide the
+  leaves in every frame, so dcomp returns to the blit path on its own after about 200
+  undrawn deliveries. The Vulkan present path is untouched
+- **DComp in 32-bit processes**: dxgi and dcomp agree on the name under which the
+  composition window of a swapchain is stored. The name was formatted with `%I64x` from a
+  pointer-sized argument, so in a 32-bit process its upper half came from the stack, dcomp
+  never found the window and took every composition swapchain of the process for one of
+  another process: in the dcomp tests 18 of 18 swapchain leaves went the foreign-swapchain
+  way and none was handed to wined3d, now all 18 take the path of a 64-bit process.
+  `DCompositionCreateDevice*()` with a NULL object pointer returns `E_INVALIDARG` instead
+  of crashing, `AddVisual()` of a visual to itself no longer hangs the next walk of the
+  tree, and a reference visual that is not a child is rejected, all as measured on
+  Windows 10. dcomp has tests now (`dlls/dcomp/tests`): device creation, the visual tree,
+  targets, surfaces and the leaf properties written for wined3d -- 266 tests without a
+  failure on Windows 10, 554 on the fork with the 97 known differences marked.
+- **DComp target windows that a third party subclasses**: dcomp and dxgi hook the window
+  procedure of a composition target, and both told by the installed procedure whether
+  their hook was in place. A plug-in that subclasses its own window after them, or
+  comctl32's `SetWindowSubclass()`, hid both: the next `CreateTargetForHwnd()` on the
+  window hooked a second time and the procedures called each other in a ring until the
+  stack was gone. oeksound soothe3 1.0.6 creates two targets on its editor window and
+  subclasses it in between; inserting it in REAPER through yabridge ended the Wine host
+  with a stack overflow (giang17/wine issue 32, reported by kn9ff with the analysis, a
+  reproducer and the patch the fix starts from). Both now keep on the window what their
+  hook calls next for as long as the hook is in the chain, and a message that no target
+  claims goes there, so a third party below the hook stays in the chain as well. A test
+  with six orders of hooking and releasing: three ended in the ring before, one of them
+  without return, and a fourth lost the third party's procedure once the target above it
+  was released; all six pass, 64- and 32-bit. soothe3 1.0.6 itself, inserted in REAPER 7.82
+  (the Windows build under Wine, not through yabridge), creates its two targets, draws and
+  lets REAPER exit cleanly
+- **DComp surface draws start with a clean Direct2D context**: `IDCompositionSurface::BeginDraw()`
+  hands out a new `ID2D1DeviceContext` for every draw. An application may leave a clip, a layer or
+  a transform behind at `EndDraw()`; on Windows 10 the next draw of the surface starts without
+  them, while a Direct2D context that is used again keeps a clip and a transform. The surface
+  reused one context, and the editor of Fuse Audio Labs Bucket-500 2.7.0 (VSTGUI), which leaves
+  one clip per frame, was cut to the area of its first partial update from then on: it looked
+  frozen after "Start Trial" or the first knob drag. Measured with
+  `projects/dcomp-bucket500-freeze/clip.cpp` (nothing, a clip, two clips, a transform, one pop too
+  many or a layer left behind): 6 of 6 cases as on Windows 10, 4 before; five pointer moves on and
+  off the buttons of the editor each repaint it, before only the first two did. A new context
+  costs about 10 us per frame on NVIDIA and 42 us on llvmpipe in a frame with text (issue 809)
+- **DComp surface presents keep up with 60 frames per second**: a `Commit()` within 15 ms of the
+  last present is held back and collected into the next one, because an application can commit
+  several hundred times a second while a knob is dragged. The 15 ms were counted from the end of
+  the present, so its own cost came on top, and an application that commits every 16.7 ms had
+  every second frame held back. They are counted from slot to slot now, the timer for a frame
+  held back waits only for the rest of its slot, and the pause after a present is at least as
+  long as the present was. Serum 2 (demo 2.1.4 in REAPER, NVIDIA), the list of its preset browser
+  scrolled with the mouse wheel, visible updates per second before and after: 30.5 and 59.9 at 60
+  notches per second, 34.9 and 63.8 at 70, 41.2 and 64.0 at 120, 49.9 and 66.0 at 300, with the
+  same picture at the end. `WINE_DCOMP_PRESENT_SLOT=0` restores the old counting (issue 822)
+- **UIAnimation**: `UIAnimationManager2` and `UIAnimationTransitionLibrary2`. Wine ships
+  only the version 1 classes, so an application that creates the version 2 pair while
+  bringing up its Direct Composition engine fails there. Applications built on the CCL
+  framework — Fender Studio Pro 8, PreSonus Studio One 6.6 and newer — then abort with
+  "This application requires Windows 10 or later", the framework's generic alert for a
+  graphics engine that did not start, not a version check
+- **DXGI**: composition swapchain, FLIP_SEQUENTIAL preservation, DComp popup handling,
+  monitored fence support. The swapchain-to-window mapping is published on the desktop
+  window, whose property list is shared across the window station, so it is keyed by
+  owning process id — otherwise a host application and its WebView2 child can allocate a
+  swapchain at the same address and resolve each other's window; the reblit timer of a
+  DComp target window presents only on the thread that presents the swapchain — JUCE
+  does so on the window thread and needs the timer's present, Qt Quick presents from a
+  render thread, and a second presenting thread left one of the two asleep in wined3d's
+  frame latency wait (Dorico 5 froze when an entry of its VST instrument menu was picked).
+  `IDXGIDevice2::EnqueueSetEvent()` sets the event once the commands queued before the call
+  have completed, from a thread pool callback, and returns at once, as on Windows (S_OK, and
+  E_INVALIDARG for a NULL or invalid handle, measured on Windows 10). It was a stub, upstream
+  as well; Chromium calls it after the first present of every swap chain it composes, and on
+  failure skipped its wait for the GPU and wrote a dump of about 112 MiB into the Crashpad
+  folder of the host instead — eleven had collected in the main prefix, ten of WebView2 hosts
+  and one of Native Access (issue 659). `IDXGIOutput::WaitForVBlank()` waits for the next
+  boundary of the output's refresh period, taken from its current display mode, instead of
+  a fixed 16 ms (from Berny23, giang17/wine pull request 35). JUCE 8 dispatches its repaints
+  once per call, so a window that repaints on every vertical blank was paced at 62 Hz
+  whatever the monitor's rate: at 144 Hz it drew 62 frames per second, now 145 (Xvfb); at
+  60 Hz 59 to 61 either way (X11, NVIDIA). The call returns only once the boundary has passed; returning just
+  before it gave a second vertical blank within the same period in 7 of 7200 calls. Upstream
+  returns E_NOTIMPL, JUCE 8 then never refreshes its window (WineHQ 56799), and its VBlank
+  thread checks its exit flag only after a successful call, so destroying the window waits
+  forever. The per-frame FIXMEs of `IDXGISurface1::GetDC()`, `IDXGISwapChain::GetDesc()` and
+  `SetMultithreadProtected()` of d3d10 and d3d11 are printed once (same pull request)
+- **D3D11**: ID3D11Fence with CPU timeline semantics. `DiscardResource()` and
+  `DiscardView()` are implemented, backported from Wine 11.18 (five upstream commits,
+  including the fixes for buffers without a structure byte stride, the sub-resource index
+  of array textures and the resource reference leaked by `DiscardView()`); before that
+  they were stubs whose FIXME made up 95 % of the log of a 9.5-minute Reaper session,
+  because a WebView2 plug-in issues `DiscardView()` dozens of times per second
+- **D3D11 shared textures**: `IDXGIResource1::CreateSharedHandle()` and
+  `ID3D11Device1::OpenSharedResource1()` were stubs returning `E_NOTIMPL`. Qt WebEngine 6.10
+  hands every Chromium frame from Chromium's D3D11 device to the device of the Qt Quick
+  scene graph through that pair, inside one process, so the web content never reached the
+  window: in Pro Tools 2026.11 the Avid sign-in page of the dashboard stayed
+  empty, while the DevTools protocol returned its text and a complete screenshot. Both
+  functions now work for 2D textures created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE`,
+  within one process. The handle is an NT handle that can be duplicated and closed. The
+  device that created the texture gets the texture itself; any other device gets a texture
+  of the same description that is filled when it is opened and again when the creating
+  device flushes after a write (wined3d devices share no GPU objects, the contents travel
+  through system memory). A test program with two devices (64- and 32-bit) reads the initial
+  data and, after `Flush()`, an `UpdateSubresource()`, a `ClearRenderTargetView()`, a draw
+  and a `CopyResource()` of the creating device on the other one, as on Windows 10 22H2
+  (a VM without a GPU, default adapter and WARP; there a read right after the flush is
+  sometimes one write behind). Three differences from Windows remain: a write on the opening device does not
+  reach the creating one, a handle does not keep the texture alive (opening it after the
+  last reference is gone fails with `E_INVALIDARG`), and a handle resolves only in the
+  process that created it. A frame that is written, flushed, shared, opened and released
+  the way Qt WebEngine does it takes 1.7 ms at 565x788 (the Pro Tools page), 5.7 ms at
+  1920x1080 and 21.6 ms at 3840x2160 in a 64-bit process, 13.9, 62.9 and 252 ms in a 32-bit
+  one (NVIDIA RTX 2000 Ada); a flush without a write takes no measurable time. In Pro Tools
+  the first 33 pairs of calls after the dashboard opens all succeed, the sign-in page is
+  drawn and the sign-in works (issue 715). Upstream has shared resources for the Vulkan renderer in
+  review (merge request 12897)
+- **D3D11 format support**: `CheckFormatSupport()` handed out what the backend can do with
+  the texture standing in for a format, so a typeless format was sampleable and a render
+  target, integer formats were filterable, blendable and resolvable, D32_FLOAT was readable
+  by shaders while R32_FLOAT had no comparison sampling, and the bits that are properties
+  of the format itself — `DISPLAY`, `CAST_WITHIN_BIT_LAYOUT`, `BACK_BUFFER_CAST`,
+  `SO_BUFFER` — were never set. FNA3D gates its swapchain on `DISPLAY` (WineHQ bug 56383).
+  Measured on Windows 10 for every DXGI format at feature levels 9_3 to 11_1: the answer is
+  restricted by what the format is (typeless, integer, depth, depth view, compressed, sRGB,
+  video) and completed with the format's own properties, `TYPED_UNORDERED_ACCESS_VIEW` needs
+  11_0. `CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2)` was `E_NOTIMPL`; it now reports
+  typed UAV stores, the guaranteed R32 loads and atomics, and fails like Windows when no bit
+  applies (tiled resources, logic ops and shared resources are not reported, consistent with
+  the `D3D11_OPTIONS` the device returns). Two `todo_wine` in the d3d11 and d3d10core tests
+  are gone; the tests pass on Windows 10 in both architectures
+- **FP16 swapchains**: DXGI presents an `R16G16B16A16_FLOAT` swapchain as scRGB — its
+  values are linear and are encoded for display, on SDR outputs too. wined3d copied them to
+  the window unencoded, so everything drawn into such a swapchain was too dark. GMPI, the
+  framework behind SynthEdit and its plug-ins, renders into one as soon as
+  `CheckFormatSupport()` reports `DISPLAY` for that format (see above): SynthEdit's tiled
+  panel background came out at 2,8,86 instead of 25,50,157, its structure view at 105
+  instead of 172. The present blit now encodes a floating-point back buffer to sRGB; a probe
+  writing 0.5 reads back 188 in the window (128 before), 8-bit swapchains are unchanged. The
+  Vulkan renderer presents it through a `B8G8R8A8_SRGB` swapchain image for the same reason
+  (it fell back to `B8G8R8A8_UNORM` before, or took a float surface format in the non-linear
+  sRGB colour space where one was offered).
+  A flip-model FP16 swapchain on a child window is presented by the GDI blit like an 8-bit
+  one, through an 8-bit sRGB copy made on the GPU. The blit needs a format GDI can read,
+  which a float back buffer is not, so since the format reports `DISPLAY` those swapchains
+  had been presented through GL. SynthEdit's window resized in steps 85 ms apart paints
+  202–222 frames per run instead of 123–144, with 3–5 gaps of 170 ms or more between frames
+  instead of 18–25 (KWin X11, NVIDIA); the picture is identical between the two paths.
+  `CheckColorSpaceSupport()` and `SetColorSpace1()` answer by the back buffer format, the
+  rule DXVK applies as well: scRGB only for `R16G16B16A16_FLOAT`, sRGB for every other
+  format (`SetColorSpace1()` accepted sRGB only, also for FP16, and the check was `E_NOTIMPL`)
+- **WineD3D**: composition buffer with dirty rect accumulation, GL buffer recycling pool
+  (70 % RSS reduction), and a `vs_out` initialisation that no longer trips NVIDIA's shader
+  compiler warnings. Client threads that wait for the command-stream thread (a map that
+  goes through the CS, a full queue, a busy resource) block on an event instead of
+  yielding in a loop — while the CS thread sits in a vsync'd swap, the loop cost a full
+  core per waiting thread; Kontakt 8, which maps dynamic index buffers through the CS
+  every frame, went from 66 % to 3 % on its render thread. The one wait that protocol
+  cannot serve is the STOP packet at device destruction: the CS thread releases the
+  queues on its way out and must not touch the command stream afterwards, so it sets
+  the event unconditionally from a copied handle and the destroying thread waits for
+  that — a device released while the CS thread was still busy used to hang the process
+  (Cubase 15 probes and releases a D3D11 device before its splash). What remains on NVIDIA is the
+  driver's own busy-wait for the vblank in the CS thread (`wined3d_cs` at ~95 % for a
+  static window); `__GL_YIELD=USLEEP` in the environment makes the driver sleep instead
+  and takes it to ~5 % at the same frame rate. The frame latency wait in
+  `wined3d_cs_emit_present()` counts its waiters and a woken waiter passes the signal on:
+  with one flag and one auto-reset event, the second of two threads presenting
+  swapchains of the same device was never woken (two threads at 20000 presents each hung
+  in 3 of 3 runs, 10 of 10 complete now). A client thread that waits for the command stream in a finish or a
+  resource-idle wait releases the global wined3d mutex for the wait and takes it back
+  afterwards, so threads of different devices no longer serialise on each other's CS
+  thread — SynthEdit's WPF chrome (D3D9) and its GMPI canvas (D3D11) at every resize
+  step, where the canvas thread spent ~106 of ~120 ms per step on the mutex, none now.
+  The wait for queue space keeps the mutex (the producer has captured the queue head),
+  and every waiter on the progress event counts itself and passes the signal on, since
+  two threads of one device may now wait at once (Cubase 15's video engine and GUI hung
+  on the single signal otherwise). The gamma ramp is saved when an application first
+  sets one and restored only then: reading and restoring it for every swapchain was two
+  X round trips under the mutex, 6–82 ms each while the X server is busy with a resize
+  (WPF creates a swapchain per resize step), and the restore also undid a night-light
+  ramp set outside Wine whenever a windowed D3D application exited. A viewport update
+  that does not change the state emits no packet (d2d1 set it per primitive). With the
+  Vulkan renderer a buffer the CPU does not access is no longer uploaded through a BO in
+  device-local memory, which the CPU cannot map: the initial data of a
+  `D3D11_USAGE_DEFAULT` buffer aborted the process on an assertion (SynthEdit 4 s after
+  start, `VK_ERROR_MEMORY_MAP_FAILED`). Such uploads go through system memory, as upstream.
+- **Backports from Wine 11.20** (six upstream commits, cherry-picked with their origin):
+  the `cs_queue` fields are aligned to cache lines so the client and the CS thread no
+  longer share one, the queue pointers are published with `WriteRelease()` instead of a
+  full `InterlockedExchange()`, the GLSL program key compares the pixel shader ID first
+  and `parse_channel_desc()` no longer calls `strlen()` (wined3d); `media_source_start()`
+  no longer reads an uninitialised stream count (winegstreamer, Wine bug 60241); and a
+  `RtlWaitOnAddress()` entry is unlinked with release semantics and re-checked with acquire
+  semantics, so a waiter cannot see its address cleared before the unlink is visible
+  (ntdll, the queue the loader-lock wake runs through)
+- **Backports from Wine 11.21** (nine upstream commits plus one test, cherry-picked with
+  their origin): the QPC values the audio drivers return with a capture buffer and a stream
+  position are passed through instead of being converted with `stamp * 10000000 / frequency`
+  — Wine's counter already counts 100 ns from `CLOCK_BOOTTIME`, and the product overflowed a
+  signed 64-bit integer after about 25.6 hours of system uptime (all four drivers; built
+  here: winealsa, winepulse); a failed Vulkan swapchain recreation no longer leaves the
+  destroyed swapchain and its freed semaphores referenced for the next present (wined3d, Wine
+  bug 58935); `parse_effect_inputs()` fetches the `Inputs` property again after adding
+  `MinInputs`/`MaxInputs`, which can reallocate the property array, and the failure paths of
+  `d2d_effect_create()` and of the WIC target initialisation release what they created
+  (d2d1); a font-set property pointer starts out NULL and the `HIDDEN` flag of a variation
+  axis is tested after the byte swap, not before (dwrite); and the flatness of a Bézier curve
+  is measured relative to its start point, so curves far from the origin are no longer split
+  into many more points than needed, while a curve with non-finite points or zero flatness no
+  longer loops forever (gdiplus, Wine bug 60041). The test of the translated curve is taken
+  without the warp-path tests next to it upstream, which came after 11.0
+- **Backports from Wine master after 11.21** (seven upstream commits, cherry-picked with their
+  origin): a thread terminated after it has sent its `init_thread` request but before the
+  server has read it no longer blocks forever in `read_reply_data()` with its pipes — the write
+  end of the reply pipe is closed right after it is sent to the server, so the read sees
+  end-of-file (ntdll, Wine bug 60663; adapted to the 11.0 `server_init_thread()`); a request
+  that takes an fd from the client no longer returns the `STATUS_INVALID_CID` that a stray fd
+  of an already terminated thread leaves behind, so `NtCreateThreadEx()` no longer reports a
+  thread it created as failed (wineserver, Wine bug 60672); `CreateCustomFontCollection()`
+  skips a file the font-set builder does not support instead of failing the whole collection
+  (dwrite, Wine bug 60626); `ID2D1TransformedGeometry::Tessellate()` applies the geometry's
+  own transform, which it computed and then dropped (d2d1); and three failure paths release
+  what they hold (d2d1: the shared bitmap, the factory reference of a gradient stop
+  collection, the effect vertex buffer). Measured with `scripts/repro-post-1121-backports.sh`:
+  eight threads that each create 500 suspended threads and terminate them right away lost
+  68–78 creations per run to `STATUS_INVALID_CID` (in one run already the creation of a worker
+  thread) and left 736–801 Unix threads and 6636–6909 fds behind in the process; now none of
+  either in three runs. A 10×10 rectangle geometry scaled by 3 tessellated to 10×10, now to
+  30×30; a custom collection of `win.ini` and `tahoma.ttf` failed with `DWRITE_E_FILEFORMAT`,
+  now it holds one family. `d2d1_test d2d1` (llvmpipe) and `dwrite_test layout` fail in the
+  same places before and after. Not taken: the transform-graph rework of the same week (Wine
+  bug 60677) — on 11.0 no draw path reads the render info of a custom effect's transform
+  nodes, and the rework turns the creation failure for a node that is no draw transform into
+  an effect created without render info
+- **Backports from Wine 11.22** (three upstream commits, cherry-picked with their origin): the
+  Unix side of crypt32 opens a certificate file as a stream and closes it once —
+  `import_certs_from_file()` closed the descriptor with `fclose()` and
+  `import_certs_from_path()` closed the same number again, which hits whatever descriptor
+  another thread was given in between (crypt32); a host root certificate that cannot be added
+  to the cached store is skipped, where the code went on to set a property on and free a
+  certificate context it had not received (crypt32); and a resource lookup with an explicit
+  language ID that has no locale tries that ID, its neutral language and the neutral language
+  again — since the preferred-UI-language backport from Wine 11.17/11.18 such an ID dropped
+  out of the search list and `FindResourceEx()` failed (ntdll, Wine bug 60748). Measured with
+  `scripts/repro-1122-backports.sh`: a resource stored only under language `0x8301` was not
+  found (`ERROR_RESOURCE_LANG_NOT_FOUND`), now it is; opening the `ROOT` system store ended one
+  `close()` with `EBADF`, the second one on `/etc/ssl/certs/ca-certificates.crt` (strace), now
+  none; both probes give the same results on the Wine 11.22 build
+- **Backports from Wine 11.23** (seven upstream commits by Nikolay Sivov, cherry-picked with
+  their origin): a rounded rectangle that is a member of a geometry group is streamed into the
+  group's path at its own place — its arcs carried a rotation of 90 degrees and four of the
+  eight points had the radius applied with the wrong sign (d2d1); the arc-to-Bézier conversion
+  maps the centre of the ellipse with the off-diagonal matrix elements in the right order,
+  which moved the arcs of a rotated ellipse (d2d1); a geometry group that is streamed through
+  a transformed geometry keeps the transform (d2d1); a contextual lookup reads its sequence
+  lookup records as pairs of sequence index and lookup index, where every record after the
+  first was read from the wrong offset (dwrite); a character map of format 10 is read with
+  its 32-bit header fields (dwrite); a text layout that cannot allocate its cluster arrays
+  clears the pointers it freed (dwrite); and an EUDC collection releases the font file stream
+  when the family data cannot be created (dwrite). Measured with a test program through
+  `ID2D1Geometry::GetBounds()`: a group holding the rounded rectangle (10,20)-(110,70) with
+  radii 10 and 5 gave (-0.15,7.19)-(110.15,77.81), now (10,20)-(110,70); a group holding a
+  transformed geometry (translation 100,50) of a group with the rectangle (0,0)-(10,10) gave
+  (0,0)-(10,10), now (100,50)-(110,60); a path with one large clockwise arc from (100,100) to
+  (200,150) of an ellipse with radii 80 and 40 rotated by 30 degrees gave
+  (46.18,49.29)-(200.00,150.74), now (86.14,44.20)-(230.37,150.00), against
+  (86.14,44.22)-(230.37,150.00) from the centre parametrisation of the arc. The Wine 11.23
+  build gives the same three results. The d2d1 tests give the same counts before and after
+  on both architectures
+- **d3d11**: the immediate context exposes `ID3D11VideoContext1` (the methods beyond
+  `ID3D11VideoContext` are stubs). WebView2 runtime 154's GPU process queries it right after
+  `ID3D11VideoDevice1` while initializing DirectComposition and aborts with a CHECK when the
+  query fails; it crashed six times at startup until Chromium fell back to a software
+  compositor, which is also the configuration the tooltip crash below surfaced in. With the
+  interface the first GPU process survives and composites normally.
+- **d3d11**: `ResolveSubresource()`, `CopyResource()` and `GenerateMips()` ignore a NULL resource or
+  view instead of dereferencing it, for D3D11 (immediate and deferred context) and D3D10. All 36
+  cases of eleven calls with NULL and a control are as on Windows 10, where only `UpdateSubresource()`
+  faults; 18 of them faulted only here before. Guitar Rig 7 resolved from a texture whose
+  creation had failed and ended about 8 seconds after its start on llvmpipe (issue 780)
+- **d3d11**: on feature level 11_0 an 8xMSAA texture is created with 4 samples when the driver has no
+  more. The feature level guarantees 8 samples for the common formats, llvmpipe stops at 4, and
+  Qt 6 creates such textures without asking: the window of Guitar Rig 7 stayed black there and
+  is complete now. `GetDesc()` returns 8, `CheckMultisampleQualityLevels()` still reports what the
+  driver has. A driver with 8 samples (NVIDIA) is not affected. The d3d11 and d3d10core tests
+  have the same failures as before on llvmpipe (issue 780)
+- **opengl32, winex11**: a window with a single-buffered OpenGL pixel format shows what is drawn. An
+  application that ends its frame with `glFlush()`, as is usual without a second buffer, got an
+  empty window in 11.0, on NVIDIA and on llvmpipe: a new context did not know that it draws to the
+  front buffer (backport of 59c0d332094 from Wine 11.8, and of 6802b32b385 from Wine 11.1, which corrects
+  the copy back, both Rémi Bernon). On Mesa that copy reads a front buffer EGL does not have and erased the
+  picture, so the back buffer is preserved over the swap there (`EGL_BUFFER_PRESERVED`), which
+  Wine 12.0-rc3 needs as well. `projects/gl-single-buffer-755` draws full frames, full frames with
+  `SwapBuffers()` and 24 squares one after the other: all right now on both drivers, before only the
+  one with `SwapBuffers()`. `opengl32_test opengl` has no failure, as before. The report comes from
+  dguedry/vstenv (Flux:: FluxCenter; issue 755). The copy back did not happen in 11.0, though: win32u
+  did not load `glBlitFramebuffer()`, which the NVIDIA driver of the test machine hid because it
+  copies on a swap. On a hybrid laptop with PRIME render offload FLUX:: Center stayed black and
+  every other square was missing (report by manub5, giang17/wine issue 54). The function is loaded
+  now, the scissor test of the application no longer limits the copy, and `SwapBuffers()` is followed
+  by one as well; Wine 12.0-rc3 needs the last two. With a libEGL that makes the two buffers take
+  turns (`flip/` in the project) 5 of 7 cases failed in 11.0 and 2 of 7 in 12.0-rc3, none now.
+  On the laptop of the report (RTX 3060, driver 580.196.07) FLUX:: Center draws in 5 of 5 starts and
+  all 24 squares are there with build 1625, black and 12 of 24 with build 1616 (tested by manub5)
+- **opengl32 / win32u**: a context that was passed to `wglShareLists()` works when the DC of
+  `wglCreateContext()` is gone. Wine 11.0 creates the destination context again on its next
+  use; `win32u_wgl_context_reset()` destroyed the driver context first and then looked the
+  pixel format up through the creation DC. After `ReleaseDC()` of that DC (a cache DC), with
+  its handle given to another window, or with its window destroyed, the lookup failed and
+  the context was left without driver context. `wglMakeCurrent()` then ran `strlen()` on the
+  NULL result of `glGetString( GL_EXTENSIONS )` inside the Unix call with the WGL lock held:
+  it returned FALSE, nothing was current, and the next WGL call of the process waited for
+  the lock forever. The editor of a Waves plug-in (API-550A, WaveShell1-VST3 17.1) in REAPER
+  stayed black and REAPER froze. Three changes: the context is created again with the pixel
+  format stored in it (what c62a2c3c810 from Wine 11.2 does, without its split of the driver
+  entry, which changes `struct opengl_funcs`); backport of ea502304ffb from Wine 11.2 (Rémi
+  Bernon): the tracked attributes are copied into the new context on a temporary window
+  instead of the creation DC — a clear colour set before `wglShareLists()` was lost once
+  the DC was released; and the extension string is checked before it is measured (code
+  replaced upstream in Wine 11.7). `sharelists.exe` (workspace `projects/wgl-sharelists-599`,
+  eight cases, 64- and 32-bit, llvmpipe): 4 of 8 cases failed before, three of them with a
+  teardown that never returned, the same with wine-stable 11.0; all 8 pass now, as on the
+  11.22 branch. Wine's `opengl32` test: 4998 executed, 37 todo, 0 failures before and after,
+  64- and 32-bit. The API-550A editor draws in REAPER, also after closing and reopening it
+  twice (`:99`, llvmpipe) (issue 599)
+- **wined3d**: a GDI present of a window below a top level of another process blits
+  through a fresh cache DC instead of the one held since the swap chain was created.
+  That DC keeps the device origin and visible region of the window's position at that
+  time: `invalidate_dce()` runs in the process that moves a window, so a move of the
+  foreign ancestor never marks it dirty in the presenting process. FL Studio's bit bridge
+  (`ilbridge.exe`) parents the plug-in's popup into FL's frame; after the frame was
+  dragged, every present of the plug-in's Direct2D swap chain (the GDI readback path, the
+  window has no X window of its own) still landed at the old position — the plug-in
+  image stayed there while the frame at the new position showed only the borders FL
+  copies along at each drag step (dense vertical lines with a mouse drag, the "stripes"
+  of issue 479). Measured on `:99` with a 400×150 px drag in 40 px steps: all presents
+  after the drag went through the held DC at the old origin; with the fresh DC the image
+  follows the frame and nothing is left behind. The held DC stays as it is, a GL context
+  that is not forced to GDI is bound to it
+- **wined3d**: a GDI present follows `WS_CLIPCHILDREN` and `WS_CLIPSIBLINGS` of the window also
+  when they change after the swap chain was created. The DC held since then keeps the clipping
+  the style asked for at that time. Pro Tools 2026.11 creates the swap chain of its floating
+  "Clip Effects" window first and sets `WS_CLIPCHILDREN` when it puts the panel (Filters, EQ,
+  Dynamics) into the window, a JUCE 7 window drawn with GDI: each present of the window went
+  over the panel, which left a grey box, with parts of the panel after a click on a clip. The
+  present now takes a fresh cache DC once the style differs, as it does below a top level of
+  another process. A test program with a GDI child in a window with a swap chain (child window
+  or top-level, the style never set, set before or after the swap chain, or removed, four swap
+  effects) agrees with Windows 10 on what is visible after a present in all 32 cases, 24 before;
+  the wrong ones were `SEQUENTIAL` and `FLIP_SEQUENTIAL`. The dxgi tests end with 66 failures as
+  before (issue 815)
+- **wined3d**: the frame of a composition swap chain that is repeated in its window is always a
+  finished one. On `WM_PAINT`, on activation and every 200 ms the window's thread copies the last
+  frame to the window again, and it read the buffer in which a present was putting the next frame
+  together on another thread. With two layers on the window (one target with topmost and one
+  without) that buffer holds the lower layer alone for a moment: the editor of oeksound soothe3
+  turned black for one or two frames, 5 to 15 times in 38 s with REAPER for Linux and yabridge
+  without a compositor (giang17/wine issue 34). Finished frames now go into a buffer of their own,
+  and the window's thread reads that one. In a test program with a black layer below an opaque one
+  that presents 60 times a second, sampled about 1700 times a second for 30 s, the window was black
+  3 times before with the timer alone and 90 times with 161 repaints a second, for 6 ms on average,
+  and not once now. The additional copy takes 0.15 ms per present at 940x520 (1.26 ms before, 1.41
+  now, llvmpipe). The two-target test agrees with Windows 10 in the same 39 of 52 lines as before,
+  the dxgi tests end with the same 66 failures (issue 820)
+- **wined3d**: a present of part of a child window with a copy swap effect reaches the screen.
+  A Direct3D 9 swapchain with `D3DSWAPEFFECT_COPY` may present a rectangle and leave the rest of
+  the window as it is. Wine sends such a present through the GDI blit, because a GL drawable
+  does not keep its content over a swap, and the whole presents of the same swapchain through
+  GL. For a child window the two do not meet: its GL frames are copied to the screen from its
+  client window, and GDI output into it stays in a part of the window surface that is not put
+  on screen. WPF with hardware rendering presents the first frame of a window as a whole and
+  every later one as the rectangle that changed; hosted in a child window (a WinForms
+  `ElementHost`, as the TFMS window of the vatSys plug-in Maestro) its content stood still
+  until a resize (giang17/wine issue 40, wine-dev issue 733; setting `DisableHWAcceleration`
+  under `HKCU\Software\Microsoft\Avalon.Graphics` was the way around it). Unmodified Wine
+  11.0 and 12.0-rc2 do not show the partial presents of a child window either and show those
+  of a top-level window one present late. Such a swapchain now keeps what it shows in a
+  texture of the size of the client area: every present writes its rectangle there, and a
+  partial present draws the whole texture into the drawable and swaps. With five presents
+  (whole, two rectangles, a small rectangle, whole) into a child, an overlapped and a popup
+  top-level window through an additional and the implicit swapchain, the screen equals
+  Windows 10 in 30 of 30 rows for 24 before (unmodified Wine 12), on llvmpipe as x86_64 and
+  i386 and on NVIDIA; a WPF rectangle in an `ElementHost` that changes colour every 700 ms
+  shows 8 of 8 colours for 2. After a resize of the child without a new swapchain a partial
+  present shows the whole back buffer until the next whole present. The d3d9 and d3d8 tests
+  `visual`, `device` and `d3d9ex` fail at the same lines as before.
+- **wined3d**: what the fork adds to the way a swapchain presents — always the GDI blit,
+  the GL swap whatever the swap effect, premultiplied alpha, the topmost of the two
+  composition layers of a window — is kept in fields of the swapchain and no longer in
+  flags of its description. The description is the application's, and its flags are
+  replaced with those of a later call. `wined3d_device_reset()` does that, which cleared
+  the preference for the GL swap a top-level window gets: a Direct3D 9 device with
+  `D3DSWAPEFFECT_FLIP` presented through GL until its first `Reset()` and through the GDI
+  blit, which reads the frame back, after it. Of three presents before and three after a
+  `Reset()` with unchanged parameters 0 and 3 took the GDI blit, now 0 and 0
+  (`D3DSWAPEFFECT_DISCARD` and `D3DSWAPEFFECT_COPY`: 0 and 0 before and after). On the
+  rolling branch upstream's `wined3d_swapchain_resize_buffers()` replaces the flags as
+  well since Wine 11.14, and a composition swapchain lost all four with its first
+  `ResizeBuffers()`: oeksound soothe3 kept the frame its editor opened with there (issue
+  656). Each new upstream swapchain flag also took the bit of one of the fork's at a
+  rebase. The functions dxgi calls are unchanged. The tests of two composition targets on
+  one window and of a third-party subclass on a target window give the same lines as
+  before (39 of 52 as Windows 10; six scenarios pass, 64- and 32-bit). Minimal Audio Current, Serum 2, Trinity, Hotline and EPROM - Memory Rites in
+  REAPER 7.82 create their nine targets on nine windows; the first four draw their
+  editors, and a screenshot of EPROM's editor is the same pixel for pixel as before
+  (issue 657)
+- **wined3d (Vulkan renderer)**: the SPIR-V vertex and fragment pipes carry `state_nop`
+  entries for the 13 fixed-function render states that the stateblock turns into
+  replacement shaders (`LIGHTING`, `FOGENABLE`, `SPECULARENABLE`, `COLORKEYENABLE`,
+  `RANGEFOGENABLE`, `COLORVERTEX`, `LOCALVIEWER`, `NORMALIZENORMALS`, the four material
+  sources, `VERTEXBLEND`), as upstream `d231cb2832a` added them to the GLSL pipes. Without
+  them `validate_state_table()` printed 13 `err:d3d:validate_state_table … should have a
+  representative` lines at every device creation with `renderer=vulkan` (65 at SynthEdit's
+  start). Nothing changes in behaviour: the Vulkan context checks none of these states,
+  and `d3d9_test stateblock` gives the same results before and after, 64- and 32-bit.
+  Upstream 11.20 still prints the lines
+- **wined3d**: a 32-bit process keeps up to 1 GiB of buffer memory persistently mapped
+  instead of 128 MiB, and index buffers are suballocated like vertex and constant buffers.
+  With 64 MiB allocator chunks the old limit held two chunks; from the third one on every
+  buffer object was unmapped after use, and the next `WRITE_DISCARD` map from that chunk
+  was mapped through the command stream and waited for it. A dynamic index buffer was not
+  suballocated at all while `ARB_draw_indirect` is available, so each of its
+  `WRITE_DISCARD` maps created a GL buffer through the command stream and waited for it.
+  d2d1 writes the vertices and indices of every primitive that way. vatSys (PE32, SharpDX
+  Direct2D) redraws its whole map after each `ResizeBuffers()`: 35 000–42 000 waits and
+  8–10 s per redraw, the map frozen for about 65 s after a window drag; now 30 waits, the
+  next frame of the map about 180 ms after `ResizeBuffers()` (median, 63 resizes), and
+  idle waits on its render thread from 494 to under 20 per second. Before an indexed
+  indirect draw the indices of a suballocated index buffer, or of one bound at an offset,
+  are copied to the start of a scratch buffer, since `glDrawElementsIndirect()` takes no
+  offset into the element array buffer; this also makes the index buffer offset of
+  indirect draws work, which was ignored before (`d3d11_test`: the 14 `todo` checks of
+  `test_index_buffer_offset` pass, 32- and 64-bit; the test now uses a dynamic index buffer
+  at an offset, which fails 8 checks without the copy). Under the new WoW64 mode, which
+  this branch is built in, `opengl32` keeps the Vulkan mapping of a buffer until the buffer
+  is destroyed, so the higher limit costs no address space there; a 32-bit Wine or an
+  old-WoW64 build pays up to 1 GiB of the 32-bit address space for it
+- **wined3d**: the limit on persistently mapped buffer memory of a 32-bit process is not
+  applied where unmapping a buffer frees no address space. Under the new WoW64 mode
+  `opengl32` gives a buffer storage a Vulkan allocation mapped at a fixed address, or
+  pinned memory, and keeps it in place until the buffer is destroyed; above 1 GiB wined3d
+  still unmapped every buffer after use, which freed nothing, and each later
+  `NO_OVERWRITE` map of it went through the command stream and waited for it. wined3d now
+  maps and unmaps a small buffer once when the adapter is set up and looks whether its
+  address is still committed afterwards; if it is, the limit is skipped. Mesa maps through
+  client pointer ranges that an unmap can give back and keeps the limit. vatSys (PE32)
+  with four map windows, each on a Direct3D 11 device of its own, has 20 to 22 allocator
+  chunks of 64 MiB mapped (1280 to 1408 MiB), with and without the change. In 15 s with 30
+  tracks, 20 937 maps were not accelerated and the threads waited 174 726 times for the
+  command stream on `d2d1-dcomp-11.0`, now none and 209; on the 12.0-rc2 branch 20 891 and
+  64 412, now none and 411. There the 95th percentile of the gaps between frames of the
+  main map falls from 72 and 86 ms to 44 ms with 60 tracks and from 107 and 113 ms to 79
+  and 83 ms with 100 (two runs each way) at the same frame rate; on `d2d1-dcomp-11.0` the
+  frame times stay within the variation between runs. All through GLX (`UseEGL=N`), NVIDIA
+  580.196.07 (issue 764)
+- **wined3d**: the command stream flushes the GL context when it runs out of commands, on a
+  device that presents through GDI. A GL driver holds what it is given until its buffer is
+  full or a flush, a swap or a read asks for it; an application that issues a few hundred
+  draws per frame between long stretches of its own work never fills that buffer, and the
+  GPU started on the frame when the present read it back. The present then waited for the
+  whole frame on the command stream thread, and for as long the X server got nothing
+  through to the GPU: a put of a window surface, and every request of any client behind
+  it, waited too. Minimal Audio Current's Direct2D editor in REAPER (a composition swap
+  chain on a child window, about 141 draws per frame, NVIDIA): the download of a frame
+  took 17.9 ms at the median, 1.1 ms of that for the transfer; all window surface puts of
+  more than 3 ms (113 of 399 in 12 s) fell into a download and carried 88 % of the time
+  spent in puts, up to 20 ms each where a put takes 0.5 ms otherwise. Now the download
+  takes 1.0 ms, and over two runs of 30 s each way the editor runs at 16.6 and 17.0 frames
+  per second for 15.0 and 15.1, the main thread is blocked 9.5 and 10.2 % of the time for
+  18.6 and 19.0 % (waiting for the X server 3.0 and 3.2 % for 12.7 and 13.0 %), the
+  command stream thread takes 8.7 and 8.9 % of a core for 19.1 and 19.4 % and the X server
+  3.7 and 4.0 % for 14.3 and 14.4 %. KORG's Trinity, which takes the same present path and
+  issues the draws of a frame without a pause, is unchanged at 66 frames per second. A
+  swap chain that swaps is not flushed. `WINE_D3D_IDLE_FLUSH=0` turns it off (issue 634)
+- **wined3d**: buffers that Direct3D 10 and 11 applications only write are created without
+  `GL_CLIENT_STORAGE_BIT` on the NVIDIA driver, in 64-bit processes. With the flag a draw
+  takes about 0.6 us more on the GPU for each vertex attribute that
+  `glVertexAttribPointer()` has pointed into the buffer, and the vertices of Direct2D have
+  up to nine of them; the command stream thread waits for that time when it reads the frame
+  back for a GDI present. 1420 small text draws into a 64-bit HWND render target take 16.0 ms
+  per frame for 24.3 ms (RTX 2000 Ada, driver 580.196.07); the same load in a 32-bit process
+  takes 16.3 ms before and after. The memory stays in the system memory, but it is
+  write-combined now, as dynamic buffers are on Windows: reading it with the CPU is slow.
+  Buffers that can be read and devices below feature level 10, where wined3d may have to
+  fetch the contents of a dynamic buffer, keep the flag, and so do 32-bit processes and other
+  drivers. Checked in Studio Pro 8, Serum 2, with the d3d10core and d3d11 tests and with 60
+  Direct2D pictures that are byte-identical. How much an application gains was not measured
+  (issue 747)
+- **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
+  contexts from it on the command stream thread, before it is destroyed. A context keeps a
+  pointer to the swap chain it last drew to and takes it from the texture whenever it is
+  acquired for a texture of another swap chain. The release drained the command stream and
+  cleared the contexts on the application's thread; the command stream thread, idle from
+  that moment, flushes the context (issue 634) and acquires it for its current render
+  target, and when that was a back buffer of the swap chain being released, the context was
+  attached to it again and read freed memory on every acquire from then on. Pro Tools
+  2026.11 releases the swap chain of its splash screen right after drawing the last frame;
+  with the splash drawn (issue 705, above) it ended during start in 4 of 10 runs with an
+  access violation on the command stream thread, in none of 13 now. A program that releases
+  200 swap chains, each right after a Direct2D draw that was not presented, left 96 to 97
+  contexts on a freed swap chain per run, none in five runs now (64- and 32-bit); the dxgi,
+  d2d1 and d3d9 device tests fail at the same lines as before (issue 705)
+- **opengl32 (WoW64)**: the Vulkan mapping behind a persistently mappable GL buffer is kept
+  for the lifetime of the buffer instead of being created and destroyed around every
+  `glMapBufferRange()`/`glUnmapBuffer()` pair. 32-bit wined3d does not keep its buffer
+  objects mapped (`wined3d_map_persistent()` is false on 32-bit), so every upload maps and
+  unmaps the 64 MiB allocator chunk; on WoW64 each of these went through `vkMapMemory2KHR`
+  (placed) and `vkUnmapMemory2KHR`, which the NVIDIA driver implements as two 64 MiB `mmap()`
+  calls per cycle (`PROT_NONE` over the range to release it, `MAP_SHARED` on `/dev/nvidiactl` to
+  map it again) plus control ioctls. vatSys (PE32, SharpDX Direct2D) made
+  ~1000 such cycles per second, the `wined3d_cs` thread spent 85 % of its time in them, the
+  radar map only appeared after a window move and zooming, resizing and the whole UI lagged
+  by seconds (WineHQ bug 60354 reports the same for 32-bit games). With the mapping retained
+  the chunk is mapped once: `mmap` 5760 → 206 and `ioctl` 17 861 → 2440 in a 3 s sample of
+  the CS thread, and none of the remaining `mmap()` calls maps 64 MiB any more (the driver still
+  opens `/dev/nvidiactl` for about 40 small mappings per second). The 32-bit reservation of the address
+  range was already kept across unmaps, so this costs no additional address space; the
+  retained mappings show up in the process RSS (13 chunks, ~830 MiB for vatSys). The
+  `VkApplicationInfo` of the Vulkan instance that this path creates now carries the right
+  `sType` and `apiVersion = VK_API_VERSION_1_0`; the loader no longer prints
+  `VkInstanceCreateInfo::pApplicationInfo::apiVersion has value of 0` at every GL context
+  creation. Mesa drivers were never affected (upstream MR 11579 adds a driver-side mapping
+  extension for them); upstream 11.20 still re-creates the mapping on every cycle
+
+### Windows, surfaces and input (winex11, win32u, wineserver)
+
+- **Two DComp targets on one window**: Windows lets a window carry one target created with
+  `topmost` set and one without and composes the topmost tree over the other. Here the two
+  swapchains replaced each other on the window, and the transparent parts of the topmost
+  one arrived as black: the editor of oeksound soothe3 1.0.6, which draws its spectrum into
+  a topmost target 60 times a second and its JUCE interface into the other one, stayed
+  black in REAPER (giang17/wine issue 33, reported and analysed by kn9ff). wined3d now
+  puts both layers into every frame it presents; a top-level window, which presents
+  through GL while it has one target, takes the GDI present while it has both. Measured
+  against Windows 10 with two swapchains on one window (opaque blue below, transparent
+  with a red and a half transparent green square on top): Windows shows blue, red and
+  green over blue (0,128,127) in all six orders of creation and presents, with both layers
+  presenting from two threads, and when the second target is created after the first has
+  presented; the fork showed one layer or the other -- on a top-level window, with single
+  presents, that of the target created first whatever was presented last -- and now gives
+  the same values on a child and on a top-level window. Below a target that stands alone
+  Windows shows the GDI content of the window where the tree is transparent (white class
+  brush: 255,255,255 and 127,255,127 under the half transparent green; a yellow fill on
+  `WM_PAINT`: 255,255,0 and 127,255,0); the GDI present, the one a child window gets, now
+  puts the colour of a solid class background brush there, where it showed black. None of
+  the nine target windows of Minimal Audio Current, Serum 2, Trinity, Hotline and EPROM -
+  Memory Rites has such a brush (JUCE and VSTGUI: none; Chromium: black, and no
+  redirection bitmap), so nothing changes for them. Still different from Windows: what
+  the window draws on `WM_PAINT` below a single target, the window's content below a
+  single target on a top-level window (GL present), leaves below the topmost root while
+  the window has both targets, and the error for a second target of the same kind
+  (`0x88980800`; the fork lets the new target take the window over and says so in a
+  FIXME -- the five applications create one target per window and none on a resize).
+  soothe3 1.0.6 itself in REAPER 7.82 shows its interface and, while audio runs, the
+  display that follows the signal over it (checked on KWin X11 with an NVIDIA card); its
+  log has neither the FIXME for a second target of the same kind nor the one for leaves
+  below the topmost root, so it reaches none of these differences while its editor is open
+- **winemenubuilder**: a shortcut without arguments no longer produces a desktop entry whose
+  `Exec` line ends in an empty `""` argument (backport of 1977760e374 from Wine 11.19). vatSys,
+  which registers the `vatsys://` URL protocol, exited silently during its .NET start-up when
+  launched with that argument from the desktop icon Wine had generated: no window, no crash,
+  nothing in its own error log
+- **winemenubuilder**: the waits for the menu-building semaphore and for the parent process
+  dispatch the messages that arrive in the meantime; the first message used to end them as a
+  failed wait. `winemenubuilder <lnk>` started in a prefix that was not running wrote no entry
+  and logged "failed wait for semaphore": `wineboot` starts `winemenubuilder -a -r` at every
+  prefix start, which holds the semaphore while it refreshes the file associations, and the
+  second process received a window message during that time (the X11 state notification for
+  its OLE apartment window, which is a top-level window there, issue 586). On the desktop
+  display 0 of 3 cold-prefix runs wrote the entry before and 5 of 5 after; wine-stable 11.0
+  fails the same way, 0 of 3 (issue 484)
+- **Per-pixel alpha for GPU-painted layered windows**: `DwmExtendFrameIntoClientArea`
+  with `margins = -1` asks for full glass, which on Windows makes the client area
+  per-pixel alpha capable. Wine stubbed it, so a plugin dragging a bitmap around — Serum
+  2's envelope, LFO and macro handles — showed an opaque black box instead of the bitmap.
+  Alpha capability is now a property of the window: dwmapi records the request, winex11
+  keeps it in the window data, and both the window and its GL child end up on an ARGB
+  visual, chosen once when the window is created so no visual switch happens mid-drag.
+  A GL drawable released through `ReleaseDC` is parked on the window for the next DC
+  instead of being rebuilt every frame. Measured over a 20 s drag: one GL client window
+  instead of 8, no sample without a window, no brightness jump in the dragged bitmap.
+  On by default; `WINE_ARGB_PIXFMT=0` turns the whole path off without a rebuild. Smoke
+  tested across Korg Trinity, EPROM Memory Rites, FL Studio, Fender Studio Pro 8 and
+  Ableton Live 12
+- **dwmapi**: `DwmEnableBlurBehindWindow()` makes a window transparent where its pixels are. It
+  returned `E_NOTIMPL`, and Qt 6 calls it for every transparent window it draws with the GPU: such
+  a window came up opaque, so Komplete Kontrol 3.5.5, which draws its menus in a window of the size
+  of the screen, turned the whole screen black behind an open menu. The call now makes
+  the same request as full glass (entry above), and `fEnable` FALSE takes it back; return
+  values for 16 calls with odd arguments are as on Windows 10. Test program with a GDI bitmap, GDI
+  fills and a premultiplied DirectComposition swapchain, with and without `WS_EX_LAYERED`: the call
+  as Qt makes it gives the colours of Windows 10 in 6 of 6 cases and in none before, on
+  llvmpipe and on NVIDIA. What lies behind the window is not blurred, and a call after the window
+  has been painted has no effect unless it is layered and painted with GDI. The view popup of
+  Dorico 6, which makes the call as well, has round corners now; Vienna Assistant and
+  Kontakt 8 are drawn as before (issue 779)
+- **winex11**: an application that leaves the maximized state while keeping its window
+  rect no longer ends up at the geometry the window manager remembers from before the
+  maximize. With the rect unchanged there was nothing to request, so the window manager's
+  own restore geometry was adopted; it is now answered once with the application's rect,
+  which is where Windows leaves the window. Qt 6.5's `QWidget::restoreGeometry()` does
+  exactly this with a snapshot taken while maximized: Dorico 5 dropped out of its maximized
+  window on every switch to Engrave mode and every lower-zone toggle and shrank to its
+  previous size; it now stays screen-sized, only the maximized flag is gone, which is what
+  the application asks for (issue 18 on the public repository)
+- **winex11**: fullscreen switches hold against the window manager's own reconfiguration.
+  After a decoration or `_NET_WM_STATE` change the first `ConfigureNotify` that carries the
+  serial of our configure request but another geometry is the window manager's reaction to
+  that change, not its answer; it is no longer adopted, the desired geometry is requested
+  once more (Ableton Live 12 came back from F11 smaller by the frame extents every time —
+  upstream behaviour up to 11.18). And KWin acknowledges `_NET_WM_STATE_FULLSCREEN` before it
+  reconfigures the window: the config from before is now waited out instead of applied, which
+  took the window out of fullscreen again (Fender Studio Pro 8 reached fullscreen in about
+  half of the attempts, a regression of this branch); DComp window support, backing store; ownerless TOOLWINDOW popups are no
+  longer folded into the active window's group, given a transient_for owner, or mapped as
+  UTILITY — this fixes sticky, wrongly decorated and always-on-top plugin menus on KDE;
+  the opaque black X expose background is suppressed while a GL/D3D client window is taken
+  off the screen for offscreen rendering, so the client area no longer flashes black for a
+  frame (visible in Ableton Live 12 when toggling the Learn View panel); windows that are
+  neither DirectComposition swapchain windows nor layered no longer have an X background
+  at all (backport of `73f7ca409a9` from Wine 11.23, which reverts `9339e6cc854`, together
+  with `b591edd78a7`, which clears the padding of a window under display mode emulation
+  instead): the X server filled a newly revealed area black until the application painted
+  it, now it leaves there what was on screen. A test window that paints 400 ms after
+  `WM_PAINT` and grows in six steps showed black for 2300 ms in sum when it resized itself
+  and for 2381 ms when the window manager resized it (NVIDIA, kwin_x11, 60 fps capture),
+  and the previous screen content for that time afterwards, with no black frame; shown
+  again after being hidden, four times, 813 ms and none. The suppression above has no
+  background left to suppress; a window hidden
+  while its map was still unacknowledged no longer stays mapped and unpainted for the
+  session (upstream fix for Wine bug 59932, cherry-picked; FL Studio's Browser panel at
+  startup); a per-pixel-alpha layered window on a 32-bit visual no longer gets a bounding
+  shape on every change of its contour — the compositor composes the alpha itself, and
+  the shape update made KWin repaint between the resize and the new image of an
+  animated popup, which showed a strip of it or nothing for single frames (FL Studio's
+  About fruit, 16 flickers in 36 test cycles against 0); the mask is kept as the input
+  shape, so clicks on transparent pixels still pass through, set after the image is in
+  place and at most once a second during an animation; since the mask no longer cuts the
+  window, the pixels a `ULW_COLORKEY` colour key removes are cleared to transparent in the
+  image itself — they stay opaque in the surface, and with the bounding shape gone an
+  `UpdateLayeredWindow()` colour key had no visible effect at all (Microsoft Agent's
+  characters on a solid box; a 128×128 probe now keeps exactly its unkeyed 64×64 square,
+  like vanilla Wine); a colour key given as `PALETTEINDEX` keys nothing, as measured on
+  Windows 10, where Wine used to turn it into black and cut away the black pixels
+- **Window-surface repaints (win32u, winex11)**: a series of erase-and-repaint races in
+  the window-surface path. Flushes are held back while an erase waits for its repaint,
+  `XShmPutImage` is waited for before the surface is painted into again, a new surface
+  inherits its predecessor's pixels, a move invalidates a top level only when its size
+  changes and a child window only when its parent lays it out (see the win32u entry for
+  issue 587 below), the xrender PutImage path is flushed, and a client window that will render offscreen is
+  created under the dummy parent. Seen as MDI captions going dark during a resize, a
+  black toolbar after a menu and a stale MDI client after a drag in SynthEdit 1.5, and as
+  a one-frame black flash on a fast resize in FL Studio. An empty surface clip region now
+  disables the flush instead of lifting the clip: a top-level covered completely by a
+  child with a pixel format has nothing left to flush, and the unclipped flush painted the
+  surface over what the child had presented. A plug-in editor embedded by yabridge is
+  exactly as large as its top-level, so Mercurial Tones Dagon, which places a Direct3D 12
+  child over its whole editor, stayed black there while it rendered in a Wine-hosted DAW
+- **winex11, wineserver**: a window painted through `UpdateLayeredWindow()` shows its
+  window surface even when a Direct3D swap chain targets it. The client window the swap
+  chain puts on the top-level is rendered offscreen, so it no longer covers the surface,
+  and the surface region of a layered window without layered attributes keeps its client
+  area despite the pixel format. WPF renders a popup through Direct3D 9, hands the frame
+  to `UpdateLayeredWindow()` and never presents again; the client window then showed a
+  stale frame or undefined pixmap content, and SynthEdit 1.5's menus came up as a copy of
+  the screen below them or black once the empty-region flush above was disabled. WineHQ
+  bug 60173 reports the same for every WPF menu, tooltip and `AllowsTransparency` window.
+- **winex11**: the present blit that `x11drv_client_surface_reblit()` repeats on a
+  `VisibilityNotify` is dropped for a window's own swap chain once the window shows
+  `UpdateLayeredWindow()` content. WPF creates a Direct3D 9 swap chain for an
+  `AllowsTransparency` window, presents it once at start-up and from then on only hands
+  frames to `UpdateLayeredWindow()`; the pending blit was replayed on the `VisibilityNotify`
+  that follows a resize, over the window surface flushed a moment before, and only the parts
+  a later flush covered came back. NinjaTrader 8's welcome window grows from 378×550 to
+  902×502 for its trading-mode page and kept an L-shaped hole at its top-left corner (376×127
+  plus a 56 px column, 68 744 pixels with alpha 0 in the two measured starts, showing stripes
+  or a cyan tint from the undefined pixmap of the resized offscreen client window).
+  `scripts/repro-513-ulw-reblit.sh` shows 188 752 magenta pixels of a 902×502 window before
+  and 0 after. A child's swap chain inside such a window is still repeated.
+- **wineserver, winex11**: a child window of another process with
+  `WS_EX_NOREDIRECTIONBITMAP` shows its DirectComposition content over a top-level painted
+  through `UpdateLayeredWindow()`, as the DWM composes it on Windows. Such a top-level
+  hands out a one-pixel surface rect that keeps GDI out of it and its children, and dcomp
+  delivers a tree through GDI; the DC of that child now keeps the top-level's client area,
+  also when the child's class has `CS_PARENTDC` and its DC is clipped like the parent's
+  (only the top-left pixel showed the tree before, WineHQ bug 58921 comment 16). The
+  top-level's surface flush leaves the child alone like any foreign child, also when the
+  child carries `WS_EX_TRANSPARENT` (Chromium's "Intermediate D3D Window" does) or
+  covers the whole window: an empty surface region no longer means an unclipped flush for
+  a layered window. NinjaTrader 8's chat window, a WPF layered window around a
+  WebView2 page, showed only its grey background (WineHQ bug 58921). A child of the
+  layered window's own process still shows nothing, since it paints into the layered
+  surface that the next `UpdateLayeredWindow()` overwrites
+- **wineserver, winex11**: an OpenGL child window that draws on demand keeps its picture
+  when a window above it in the window tree moves, also when the child belongs to another
+  process (four commits from Kuenec, giang17/wine pull request 36). The frame of an
+  offscreen client surface is only in the top-level window, at the place the surface had.
+  winex11 copies it again when the surface has moved; the server tells the process that
+  owns a pixel format window when an ancestor moved it, keeps the DC of another process
+  out of the pixel format windows below its window, and invalidates the windows of other
+  processes in a subtree that moved. Measured with the test program of the pull request
+  (a frame, a movable form, a panel and a 480x300 OpenGL child that draws once and then on
+  `WM_PAINT`; 60 captured frames per second, a frame counts when the whole picture
+  shows): with the child in the host's process 14 of 180 frames while the form moved,
+  now 180 of 180; with the child in a second process 0 of 180 while the host repainted,
+  0 of 180 while the top-level moved and 0 of 120 afterwards, now 180, 180 and 120 (Xvfb
+  with llvmpipe; on the devel branch with NVIDIA 13 of 180 and 180 of 180 for the first
+  case, 0 and 180, 180, 120 for the second). The pull request names FabFilter Pro-DS in
+  FL Studio, an OpenGL editor in FL Studio's plug-in bridge and the WebView2 panel of
+  iZotope Nectar 4 Voices; these are not installed here and not measured. The opengl32
+  test of rendering into a window of another process, the time until the GDI output of a
+  child of another process shows (0.0 to 0.1 s) and `user32:msg` (28 lines) are the same
+  before and after; `user32:win` reports no line it did not report before
+- **winex11**: an offscreen OpenGL drawable presented through EGL waits for its swap with
+  `glFinish()` instead of `eglWaitClient()` before the present blit copies it (from Johnny
+  Wishoff, giang17/wine pull request 38). The pull request measured `eglWaitClient()` at
+  18-19 ms per swap under Xwayland on NVIDIA, against about 2 ms for `glFinish()`. FabFilter
+  Pro-Q 4, whose OpenGL editor is a child window and therefore always offscreen, ran at 37
+  instead of 60 frames per second in REAPER for Linux over yabridge, and quitting REAPER
+  stopped in `IPlugView::removed()` of the editor in 3 of 3 runs; now 60 frames per second
+  and a clean quit in 3 of 3 (Plasma Wayland with KWin 5.27, Xwayland 23.2.6, NVIDIA 580).
+  Under X11 both waits give 60 frames per second. The wait itself came in for the black
+  Studio Assistant popup of Studio Pro 8 (issue 308); that popup no longer comes up black
+  even without any wait (0 of 12 under X11 and under Xwayland), and with `glFinish()` it
+  stays at 0 of 12 in both
+- **winex11**: an offscreen OpenGL drawable presented through EGL is shown with the frame that
+  was swapped, not with the one before (issue 746). An OpenGL or Direct3D child window is
+  presented by copying its redirected client window, and with a swap interval the swap lands
+  there with the next refresh of the monitor only; `glFinish()` (the entry above) does not wait
+  for that. In a row of swaps the copy took the frame before in 297 of 300 cases (NVIDIA 580,
+  Xwayland, KWin 5.27): everything was shown one frame late, and the last frame of a row not at
+  all until the application drew again (0 of 24 runs, unmodified Wine 12.0-rc2 as well). Such a
+  drawable is now swapped without an interval, copied, and the swap returns when the next frame
+  of the monitor begins: 300 of 300 and 24 of 24, with 60.1 frames per second for an interval
+  of 1 and 30.1 for 2 on a 60 Hz monitor. `eglWaitClient()`, used before `glFinish()`, showed
+  the right frame but held every such window at 53 frames per second or less. vatSys, which
+  draws each of its map windows without a pause, uses 33 to 35 % of a core instead of 44 %
+  with four of them and no aircraft drawn (giang17/wine issue 46). Drawables that are on screen keep
+  their interval
+- **winex11**: a DC on a window whose top-level belongs to another process takes the
+  visual that top-level was created with instead of the default one. The xrender picture
+  format follows the DC's visual, and a format whose depth differs from the drawable's makes
+  `XRenderCreatePicture` fail with BadMatch, a fatal X error. WebView2's GPU process
+  presents a DirectComposition swap chain into its intermediate D3D child window under the
+  browser process's tooltip top-level, which carries a depth-32 ARGB visual
+  (`WS_EX_NOREDIRECTIONBITMAP`); the GDI present of the first tooltip killed the GPU process
+  (Splice INSTRUMENT with WebView2 runtime 154). The visual id is published on the window as
+  a property next to the X window id, so the lookup is a client-side `XGetVisualInfo`
+  without a round trip.
+- **hidparse.sys**: a HID device whose report descriptor lists 32 or more single usages in the first
+  input, output or feature item is no longer refused. The array for them grew once, to 32
+  entries, and the list of one item ended at 255, so the device did not appear at all. Of 18
+  synthetic descriptors with 1 to 5000 usages (`projects/hidparse-limits-684`) 12 were handled
+  wrongly before and none is now: up to 629 usages every value lands in its own place, and from 630 on,
+  where the 16-bit size of the preparsed data ends, the descriptor is refused. Before, one with
+  1000 usages in small items was accepted with its size cut off to 38524 bytes. The HID driver
+  test of dinput passes. The report comes from dguedry/vstenv (Komplete Kontrol S88 MK1, 264
+  usages in one item); not tested with the device (issue 684)
+- **win32u**: `ShowWindowAsync()` returns TRUE for a window of the calling thread. Wine
+  shows such a window directly and returned whether it had been visible before, so a
+  hidden window gave FALSE although it was shown; the return value tells whether the
+  request was started. The OpenGL view of the Waves V17 plug-ins shows its window this
+  way and takes a 0 with a last error set for a failure; the editor then went on without
+  its frame and read through a NULL pointer. Waves Flow Motion crashed REAPER when it was
+  inserted (WaveShell `+0x86b80`), and through yabridge the same fault ended in the stack
+  overflow described under *ntdll (exceptions through Unix frames)*. Test program: the
+  hidden window of the own thread gave 0 and gives 1, a visible one, windows of another
+  thread and an invalid handle are unchanged. Flow Motion's editor opens in REAPER and
+  can be operated
+- **win32u / wineserver (hook chains)**: a thread keeps the hooks it calls for a hook id
+  and asks the wineserver only when the hooks of its queue change; the server counts every
+  change in the queue's shared memory (from Kuenec, giang17/wine pull request 36).
+  Calling a hook took a server request to start the chain, one for each
+  `CallNextHookEx()` and one to finish. FL Studio 2026 sends itself thousands of messages
+  per second, and a plug-in that sets a `WH_CALLWNDPROC` hook on its thread puts a hook
+  call on each: with the editor of Minimal Audio Current open, 9211 `WH_CALLWNDPROC` calls
+  per second (REAPER: 81). FL's main thread went from 14.4 to 11.2 % of one core, the
+  wineserver from 8.0 to 4.5 %, the main thread's context switches from 25900 to 7800 per
+  second (devel branch, NVIDIA). `SendMessage()` to a window of the own thread with one
+  `WH_CALLWNDPROC` hook takes 0.61 µs instead of 10.62 µs (0.35 µs without a hook). The
+  order of calls in a chain whose hooks remove themselves is the same as before and as on
+  Windows 10; low-level and WinEvent hooks are not cached. `user32:msg` reports the same 28
+  lines before and after, `user32:input` the same apart from one line that varies between
+  runs
+- **win32u / wineserver (layered child windows)**: a child window that is given a bitmap
+  through `UpdateLayeredWindow()` shows that bitmap over everything its top-level window
+  draws, as on Windows, and is not asked to paint. Before, such a child got a window
+  surface and a host window of its own: a window procedure that does not validate (the
+  editors of iZotope's plug-ins, according to giang17/wine pull request 36) received
+  `WM_PAINT` without end, 124368 in one second in a test program, and no timer of the
+  thread ran. The bitmap is now kept and blended over the bits of the top-level window's
+  surface for the duration of each flush; the surface never holds it. The server takes the
+  child out of the regions its parent and siblings are clipped by and gives it no visible
+  region (new paint flag, server protocol 934). Three commits of the pull request
+  (Kuenec) take the bitmap away from a host window of its own and keep `WM_PAINT` from
+  the window procedure; the composition replaces their drawing into the surface, which
+  left the picture of the parent under a translucent child at what it was at the first
+  update. Measured against Windows 10 with a half transparent red child (`0x80800000`),
+  `COLORREF` values read from the screen: a parent that turns from blue to green shows
+  under the child with and without `WS_CLIPCHILDREN` (`007f80`; before `007f80` without
+  and `7f0080` with it), a parent shown only after the child's first update as well
+  (`7f0080`, before `000080`); six updates read like one; after a move through `pptDst`
+  or `SetWindowPos()` the old place shows the parent; the kept half of a colour-keyed
+  bitmap shows (before the bitmap was missing); the child stays in place when the
+  top-level window moves (before it was gone); it is drawn over a sibling above it in the
+  Z order, and a child of its own does not show. The window procedure gets no `WM_PAINT`
+  and a 50 ms timer fires 20 times in one second (Windows 15). All of these read the same
+  on Windows. A window that presents through a client surface (OpenGL, Vulkan) draws past
+  the window surface: the bitmaps of the layered windows above it are blended over each of
+  its frames, put together in a pixmap and sent in one blit, and when such a layered window
+  changes its bitmap, place or visibility the last frame is presented again. Measured
+  against Windows 10 with an OpenGL window that presents green, then blue, under a layered
+  child (or a layered sibling above it) of half transparent red, fully transparent and
+  opaque white parts: the 32 screen pixels read the same as on Windows (`007f80`, then
+  `7f0080`; the transparent part shows the frame; after the layered window is hidden the
+  last frame shows although the GL window does not present again). iZotope Aurora 1.2.0
+  draws its editor through OpenGL and its dialogs (trial mode, usage data, options) and
+  its Presets popup into layered children of the GL window: with the bitmap composed only
+  at the surface flush the editor stayed on its first frame, the dialogs never showed and
+  every click went to the invisible dialog; with the layered children clipped out of the
+  GL window the editor under the Presets popup was black. Now the editor shows dimmed
+  under the dialogs and under the popup as drawn. Blended over the window after the frame,
+  the popup was missing from 40 single frames of a 30 s capture at 60 fps while the mouse
+  moved over it; put together in the pixmap it is in all 1800 frames of two 30 s captures
+  without mouse movement, and under the mouse it no longer blinks (observed at the screen,
+  not captured). Below a top-level window of another process (a plug-in editor in the
+  window of its host) the process of the child cannot reach the surface. It drew the
+  bitmap through the window DC there: a second half transparent update blended over the
+  first, and the picture stayed when the process ended without destroying the window. The
+  bitmap is now in a section that the server hands to the process that owns the top-level
+  window (server protocol 935); that process is told when the bitmap, the place or the
+  visibility of the child changes and when the child is gone, and composes the bitmap as
+  it does for its own children; a window of the child's process that presents through a
+  client surface blends it over its frames. Measured against Windows 10 with a host and a
+  client process (`projects/layered-foreign-670` in the workspace, 32 result lines, 30 of
+  them screen pixels, two Windows runs the same): 18 lines differed before, 2 differ now,
+  in 3 of 3 runs. A half transparent red child of the host's blue top-level window reads `7f0080`
+  after an opaque update (before `0000ff`) and `007f80` when the host repaints green
+  (`0000ff`), and the place shows the parent when the client ends without
+  `DestroyWindow()` (before the picture of the child); below a child window of the host
+  it reads `7f7fff`, then `007f80` (before `3f3fff`, `1f1fff`); below an OpenGL window of
+  the client it follows the frames (`7f0080` over blue, before `007f80`) and the frame
+  shows after it is hidden (before `003fc0`); moved with `SetParent()` into the host's
+  window and back it shows in both (before it was missing after the way back). Two
+  differences remain: a layered child that paints itself and never calls
+  `UpdateLayeredWindow()` shows (Windows shows nothing), and a layered child inside a GDI
+  window of its own process below a top-level window of another process is still drawn
+  through the window DC, since the output of that window goes straight to the drawable
+  and nothing holds it (a second half transparent update reads `0000ff` there, Windows
+  `7f7fff`). The DC of the parent does not return the bitmap, as on Windows.
+  `user32:msg` reports the same 28 lines before and after, `user32:win` no line it did not
+  report before; REAPER 7.78 starts, paints and quits as before
+- **win32u**: a mouse capture taken without a menu or move/size loop ends with
+  `WM_CANCELMODE` when the window manager moves, resizes or changes the state of a window
+  of that thread, unless a mouse button is held. The press on the window manager frame
+  never reaches Wine; on Windows it would go to the capture window as a client click. WPF
+  menus (SynthEdit 1.5) take the mouse that way, so an open menu stayed open and stayed
+  behind at its old screen position while the window was dragged away. Win32 drop-down
+  lists lose their capture the same way but have no handler for it, so they still stay
+  until the next click. WineHQ bug 12027.
+- **win32u**: `TrackPopupMenu()` keeps the mouse capture on the owner window, as Windows
+  does, instead of moving it to the menu window, and a popup menu that does not track the
+  right button (no `TPM_RIGHTBUTTON`) no longer swallows that button. Its `WM_RBUTTONUP`
+  goes to the owner in screen coordinates, where `DefWindowProc` turns it into
+  `WM_CONTEXTMENU`, and a right click outside the menu ends it and stays in the queue like
+  a left click; neither happens while the left button is held for the menu. During the
+  menu `GetCapture()` and `GUITHREADINFO.hwndMenuOwner` name the owner, the owner gets
+  `WM_CAPTURECHANGED` when the menu ends, and a second `TrackPopupMenu()` from one of its
+  handlers fails with `ERROR_POPUP_ALREADY_ACTIVE` unless it passes `TPM_RECURSE`. An
+  application that opens a context menu from `WM_RBUTTONDOWN` and finishes the press in
+  `WM_RBUTTONUP`, `WM_CONTEXTMENU` or `WM_CAPTURECHANGED` never saw those messages; Groove
+  Agent SE opens its menus with an invisible `SMTG MessageOnlyWindow` as the owner. The
+  pointer grab of the X11 driver stays on the menu window, since the owner need not be
+  mapped. Measured against Windows 10 19045 with a self-driving probe: the eleven gestures
+  of the first reference run now give the same messages. The new `test_menu_owner_input`
+  passes, and the two capture checks in the user32 message tests that were marked todo now
+  pass as well. Still different: the middle button, which Windows passes to the owner
+  during a menu, and `WM_MENURBUTTONUP`, which Wine does not send.
+- **winex11 / win32u / wineserver**: the driver reports the pointer on the frame the window
+  manager draws around a window (`LeaveNotify`), as the non-client area of that window.
+  Without a report the position the server holds stays where the pointer was last seen inside
+  the window, and the `WM_MOUSEMOVE` the server synthesizes after every window move falls on
+  a different part of the window after each step of a window manager drag: in SynthEdit 1.5,
+  and in vatSys under KWin on Wayland, the menu bar items lit up one after another while the
+  window was dragged by its title bar. The visible rectangle of a window does not contain the
+  frame, so a plain position there went to the window behind: the pointer on the title bar of
+  a sub-window activated the main window if that takes the focus on mouse moves. The driver
+  now names the window, win32u runs `WM_NCHITTEST` for it, and the server keeps the position
+  with that window while it is moved (`is_point_on_host_frame()`), so the window gets
+  `WM_NCMOUSEMOVE` with `HTCAPTION`, as on Windows.
+- **winex11**: on Xwayland the pointer is taken to be on the frame only when no X window has
+  it. Xwayland does not see the pointer once it is on a surface that is no X window, the
+  frames a Wayland compositor draws included; it then puts it on the root window, at the
+  point where it was last seen inside the window. With a real mouse it does the same for an
+  instant on every crossing from one X window to another, and the driver used to take that
+  for the title bar as well: it sent a position just outside the window, the window behind
+  got it, and a drop-down closed under the pointer (vatSys, giang17/wine issue 44).
+  `XQueryPointer()` tells the two apart; a window that really was entered reports the pointer
+  itself. Enter and leave events at the point where Xwayland lost the pointer are ignored for
+  other windows, which come under it when the window is moved away, and `GetCursorPos()`
+  returns the place outside, so `WM_MOUSELEAVE` still arrives. Measured with
+  `projects/stale-leave-739` (a window that takes the focus on mouse moves, an owned window
+  over it, a popup that closes when that is deactivated; relative pointer motions as from a
+  mouse), before and after: popups closed under the pointer, KWin 6.8.4 with Xwayland
+  24.1.15 17 of 60 and 0 of 60, KWin 5.27.11 with Xwayland 23.2.6 1 of 60 and 0 of 60; mouse
+  moves the main window got during a title bar drag of 159 steps, 159 and 0, 96 and 0, and
+  126 and 0 with KWin 5.27.11 on X11. vatSys itself under KWin 6.8.4, position menu of the
+  Ground window: 1 of 40 and 0 of 80. The user32 `input`, `msg` and `win` tests have no new
+  failure, and `input` gets 12 spurious `WM_INPUT` messages less.
+- **winex11**: while the window manager moves a window on `_NET_WM_MOVERESIZE` (a title bar
+  the application reports as `HTCAPTION`), the driver holds the capture on that window and
+  the loop waiting for the end of the move no longer passes it mouse messages — what the move
+  loop of win32u does, and Windows. The window manager has the pointer grabbed for the whole
+  drag, so the position the server holds stays where the drag started, and the
+  `WM_MOUSEMOVE` the server synthesizes after every step of the move went to whatever window
+  the moved window had under that point; the `LeaveNotify` report above never comes when the
+  drag starts inside our own window. Power BI Desktop 2.158 draws its title bar in WebView2:
+  its six title bar buttons lit up one after another while the window was dragged, the
+  frozen point wandering across 331–1493 px of the window's width in one capture; with the
+  capture on the moved window in 405 of 412 samples of a drag, none lit up. A plain capture:
+  with `GUI_INMOVESIZE` the driver would grab the pointer the window manager holds.
+- **winex11**: a window manager move ends when the button is released, also while the thread
+  always has a message to dispatch. The loop that waits for the end of the move
+  (`move_resize_window()`) looked at the pointer only once the message queue was empty. A
+  window that is invalidated again before its `WM_PAINT` returns never lets it run empty, nor
+  does a timer whose handler takes longer than its interval: the thread stayed inside
+  `SC_MOVE`, mouse clicks went nowhere, and a press on the caption of another window started
+  the next `SC_MOVE` inside the first one. This matches the stacks of a vatSys that stopped
+  responding with live traffic (giang17/wine issue 43); in vatSys itself it is not reproduced.
+  The loop now returns to the pointer after 100 ms of messages. Measured with a window that
+  is invalidated every 10 ms (`projects/move-loop-busy-43`, KWin 6.8.4, Xwayland 24.1.15): with
+  a `WM_PAINT` of 30 ms the move did not end within 4 s, with unmodified Wine 11.0 either, and
+  ends 144–249 ms after the release now; with one of 400 ms, 423–778 ms after it; without load
+  5–17 ms, as before. The move loop of win32u, used without a window manager, gets the release
+  as a message and was not affected (issue 740).
+- **winex11 / win32u**: at scaled DPI the geometry a window manager chooses is not sent back to
+  it rounded. Win32 coordinates cannot express every pixel row at a scale of 1.5, so the visible
+  rect of a window the window manager has placed comes back up to two pixels off, and it was
+  requested like a wish of the application. KWin insists on the geometry of a maximised window
+  and confirms its own again: an exchange without an end, invisible to the application, whose
+  win32 rect does not change, but a `SetWindowPos()` and a caption repaint per round on its UI
+  thread (vatSys at 144 DPI, giang17/wine issue 45). While KWin moves a window it does not
+  answer requests; the one sent at the end of a title bar drag stayed pending, all later changes
+  waited for it, and the X window stood still from then on, also when the application moved or
+  maximised the window. winex11 now remembers the geometry it passed on and the rect it became,
+  and neither requests that rect nor reports it as a change again. A rect that differs from it by
+  a single pixel is a request as before. The exchange also cost clicks, on this branch only: each
+  round cancels a plain mouse capture, and one between the arrival of a button release and the
+  moment the thread read it took the capture from the pressed button. win32u now keeps the
+  capture until the thread has read the release. Measured with
+  `projects/maximized-dpi-fight-45` (KWin 6.7.5, Xwayland 24.1.14, 144 DPI, client area of the
+  maximised window at row 31), `ConfigureNotify` per second with the pointer moving and clicks
+  that arrive: this branch 10042 and 18 of 60 before, 0 and 60 of 60 now, 60 of 60 also with the
+  win32u part alone; unmodified Wine 11.0 3808, 12.0-rc2 80, 60 of 60 clicks each. After a title
+  bar drag, five steps of one unit by the application, maximising and restoring all reach the X
+  window; with unmodified 11.0 and 12.0-rc2 none does. Nothing changes at 96 DPI (issue 742).
+- **winex11**: the window manager is offered no close function (`MWM_FUNC_CLOSE`) while the
+  window's `SC_CLOSE` is grayed, disabled or missing in its system menu or the class carries
+  `CS_NOCLOSE`. That is the test `WM_DELETE_WINDOW` is already discarded under, and the
+  state the caption close button is drawn grayed in on Windows; the hints offered the
+  function for every enabled window, so KWin drew an active close button whose click went
+  nowhere. Qt 6 grays `SC_CLOSE` for a window created without `Qt::WindowCloseButtonHint`:
+  the preferences and view options dialogs of Dorico 6 could not be closed from the title
+  bar, while `Esc` and the dialog's own button worked. The button is now drawn disabled.
+- **winex11**: a tool window (`WS_EX_TOOLWINDOW`) with a full caption gets its frame from
+  the window manager like any other titled window. Since 2007 Wine has left every tool
+  window undecorated and drawn the caption itself, so REAPER's floating FX chain windows,
+  captioned `WS_EX_TOOLWINDOW` popups, showed Wine's own title bar inside the
+  desktop theme. Tool windows without a caption (menus, tooltips, shadows) and windows
+  that draw their own non-client area stay undecorated, and the window keeps its Windows
+  geometry: the smaller tool window caption is what the window manager's frame replaces.
+  Checked in REAPER, Cubase and Ableton Live 12; FL Studio and Fender Studio Pro 8 draw
+  their own frame and are unchanged. Setting `DecorateToolWindows` to `N` under
+  `HKCU\Software\Wine\X11 Driver`, or per application under
+  `HKCU\Software\Wine\AppDefaults\<app.exe>\X11 Driver`, restores the previous behaviour.
+- **winex11**: an ownerless layered popup that never takes the focus (`WS_EX_NOACTIVATE`) and is
+  neither click-through (`WS_EX_TRANSPARENT`) nor topmost is managed by the window manager. Codejock
+  Xtreme Toolkit Pro draws the drop shadow of its frames into such a window (`XTPFrameShadow`,
+  style `0x94000000`, ex style `0x08080080`, WineHQ bug 60187); `is_window_managed()` mapped it
+  override-redirect, so the shadow stayed above every other window and on every virtual desktop,
+  where on Windows it is an ordinary top-level window. The bug's proposed test leaves out
+  `WS_EX_NOACTIVATE` and `WS_EX_TOPMOST` and would also catch the four shadow windows JUCE 8
+  creates around every popup menu and tooltip (ex style `0x00080088`, no `WS_EX_TRANSPARENT`).
+  Measured on Xvfb with kwin_x11 with a reproducer carrying the Codejock styles
+  (`shadow524.c`): override-redirect before, managed after with
+  `_NET_WM_DESKTOP` and skip-taskbar states, below a foreign window that is activated; topmost,
+  click-through, owned and non-`WS_EX_NOACTIVATE` variants and the JUCE 8 menu shadows stay
+  override-redirect. SynthEdit's menus, REAPER with a JUCE 8 plugin editor and FL Studio reach the
+  new branch zero times.
+- **win32u**: a captioned window whose client area reaches into the caption or the borders
+  — an application that draws its own title bar from `WM_NCCALCSIZE` — is shown with its
+  full window rectangle and without a window manager frame (upstream `6cfa941df3f`,
+  Wine 11.20, cherry-picked with its origin; Wine bugs 59877 and 42877). Before, the frame
+  was derived from the standard caption and covered the top of the application's own title
+  bar: a test window that keeps its borders and drops only the caption got decorations
+  `0x7a` and an X window starting 23 px below its client origin; it now gets decorations
+  `0x0` and the whole window. The main windows of FL Studio 2026 (no
+  `WS_CAPTION`), Ableton Live 12 and Cubase 15 (client area inside the frame) keep their
+  frame and geometry unchanged.
+- **win32u**: a captioned window whose client top is not where `DefWindowProc`'s
+  `WM_NCCALCSIZE` put it, or whose client `DefWindowProc` never computed, is shown with its
+  full window rectangle and without a window manager frame as well (vatSys ASD window lost
+  its title bar when maximised, giang17/wine issue 26, issue 534). `DefWindowProc` records
+  the insets it returns from `WM_NCCALCSIZE` in the window, and the visible rect
+  computation compares the client top with that record. Before, the ASD window that
+  `Windows > Air` opens (`WS_OVERLAPPEDWINDOW`, its own 26 px title strip from
+  `WM_NCCALCSIZE`) was undecorated while restored, because its client reaches into the
+  frame; maximised by its own button, the application insets the client by 4/30/4/6, the
+  client lay inside the standard frame, the visible rect shrank to it, the decorations
+  flipped to `0x7a`, KWin put its title bar over the strip and moved the window down, and
+  the application's next `WM_NCCALCSIZE` flipped the hints back with the strip outside
+  the window. Now the decorations stay `0x0` through maximise and restore, the maximised
+  window is the work area ((0,0)-(1920,1080), client (0,26)-(1920,1078)) and the strip
+  stays on screen. A test window with a 30 px strip of its own
+  (`projects/nc-titlebar-test/ncfull.c`) behaves the same at 96 and 120 DPI and in a
+  prefix whose `CaptionHeight` makes the standard inset 30 px too, which a comparison
+  against the standard metrics could not tell apart. Nine standard non-client layouts
+  (plain, client edge, scroll bars, tool window, dialog frame, menu bar, a handler that
+  takes `DefWindowProc`'s answer unchanged, one that adds a band at the bottom) keep
+  `0x7a` and `0x1a` (`stdwin.c`). Unchanged, measured by the `_MOTIF_WM_HINTS` of every
+  mapped window and a `+win` trace: Pianoteq 9, REAPER 7 and its FX window, Ableton Live
+  12 Intro, Nuendo 15 (project window, MixConsole, VST MultiPanner), Power BI Desktop and
+  the NinjaTrader 8 log-in window (both undecorated before), and vatSys's main window and
+  tool windows. The window manager places the maximised undecorated window on the work
+  area, so an application frame that `WM_NCCALCSIZE` keeps at the edge is on screen there
+  (4 px for `ncfull.c`), where Windows keeps it off screen.
+- **dwmapi / win32u**: the sizing border that a window with its own title bar keeps is
+  drawn dark when the application asked for a dark frame.
+  `DwmSetWindowAttribute( DWMWA_USE_IMMERSIVE_DARK_MODE )` (also the value 19 of older
+  Windows 10 builds) was a stub; it now records the request at the window, and `nc_paint()`
+  fills what is left of the frame of a captioned window whose client starts above the
+  caption with the colour of a dark title bar (`#202020`) instead of the light 3D frame.
+  Softube Central 3.1.0 (Electron) drops its caption in `WM_NCCALCSIZE` and keeps a 4 px
+  sizing border on the left, right and bottom; the window has no window manager frame
+  (see the two entries above), so that border was Wine's classic frame and stood out on
+  three sides of a dark window (`D4D0C8 FFFFFF D4D0C8 D4D0C8` from the left edge), with
+  nothing at the top. Chromium takes the request from the Windows app theme: with
+  `AppsUseLightTheme` = 0 under `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+  Softube Central sets the attribute to 1 and its border is `202020` on all three sides;
+  in a prefix without that value it sets 0 and the border is as before. A test window of
+  that kind (`ncdark.c`): light frame without the attribute, `202020` with it, the light
+  frame again after TRUE and then FALSE; a standard captioned window that sets the
+  attribute keeps its window manager frame (decorations `0x7a`) (issue 786)
+- **winex11**: dragging the caption of a maximised window restores it under the pointer
+  and moves it (vatSys ASD title strip, giang17/wine issue 26, issue 547). The driver
+  refused `SC_MOVE` for every maximised window and `DefWindowProc`'s own move loop returns
+  at once for one, so `WM_NCLBUTTONDOWN` on `HTCAPTION` did nothing; a window with a
+  window manager frame never showed it, because there the frame takes the drag. A move
+  started with the mouse is now passed to the window manager (`_NET_WM_MOVERESIZE`) for a
+  maximised window too; sizing and the keyboard move stay refused. A test window with a
+  30 px strip of its own that answers `HTCAPTION` (`projects/nc-titlebar-test/capdrag.c`,
+  KWin 5.27.11 on X11): before, the window stayed at (0,0)-(1920,1080) through press, ten
+  pointer steps and release; now KWin restores it after the third step to 800x500 with
+  the pointer at the same three quarters of the strip width, the window follows the
+  pointer, and the application sees `WM_ENTERSIZEMOVE`, `SC_RESTORE`, the moves and
+  `WM_EXITSIZEMOVE`. A press and release without a move leaves the window maximised; the
+  drag of the restored window is unchanged. The maximised vatSys ASD window (1920x1080)
+  is restored to 804x478 under the pointer and moved the same way.
+- **win32u**: the menu bar is laid out again when its window gets or loses `WS_CAPTION`
+  (giang17/wine issue 31). The items of a bar are measured through
+  `WM_UAHMEASUREMENUITEM` only for a captioned window, and the layout was kept until the
+  items or the width changed, so a window that dropped `WS_CAPTION` at the same width kept
+  the height its owner had answered. Ableton Live 12 makes its bar 4 px taller that way
+  and goes fullscreen by removing `WS_CAPTION` and `WS_THICKFRAME` and placing the window
+  19 px above the monitor; from a maximised window the bar keeps its width, the client
+  area started 4 px below the monitor's top, Live took 4 px off the window height again
+  and again, and the fullscreen request was dropped. Measured with
+  `projects/menubar-uah-caption-test/uahcaption.exe`: the bar is 18 px instead of 22 after
+  the styles are dropped at the same width. Live 12.4.5, KWin 5.27 on X11, F11 from the
+  maximised window: `_NET_WM_STATE_FULLSCREEN` at 1920x1080, before no fullscreen state.
+  Since the backport of upstream's `b94b54c62b7` (Wine 11.22) the bar is laid out at every
+  `get_menu_bar_height()` call, which covers this case without a condition of its own; the
+  test window and Live give the same result.
+- **win32u / user32**: a visible top-level window that loses both `WS_CAPTION` and
+  `WS_THICKFRAME` through `SetWindowLong()`, or gets one of them again, is posted
+  `WM_DWMNCRENDERINGCHANGED` (wParam: has a frame), and when the message is dispatched its
+  frame is computed again (`SetWindowPos()` with `SWP_FRAMECHANGED`, no size, move,
+  Z-order or activation), as on Windows 10, where that also happens when the window
+  procedure does not pass the message to `DefWindowProc` (giang17/wine issue 31).
+  Ableton Live 12 relies on it on the way back from fullscreen to a maximised window: it
+  sets the two styles again and calls `SetWindowPlacement()` with `SW_SHOWMAXIMIZED`,
+  which does nothing for a window that is maximised already, so the client area stayed
+  where the uncaptioned window had it and the window came back undecorated at the size of
+  the monitor. Measured on Windows 10 22H2 and here with
+  `projects/maxstyle-roundtrip-test/maxstyle.exe` (the sequence of Live on a maximised
+  window with a menu bar, the three variants `SetWindowPlacement()`, `ShowWindow()` and no
+  call; which style changes post the message): after the message loop the client area is
+  that of the maximised window again on both. Live 12.4.5, KWin 5.27 on X11, F11 twice
+  from the maximised window: fullscreen, then maximised with its frame at 1920x1045+0+35.
+  Not done: Windows also posts the message when a window is first shown, and it does not
+  compute the frame for a `WS_POPUP` window that got a caption.
+- **winex11**: with several monitors, each side of `_NET_WORKAREA` is applied to the
+  monitor whose edge is nearest to it instead of to every monitor (giang17/wine issue 26,
+  issue 546). `_NET_WORKAREA` is one rectangle for the whole X screen; KWin sets only that
+  and not `_GTK_WORKAREAS_D0`, and `get_work_area()` intersected it with each monitor, so
+  a panel at the bottom of a low monitor cut the work area of a taller monitor beside it
+  at the same height. A window the application maximises (`ShowWindow(SW_MAXIMIZE)`, a
+  maximise button it draws itself) is sized from `rcWork`, so it first stopped there and
+  reached the monitor's bottom only when the window manager placed it. A side of the
+  rectangle that lies inside several monitors now belongs to the monitor that a panel
+  explains with the least thickness; monitors at the same distance are all cut as
+  before, a single monitor and a window manager with `_GTK_WORKAREAS_D0` are unchanged.
+  The panels' `_NET_WM_STRUT_PARTIAL` cannot give the answer: Plasma 5.27 on X11 sets a
+  strut of zeros for a panel whose edge is not the edge of the X screen, and under a
+  Wayland session the panels are no X windows. Measured with
+  `projects/workarea-546/workarea.exe` (`GetMonitorInfo`, window rectangle after
+  `SW_MAXIMIZE`) on Xwayland with two outputs of 1024x600 and 1024x800 side by side and
+  `_NET_WORKAREA` set by hand: for `0,0,2048,560` the second monitor's work area ends at
+  800 instead of 560 and the maximised window at 804 instead of 564, the first monitor
+  keeps 560; a panel at the bottom or right of the second monitor, at the left of the
+  first and at the top of both give the expected work areas; one monitor with a 44 px
+  panel keeps 1036. A monitor with a panel of its own that another monitor's panel hides
+  in the single rectangle gets its whole area.
+- **win32u / winex11**: a top-level window the window manager raised on its own (a click
+  under X11) is brought to the top of the win32 Z-order as well, as Windows does on
+  activation, and the win32 order that results is applied back to the X stacking. An
+  application may keep another of its windows above the activated one from
+  `WM_WINDOWPOSCHANGING` — Cubase 15 implements *Always on Top* for its tool windows that
+  way (the Audio Performance monitor carries neither `WS_EX_TOPMOST` nor an owner) — and
+  Wine then saw no Z-order change at all: `set_active_window` never touched the Z-order,
+  so the project window already sat below the monitor in win32 terms while KWin had just
+  raised it over the monitor. `winex11` had no way to express a sibling-relative order
+  either: `XConfigureWindow` with `CWSibling` is refused with `BadMatch` under a
+  reparenting window manager, and a pure raise is dropped for managed windows (upstream
+  `69e3a51b3dc`). The driver now sends the EWMH `_NET_RESTACK_WINDOW` message for a
+  window the win32 order puts below a visible sibling, on every Z-order change and, flagged
+  by win32u, after a window-manager raise; a change of `_NET_CLIENT_LIST_STACKING` is
+  checked for the active window too, since a click on the frame never reaches Wine.
+  Verified with Cubase's monitor against clicks into the inactive and the active project
+  window, the monitor and the KWin title bar (12/12 keep the monitor above); the user32
+  window tests are unchanged. With the project window in KWin fullscreen that was not
+  enough: KWin stacks the active fullscreen window in a layer of its own, which no
+  `_NET_RESTACK_WINDOW` request crosses. While the win32 order keeps an ownerless, visible
+  tool window of the same process directly above a managed window, `winex11` therefore also
+  makes it transient for that window (`WM_TRANSIENT_FOR`), which KWin carries into the
+  fullscreen layer, and drops the hint again when the order changes or the window is hidden
+  or destroyed; a tool window has no taskbar entry to lose, and KWin minimises it together
+  with its main window. Measured with `scripts/repro-432-fullscreen-ontop.sh` (workspace) on
+  KWin X11: above the active fullscreen main window in 0 of 4 steps before, 6 of 6 after;
+  confirmed by the user in Cubase Pro 15.0.30. Cubase hides the monitor itself while another
+  application is active and shows it again on the next click into a Cubase window. On a
+  single monitor, with a fullscreen window that is not maximized as well (Wine clips the
+  cursor only to such a window, `clip_fullscreen_window()` skips maximized windows with a
+  caption; Cubase's project window maximized and then put in fullscreen is not clipped), a
+  tool window kept above stayed visible but could not be clicked: the Expose rectangles
+  of a window growing to fullscreen include the area beneath the tool window, and
+  `X11DRV_Expose()` passed them to `update_window_zorder`, which moved the fullscreen window
+  above the tool window in the win32 order while X kept the opposite. With the cursor
+  clipped to the fullscreen window (its monitor is the whole virtual screen), every click
+  arrives at the clip window and win32 hit-testing picks the target, so the clicks went to
+  the fullscreen window. An Expose beneath the window's transient tool window no longer
+  changes the win32 order (same repro on one 1920x1080 screen: 0 of 3 clicks reach the
+  tool window before, 3 of 3 after; issue 570).
+- **win32u / winex11**: the Z-order resync after a window-manager raise no longer counts a
+  window's own owned popups as predecessors. `sync_zorder_after_wm_raise()` looked for the
+  first visible window above the clicked top-level and, if there was one, requested
+  `HWND_TOP` with `SWP_WINE_ZORDER_SYNC`; an owned popup above its owner is the normal
+  win32 order (`swp_owner_popups()` puts it back there on every Z-order change of the
+  owner), so the request changed nothing in win32 and still made the driver send
+  `_NET_RESTACK_WINDOW(Below, popup)` to the window manager — on every click, as long as one
+  visible owned popup sat above the main window. vatSys (giang17/wine issue 21, 32-bit
+  WinForms, the map drawn with Direct2D) flickered on nearly every map click once one of its
+  owned forms (Jurisdiction, Error Window, the OzStrips form) had ended up above the main
+  window; in the clean launches all of them sat below it. The window manager keeps owned
+  windows above their owner anyway (`WM_TRANSIENT_FOR`, set by winex11 for owned windows).
+  The predecessor walk in win32u and the two in winex11 (`sync_window_position()` for the
+  sibling of a managed window, `net_client_list_stacking_notify()`) now skip windows owned by
+  the window, directly or through the owner chain; an unmanaged window still counts them for
+  "top", since it must not be raised over its own popups, and ownerless predecessors keep the
+  behaviour of the entry above. Measured with `scripts/repro-517-owned-popup-resync.c` (main
+  window with a child, 8 clicks into the child on `:99` with kwin_x11): one owned popup above
+  the main window — resync and `_NET_RESTACK_WINDOW` on 8 of 8 clicks before, 0 of 8 after,
+  the popup stays above in `_NET_CLIENT_LIST_STACKING`; the Cubase pattern (ownerless tool
+  window held above from `WM_WINDOWPOSCHANGING`) — 8 resyncs, 15 restack requests and the
+  tool window above after every click, before and after alike; with both windows the restack
+  now names the tool window instead of the popup. The reporter's build with the equivalent
+  win32u change: 0 resyncs in 26 map clicks against 9 of 13 before, no flicker. user32 `win`
+  tests: the same five failures before and after.
+  A click into a child of the active window (the map, not the main window itself) went
+  through the `WM_MOUSEACTIVATE` branch of `process_mouse_message()` and resynced as an
+  activation, i.e. with `SetWindowPos(HWND_TOP)`, although the window was active before the
+  click and Windows leaves the Z-order alone. Once owned `WS_EX_APPWINDOW` windows counted as
+  predecessors (group transients, entry below), every plain map click in vatSys moved the main
+  window to the top, `swp_owner_popups()` lifted the owned windows back above it, and the map
+  was erased and repainted in full — the map flicker the reporter still saw on Plasma 6.7.5
+  under XWayland with no change of the X stacking (giang17/wine issue 29). Such a click now
+  takes the path of a click into the window itself and only re-applies the win32 place.
+  Measured with `projects/appwindow-taskbar-test/childclick.c` (main window with a child map,
+  two owned `WS_EX_APPWINDOW` windows over it, five clicks into the map on `:99` with
+  kwin_x11): `WM_WINDOWPOSCHANGING` to the main window, `WM_ERASEBKGND` and full-size
+  `WM_PAINT` to the map 5/5/5 before, 0/0/0 after, also with the map focusing itself on
+  `WM_MOUSEMOVE` as vatSys does — the same messages as Windows 10 19045 in the reference VM
+  (`selfclick`: `WM_MOUSEACTIVATE` to the map and the main window, `WM_LBUTTONDOWN`, no
+  Z-order or paint message); vatSys map clicks resync as "already active" (3 of 3); the
+  Cubase pattern of `repro-517` (`tool`, `both`) keeps the tool window above after 8 of 8
+  clicks. user32 `msg` tests: identical failure lines; `win`: no new failure.
+  The re-application itself no longer touches the win32 Z-order either: it passed the nearest
+  *visible* predecessor as insert-after, and with windows that are never shown between that
+  predecessor and the main window (vatSys owns several, between its ATIS window and the main
+  window) the call moved the main window above them, ran `swp_owner_popups()` and invalidated
+  the whole window on every map click — the full map repaint the reporter still measured on
+  Plasma 6.7.5 after the change above, found and analysed by the reporter. It now passes
+  `SWP_NOZORDER`; the driver works the X sibling out of the win32 order anyway. `childclick.c`
+  with three never-shown owned windows (`hidden`): `WM_WINDOWPOSCHANGED`, `WM_ERASEBKGND` and
+  full `WM_PAINT` 5/5/5 before, 0/0/0 after, one restack request per click before and after;
+  Windows 10 19045 sends none of them with the same Z-order. vatSys map clicks: no
+  `swp_owner_popups()`, no post-move invalidation; `repro-517` keeps the owned and the tool
+  window above after 8 of 8 clicks.
+- **winex11**: a click into the main window no longer drops it behind windows of other
+  applications. The resync of the entries above asked the window manager to put the raised
+  window *below* its win32 predecessor (`_NET_RESTACK_WINDOW`, `Below`). KWin applies that to
+  an internal order in which the predecessor still has the place where it was last raised
+  itself, whatever is shown because of a transient relation, so the main window landed there,
+  behind everything that had come to the front since (vatSys with its VSCS window open and a
+  terminal behind it, giang17/wine issue 41; not limited to Wayland). `raise_predecessors()` raises
+  the windows of the same process that win32 has above the active window instead, only when
+  `_NET_CLIENT_LIST_STACKING` shows one of them below it, only once X and win32 agree on the
+  active window, and once per user input. Windows that are transient for the main window —
+  owned ones, and the tool window directly above it from the fullscreen case — need no
+  request at all. A raise without a sibling is used because KWin 5.27 drops a window to the
+  bottom when it is asked to put it above the window it is directly above already. A Z-order
+  the application sets between its other windows keeps the `Below` request. Measured on `:99`
+  with kwin_x11 5.27.11 and a window of another application over the main window
+  (`projects/appwindow-taskbar-test`): two owned `WS_EX_APPWINDOW` windows (`run-foreign.sh`) — the
+  clicked main window behind the foreign window after 5 of 5 clicks before, in front after 5
+  of 5 now, as with unmodified Wine, and no request instead of one per click; two main windows
+  and two tool windows the application keeps above them (`run-twomains.sh`, the Cubase
+  pattern) — wrong after 9 of 9 clicks before, right after 9 of 9 now. `repro-517`,
+  `repro-432` with and without fullscreen, `childclick` and `latemain` keep their order; user32
+  `win` and `msg` tests without a new failure. vatSys on a desktop with two monitors: five
+  clicks into the map of the active main window put it behind the foreign window before, none
+  of them does now; Cubase 15 keeps its Audio Performance monitor above the project window
+  and the MixConsole (issue 736)
+- **winex11**: a window no longer drops behind the main window of its application when it is raised
+  while a menu is open. In the standalone applications of KORG M1 Le and MS-20 (JUCE 5.4.7) a
+  click into a combo box of the *Audio Settings* window put that window behind the main window,
+  and only the drop-down list stayed visible. JUCE raises the window with
+  `SetWindowPos(HWND_TOP)` while it shows the topmost list and its four shadow windows, and
+  the driver passed the resulting place on as `_NET_RESTACK_WINDOW`, `Below` a shadow window.
+  The window manager does not manage that window (override-redirect); KWin does not find it among
+  its clients and lowers the window behind the others of the application instead
+  (`X11Window::restackWindow()`, kwin 5.27 and 6.7). `get_visible_predecessor()` in winex11 now
+  passes over windows the window manager does not manage, also those of another process, and
+  nothing is requested when no other window is above. Measured on `:99` with kwin_x11 5.27.11:
+  the window in front after 0 of 4 clicks before and 4 of 4 now, with the popup in the same and
+  in another process (`projects/popup-restack-816` in the workspace); M1 Le and MS-20 keep *Audio Settings*
+  in front with each of its four combo boxes open (issue 816)
+- **winex11**: an owned popup that is an ordinary application window — neither topmost nor a
+  tool window, not layered, click-through or `WS_EX_NOACTIVATE` — is managed by the window
+  manager even when it is shown without activation. Before, such a popup without caption,
+  frame, system menu or `WS_EX_APPWINDOW` was override-redirect, and KWin draws override-redirect
+  windows in a layer above every managed window, whatever their X stacking order
+  (`Workspace::updateXStackingOrder()`, kwin 5.27 and 6.7): Fender Studio Pro 8's save query on
+  quit (`#32770`, `WS_EX_TOPMOST`) opened below its video player and plug-in windows
+  (`CCLShadowWindowClass`, style `0x9e000000`, ex style `0`), and the application looked frozen
+  until the video player was closed (issue 568). The styles of all top-level windows were
+  recorded while Studio Pro 8, REAPER with a JUCE 8 plug-in, Ableton Live 12 and FL Studio were
+  operated (`scripts/window-style-census.sh`): every menu, tooltip, drop-down list, drag image
+  and framework popup carries at least one of these extended styles — Win32 menus and tooltips
+  `WS_EX_TOPMOST`, JUCE menus and WebView2 popups `WS_EX_TOOLWINDOW`, Studio Pro's small CCL
+  popups `WS_EX_LAYERED`, Live's popups `WS_EX_NOACTIVATE` — and stays override-redirect; FL
+  Studio's browser, channel rack and settings windows match the rule and were managed in the
+  recording already. Measured with `scripts/repro-568-unmanaged-stacking.sh` (an owned popup
+  shown without activation, a topmost captioned window over it, then destroyed; `:99` with
+  kwin_x11): the popup is managed and lies between the main window and the topmost window in
+  `_NET_CLIENT_LIST_STACKING` in 3 of 3 runs, and above the main window once the topmost window
+  is gone. In Studio Pro 8 the query shows above the video player and the plug-in window, and
+  Studio Pro, REAPER, Live 12 and FL Studio worked with their menus, drop-downs and tooltips
+  and quit cleanly (user check). user32 `win`, `input` and `msg` tests: no new failure (two
+  mouse-input failures in `win` and eight hotkey failures in `msg` came and went between runs
+  of the previous build as well). An earlier attempt that restacked the override-redirect
+  windows below the frames in X changed nothing on screen under KWin and is reverted
+  (`a8d19f0bb18`). Wine's own popup menus (class `#32768`) are excluded from the rule: they
+  are created as owned `WS_POPUP` with ex style `0` and get `WS_EX_TOPMOST` only when shown,
+  while `create_whole_window()` decides at creation — the census above saw them after they were
+  shown. Managed, a click on a menu item let KWin activate the menu window, the owner lost the
+  activation and the menu closed before the item was chosen: in REAPER on Plasma Wayland the
+  menu bar and right-click menus opened, but no item could be clicked, while shortcuts worked
+  (issue 629). With the class excluded, menu items work again in REAPER (user check, Plasma
+  Wayland)
+- **winex11**: a captionless popup with a system menu that is a tool window and is shown without
+  activation is no longer managed by the window manager, unless it is layered, click-through and
+  not topmost. JUCE up to 8.0.1 gives every window without a title bar `WS_POPUP | WS_SYSMENU`
+  and shows it with `SW_SHOWNA`; its popup menus (ex style `0x80`, topmost only later) and the
+  shadow strips around them were managed because of the system menu. With focus follows mouse
+  KWin focused a menu as the pointer entered it and then the window the pointer left it for, and
+  JUCE closes a menu once the focus is on a window that is not its own: a plug-in menu in a host
+  frame closed as soon as the pointer moved over it and back. Measured with a JUCE 7.0.9 test app
+  that embeds its editor in a plain Win32 frame (`:99`, kwin_x11, focus follows mouse): the menu
+  stays open in 4 of 20 rounds before and 20 of 20 after; with click to focus, and without the
+  frame, 20 of 20 before and after. The shadow strips JUCE keeps around a main window are tool
+  windows with a system menu too (ex style `0x800a0`, layered, click-through, not topmost) and
+  stay managed: Mosen333/wine `134d557f1c2` and `bf709f42fec` (Martin Osenkov), which this change
+  follows, made them override-redirect as well, and Dexed's shadow strips then stayed on screen on
+  another virtual desktop. The decision is taken when the window is created and on every
+  `SetWindowPos()` before it is shown, so `WS_EX_TOPMOST` cannot tell a JUCE menu from a
+  shadow; the shadows around a menu are decided again when their X window is created anew for
+  per-pixel alpha, by then topmost. In a recorded working session (Cubase 15, FL Studio, REAPER,
+  Studio Pro 8, Live 12 and five other applications, 240 windows) the only windows the rule
+  changes are the menus and menu shadows of a JUCE plug-in in FL Studio; Cubase's Audio
+  Performance monitor (issue 431) has no system menu (issue 769)
+- **win32u**: the palette messages of an activation are sent only on a palettized display.
+  `set_active_window()` sent `WM_QUERYNEWPALETTE` to every newly active window and, when the
+  window answered, broadcast `WM_PALETTEISCHANGING`. Wine's own user32 message tests, which
+  also run on Windows, never require the message: `dlls/user32/tests/msg.c` lists
+  `WM_QUERYNEWPALETTE` 35 times, 33 times as `optional` and twice as `wine_only`, and two of the
+  optional entries carry the note that the message should not be sent. Both messages serve the
+  realization of a logical palette, which only a palettized display has. WinForms answers
+  the message in `Control.WmQueryNewPalette` with `Invalidate(true)`, so under Wine every
+  activation erased and repainted the whole window with its children. vatSys (giang17/wine
+  issue 21) calls `SetFocus` on its map child on every `WM_MOUSEMOVE`; each time the pointer
+  came back onto the map from a popup the main window was activated and the Direct2D map
+  flickered. `is_palette_display()` now checks `RASTERCAPS` of the display DC once per process
+  (winex11 reports `RC_PALETTE` only for a palettized visual) and both messages are skipped
+  otherwise. Measured on a TrueColor display, 11 activations alternating between two windows:
+  11 `WM_QUERYNEWPALETTE` before, 0 after. user32 `msg` tests: the same failure lines before
+  and after; the `test_msg_setpos` steps that expect `WM_ACTIVATEAPP` where Wine sent
+  `WM_QUERYNEWPALETTE` now pass inside their `todo_wine` blocks (9 steps).
+- **win32u / winex11 / wineserver**: owned `WS_EX_APPWINDOW` windows get their own taskbar
+  entry, and owned windows follow their owner as on Windows. vatSys (giang17/wine issue 29)
+  owns its strip windows and VSCS and gives them `WS_EX_APPWINDOW`; on Windows each has a
+  taskbar button, under KDE none had one, because winex11 set `WM_TRANSIENT_FOR` to the owner
+  and task managers never list a transient window. winex11 now makes such windows transient
+  for the root window — a group transient (NETWM 7.3) — with the owner as group leader: KWin
+  keeps a group transient above every window of its group mapped before it, so the owner
+  never comes above them, and task managers list it (Plasma 5 X11 model
+  `xwindowtasksmodel.cpp:224` skips only transients for a known non-root window; the Plasma 6
+  Wayland model takes KWin's parent window, which a group transient does not have). The first
+  version of this change (issue 531) left the windows without any transient hint and had the
+  driver restack the owner after every raise; under KWin on Wayland each of those corrections
+  was a visible frame — the map click flicker of issue 517 came back — and an owner the
+  application activated during a move of an owned window (vatSys focuses its map on
+  `WM_MOUSEMOVE`) stayed above that window for good (giang17/wine issue 29, issue 538).
+  Measured with `projects/appwindow-taskbar-test/run-538.sh` on kwin_x11: with the group
+  transient the owned windows lie above the owner from the first map, and the driver's
+  stacking corrections after clicks and activations of the owner drop from 13 to 0 for
+  `tbtest` and from 11 to 0 for vatSys. Known cost of the group transient: KWin also keeps
+  it above the owned windows mapped before it, so an older owned window cannot be raised
+  above a younger one (vatSys VSCS, mapped before the strips, stays below them where they
+  overlap; the order changes with the map order after a minimise and restore). Taking the
+  owner's transient relation away in issue 531 also exposed where Wine's own owner Z-order
+  differed from
+  Windows 10 (measured with `projects/appwindow-taskbar-test/ownerz.c` in the reference VM):
+  `SetWindowPos(owner, HWND_TOP)` and showing the owner now lift all its owned windows above
+  it, also those below it because the owner was set with `GWLP_HWNDPARENT` after creation;
+  `ShowWindow` minimising the owner sends `WM_SHOWWINDOW(SW_PARENTCLOSING)` to its owned
+  windows and leaving the minimised state `SW_PARENTOPENING`, so they hide and come back with
+  it; `SW_HIDE` keeps the Z-order place of a top-level window that is neither active nor an
+  owner. On the X side the driver restacks such a window below its win32 predecessor after
+  the map (KWin stacks a window mapped without activation below the active one) and the owner
+  below it, and repeats the stacking check once the window manager confirms an activation;
+  the server's expose heuristic no longer moves a window above a window it owns, nor above a
+  same-owner `WS_EX_APPWINDOW` sibling. Measured: `ownerz` order, visibility and messages
+  identical to Windows 10 under kwin_x11 (and under the null driver on the 11.20 experiment);
+  vatSys with six taskbar entries, the strips and VSCS above the map after activation,
+  minimise and restore. user32 tests on the 11.20 experiment with the same changes: `win` no
+  new failure and five `todo_wine` checks succeeding, `msg` identical failure lines.
+  Smoke-tested on the desktop with Ableton Live 12, the KM88 Editor, FL Studio 2026 and
+  Cubase 15 (its tool windows are ownerless and unaffected).
+  A group transient is related only to the group members the window manager managed before
+  it (KWin `X11Window::checkGroup()`, the same in 5.27 and 6.7): an owned window shown before
+  its owner — vatSys shows VSCS and ATIS behind its splash screen and the main window after
+  it — stayed unrelated to the owner, and KWin raised the main window above those two on
+  every click and activation while OzStrips, shown later, stayed above (giang17/wine issue
+  29, issue 548). Such a window now takes the owner as `WM_HINTS` group leader only while
+  the owner is visible, and showing or hiding the owner rebuilds the hints of the owned
+  windows mapped before it, so KWin regroups them behind the owner and keeps them above it
+  from then on. Measured with `latemain.c` (owner shown 2 s after two owned windows) on
+  kwin_x11: the owner lies below them from the first snapshot and the driver's corrections
+  over five click rounds drop from 8 to 0; vatSys's main window, shown after VSCS and the
+  strip windows, is never above them after the start over map clicks and activations
+  (`run-vatsys-clicks.sh`, `xprop -spy`), where before every click raised and lowered it.
+  UTAU 0.4.19 has the same pattern with a 1x1 owner that skips the taskbar (KDE bug 514758):
+  its project window now has `WM_TRANSIENT_FOR` set to the root window and its own taskbar
+  entry, which stays while it is minimised (Plasma 5.27.12 on X11).
+- **Owned windows after their owner is hidden and shown again (winex11)**: an owned window
+  without `WS_EX_APPWINDOW` is transient for its owner (`WM_TRANSIENT_FOR`). When the owner
+  was hidden and shown again KWin did not take the relation up again, although the property
+  still named the owner's window, and raised the activated owner above the windows it owns —
+  the same for a window owned by a dialog after the dialog was hidden and shown. Writing the
+  property again with the same value changed nothing. The driver now removes
+  `WM_TRANSIENT_FOR` from the mapped windows a window owns when it is hidden and rebuilds
+  their hints when it is shown, as it does for the window group of owned `WS_EX_APPWINDOW`
+  windows. Nothing changes for a window whose owner was never shown or is on another thread.
+  Measured with `scripts/repro-508-owned-toplevels.sh --driver x11` from KWin's window list
+  (KWin 5.27, Plasma Wayland session through Xwayland): 4 of 22 checks failed before, none
+  now, also with the main window maximized; on kwin_x11 (stacking from
+  `_NET_CLIENT_LIST_STACKING`) 2 of 9 before, none now (issue 588). A window that loses its
+  owner at run time (`SetWindowLongPtr(GWLP_HWNDPARENT, 0)` and a frame change) no longer
+  keeps `WM_TRANSIENT_FOR`: KWin listed the former owner as its parent, now none; the
+  relation the driver itself gives an ownerless tool window is kept (issue 589)
+- **winex11**: a window shown without activation no longer flashes in the taskbar. KWin marks
+  every normal window it does not activate on map with `_NET_WM_STATE_DEMANDS_ATTENTION`;
+  Windows flashes a taskbar button only on `FlashWindowEx()` or when another process keeps the
+  foreground. The driver now removes the state once per map when the map did not ask for
+  activation or the foreground belongs to the same process, unless `FlashWindowEx()` set it.
+  vatSys's strip windows and VSCS came up flashing on every start.
+- **winex11**: a window with an area that is mapped without activation keeps the hint not to
+  focus it (`_NET_WM_USER_TIME` 0), as upstream sets it. The fork leaves the hint out so that FL
+  Studio comes to the front when it starts, and it did so for every managed window with a caption
+  and without an owner while another window of the process held the foreground. KWin then gave such a window
+  the focus: a top-level window that a second thread showed with `SW_SHOWNOACTIVATE` took the
+  foreground from the main window of the process, which keeps it on Windows 10 and in Wine 11.0
+  and 12.0-rc2. The exception now covers only a window without an area, the 0x0
+  `TApplication` window of a Delphi application, mapped while the main form holds the
+  foreground. FL Studio 2026 comes to the front over a window that had the focus as before (on
+  `:99` with kwin_x11), and without the exception it stays behind it. Of the 51 scenarios of
+  `attach3` (calls in four threads against Windows 10) 32 are as on Windows, 27 before; the
+  other 19 first differ in a `SetActiveWindow()` step. `msg.c:5690` of the user32 `msg` test, an
+  overlapped window shown with `SWP_SHOWWINDOW`, failed in every run and passes now (issue 773)
+- **winex11**: a full-screen popup of the application in the foreground that is shown without
+  activation leaves the activation with the main window. `window_set_wm_state()` requested the
+  activation for every full-screen window it mapped, whatever the application asked for, so a menu
+  drawn in a window of the size of the screen deactivated its owner. A popup with an owner, or
+  one with `WS_EX_TOOLWINDOW` or `WS_EX_NOACTIVATE`, is now left out while a window of its process
+  holds the foreground; the ownerless full-screen window of a game is activated as before.
+  Test program with nine cases on `:99` with kwin_x11 against Windows 10: the owner kept the
+  activation in none of the five cases with such a popup before and in all five after, and the popup
+  is on top; the two controls are unchanged, and the two ownerless cases still differ from Windows on
+  purpose. user32 `win`, `input` and `msg` have no new failure. The report comes from
+  dguedry/vstenv (Komplete Kontrol 2.9.6, menus closing at once), not reproduced with it:
+  version 3.5.5 asks for the activation itself (issue 752)
+- **win32u**: `GetGlyphOutline()` with a matrix that mirrors or turns the glyph no longer depends on the FreeType
+  version (backport of upstream merge request 13024, Paul Gofman, not merged yet). A negative value of the matrix
+  was passed on without its sign in the upper 32 bits, -1.0 became +65535.0. FreeType 2.13.2 ignores those bits,
+  2.15.0 does not: with it 140 of 160 cases (`projects/glyph-outline-mirror-812`: eight matrices, five formats, two
+  sizes) were wrong, black boxes up to 1.9 million pixels high and empty bitmaps, now none, as on Windows 10.
+  WineHQ bug 61115 reports long spikes instead of text in Sure Cuts A Lot 6 Pro and Easy Cut Studio 6 (not
+  checked here). `gdi32_test font`: 0 failures with both versions (issue 812)
+- **win32u**: `GetTextMetrics()` no longer ends the process for a font whose size rounds down to 0
+  pixels per em when it is created with a width of its own. The check for a too large width
+  divided by the text height, which is 0 for Emmentaler-Brace, a music notation font with a cell 24 times
+  as high as its em, at an `lfHeight` from 1 to 11. Windows 10 returns the height 0 too; height, ascent and
+  descent are the same in 108 of 108 combinations of height and width. The comctl32 `status` test,
+  which asks for every installed font in small sizes, ended there and passes now (issue 745)
+- **win32u**: GDI text of an application that leaves the font height at 0 has the size it has on Windows. The
+  default was a cell height of 16 pixels, on Windows it is an em height of 16: Segoe UI came out 16
+  pixels high instead of 21, Arial 16 instead of 18, and a width given with it was ignored. Measured on Windows
+  10 with ten outline font names, for which 0 gives the metrics of -16, with and without a scaled mapping mode. A
+  height that is less than a pixel after scaling no longer selects that default: at a scale of
+  1/10 text with a height from 1 to 9 was 16 pixels high, on Windows it is 2, now 1. Bitmap fonts are
+  unchanged. gdi32 `font` and `mapping`, gdiplus `font` and `graphics` pass (found with issue 745)
+- **win32u**: a process with a user interface starts in 16 ms instead of 57. Each one opened and parsed all
+  fonts of the host and the prefix, about 1500 files here, and started fontconfig for it, 43 ms every
+  time; it counts where an application starts many processes, such as an installer with a helper per
+  file. Now one process records the font list in shared memory and the others take it over, after they
+  have checked that the font directories, the fontconfig configuration, the registry keys, the locale and the
+  environment are the same; otherwise the fonts are parsed as before. The font list is identical with and without
+  it (trace of all faces, and 8918 lines of a program that enumerates every font), 17 kinds
+  of changes to the fonts within a session are noticed, and gdi32 `font`, gdiplus `font` and dwrite `font`
+  and `layout` give the same results in a new prefix. A font file that is overwritten in place, without a
+  change to its directory, is noticed in the next session only. Nothing is stored on disk;
+  `WINE_FONT_LIST_CACHE=0` turns it off (issue 696)
+- **winex11, win32u**: a minimized window that is restored from the task bar is no longer minimized
+  again when the application calls `SetWindowPos()` before it has handled the restore. The window
+  manager had already mapped the window, but `WS_MINIMIZE` was still set, and the position change
+  asked for the iconic state again. A test program that calls it from posted messages
+  (`projects/wm-restore-688`, KWin) stayed minimized in 11 of 11 runs before and is restored in 12 of
+  12 now; the same messages without the call were never affected. A disabled window stays
+  minimized, as on Windows 10 after Alt+Tab and `SC_RESTORE`; its X window is minimized again too,
+  where it was left on the screen before. user32 `input`, `win` and `msg` have no new failure. The
+  report comes from dguedry/vstenv (Cubase 14 took many clicks to restore), not reproduced with
+  Cubase (issue 688)
+- **winex11**: asking for the window properties that dcomp, dxgi, d2d1 and dwmapi set on the
+  windows they render to no longer changes the caller's last error. In a process that never
+  set one, the name has no atom and the lookup failed with `ERROR_FILE_NOT_FOUND`, which stayed
+  as the last error of the user32 call that led there: `EnableWindow( hwnd, FALSE )` returned
+  with error 2 (its `WS_DISABLED` change re-sends the window manager hints, which ask for
+  `__wine_dcomp_popup_parent`), and the user32 `win` test failed `win.c:3779` in every run.
+  With the change it failed in none of 3 runs, and no line appeared that the fork did not
+  show before (issue 587)
+- **win32u**: the full repaint the fork forces after a window moves or resizes
+  (`RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN`) reaches a child window only when it is moved
+  as part of a layout: inside a `DeferWindowPos` batch, or while another window's position
+  change is still in progress, as when a dialog places its controls from its own resize. A
+  child moved on its own keeps its update region and the copied bits, as on Windows. Reaper's
+  Preferences dialog grown by 240x160 in twelve steps keeps 10 485 stale pixels without the
+  repaint (old frame lines of its group boxes, cut buttons), 8 142 with it inside batches
+  only, and none with the layout rule; SynthEdit 1.5's MDI canvas dragged by its title bar,
+  the case of issue 260, leaves the same 0 and 33 pixels for a full repaint with and without
+  it. The user32 `win` test passes `win.c:10986` (`test_update_region`) in 3 of 3 runs instead
+  of failing in every one, and the `msg` test goes from 115 to 101 failures with no new one
+  (issue 587)
+- **winex11**: a null foreground follows the window manager to a foreign client: the desktop
+  window becomes the foreground. JUCE closes its `WS_EX_TOPMOST` menus only once
+  `GetForegroundWindow()` leaves the process, and with the foreground stuck at NULL the KM88
+  Editor's menus stayed above every other window (issue 85). A report of an X window that no
+  longer exists is ignored: during the user32 `win` test KWin named a destroyed window of the
+  test process right before `None`, the desktop process took the foreground and the test could
+  not take it back (`win.c:3240`, 8 of 14 runs before, 0 of 10 after). A null foreground still
+  follows the focus to `xmessage` (issue 587)
+- **win32u / winex11**: the window manager gets the application's minimum and maximum track
+  size as `PMinSize`/`PMaxSize`. `set_size_hints()` sent them only for windows that are not
+  resizable; a resizable window got position and gravity only, so the window manager shrank it
+  below the `ptMinTrackSize` of `WM_GETMINMAXINFO` during an interactive resize, win32 clamped
+  every step back to the minimum (`DefWindowProc`, `WM_WINDOWPOSCHANGING`) and asked for the
+  clamped size, which the interactive resize overrode — after the release the X window stayed
+  small while win32 kept the minimum, and the edges win32 placed outside the visible window could
+  not be grabbed (vatSys VSCS, 610x318 minimum, X window 430 px wide, giang17/wine issue 21).
+  `get_min_max_info()` now caches the track sizes it obtains in the window structure, and the
+  driver reads them through `NtUserCallHwndParam_GetMinMaxTrack` in raw pixels without sending a
+  message (the hints are updated under the driver's own lock, where application code must not
+  run); `PMinSize` goes out for every resizable window, `PMaxSize` only when the application set a
+  maximum. Measured with `scripts/repro-521-min-track-size.c` (minimum 400x300) on kwin_x11: an
+  interactive corner drag left the X window at 92x41 against win32's 400x300 before (19 `mismatch
+  config` warnings), and at 392x266 — the minimum less the frame — after, no mismatch. A
+  `ptMaxTrackSize` of 32767 or more on both axes counts as no maximum (on one axis it is that
+  limit): Chromium and Electron answer `INT_MAX` instead of leaving the default, mapping that
+  size from the window position left the `int` range, and the maximum came out anywhere down to
+  the minimum — the window manager got minimum = maximum, took `_NET_WM_ACTION_RESIZE` away and
+  kept the window at that size, also when maximizing (Waves COSMOS 17 fixed at 320x500, 1057 of
+  1236 hint requests; the repro with `INT_MAX`: "maximum size: 392 by 2147483642" after a corner
+  drag before, no maximum after, a real maximum of 900x900 still arrives as 892x866; issue 607)
+- **winex11**: `_NET_WM_STATE` requests wait while a state change of the window manager is
+  applied. When the window manager changes a window's state, win32u sends the matching
+  `WM_SYSCOMMAND` and the application may place its window several times on the way: Electron
+  answers `SC_RESTORE` with a `SetWindowPlacement()` to its own remembered normal bounds before
+  the window manager's rect is applied. If those bounds cover a monitor, the intermediate rect
+  asked for `_NET_WM_STATE_FULLSCREEN`; the request was dropped a moment later but the window
+  manager still carried it out, the late answer was taken for a fullscreen the window manager
+  had set on its own, and that state is kept on every maximize. Waves COSMOS 17 (normal bounds
+  saved as the full monitor) ended up fullscreen after a drag on the title bar of its maximized
+  window and could no longer be moved, resized or brought out of fullscreen. The driver now
+  marks the window whose state command win32u is applying, records the desired state only, and
+  sends the result once the thread processes events again; a fullscreen state at or after the
+  serial of a dropped fullscreen request no longer counts as the window manager's own. Measured
+  with COSMOS on kwin_x11 (`scripts/608-cosmos-unmaximize-run.sh` in the workspace): the drag
+  ended in FULLSCREEN without move and resize actions before, as a normal 1280x720 window with
+  both in 3 of 3 runs after; fullscreen set by the window manager on a maximized window and
+  Ableton Live's F11 round trip keep their results (issue 608)
+- **winex11**: a window that the window manager keeps hidden is no longer minimized. mutter
+  (GNOME) hides a decorated X11 window until its frames client, `mutter-x11-frames`, has drawn
+  the frame, and a hidden window gets IconicState; `_NET_WM_STATE_HIDDEN`, which mutter and KWin
+  set for a minimized window, is not set then. winex11 took every IconicState it had not asked
+  for as a minimize and sent `SC_MINIMIZE`. While the frames client is slow, as when it has just
+  been started, that reached the application: in a reported log the Arturia Software Center
+  2.13.0 setup (Inno Setup) answered by hiding its wizard for good, on the first start after
+  login, and the Plugin Alliance installer lost its next dialog (the `msi` entry, issue 762).
+  On a window manager that supports `_NET_WM_STATE_HIDDEN`, an IconicState without it is now
+  left to the window manager, and the driver waits for it to show the window instead of mapping
+  the window again. Measured with GNOME Shell 46 as the X11 window manager and its frames client
+  stopped for 2 s (`projects/wm-iconic-frame-765/run.sh` in the workspace): a test window that
+  hides itself on `SC_MINIMIZE`, as the Inno Setup wizard does, was gone before and is shown
+  without `SC_MINIMIZE` in 3 of 3 runs after; a minimize by mutter or by KWin still reaches the
+  application, and restoring the window after it still works (issue 765)
+- **wineserver**: hit tests and rectangle mapping work at negative screen coordinates when the
+  window's DPI differs from the monitor's. `scale_dpi()` (`server/user.h`) multiplied the
+  signed coordinate by an unsigned DPI, so a negative value wrapped around (−780 at 120 → 96
+  DPI became 35790769) and `is_point_in_window()` missed every window whose point lay left of
+  or above the primary monitor: `WindowFromPoint()` returned NULL, mouse messages went to the
+  desktop thread, and the window got neither `WM_SETCURSOR` nor clicks there. Only a DPI-unaware
+  (or system-aware) window on a winecfg DPI above 96 with a second monitor at negative
+  coordinates reaches the mapping; at 96 DPI `map_dpi_point()` returns before scaling. vatSys
+  maximised on a second monitor whose top is at −144 (giang17/wine issue 26, problem 1): the
+  band from the client top (−95) to y = 0 — the MenuStrip and the top of the map — took no
+  input, so the menus were dead and the pointer kept the map cursor until it left the window at
+  the top. The multiplication is now done in signed 64 bits, the form of upstream merge request
+  12210 (open, Rémi Bernon). Measured with `projects/menuhit-533/menuhit.exe` (DPI-unaware,
+  menu bar, 28 px strip child, map child) at 120 DPI on a nested weston with two Xwayland
+  outputs and the primary on the right, window at x = −1000: before, six pointer positions over
+  menu bar, strip and map all missed (`WindowFromPoint()` NULL, no `WM_MOUSEMOVE`) and a click
+  on the menu bar did nothing; after, `HTMENU`, strip and map hits at the expected logical
+  points and the click opened the popup — the same on 11.0 and 11.20. Positive coordinates
+  were unaffected before and after.
 - **win32u**: a window that loses its window surface for direct drawing no longer gets the
   surface's pixels copied over its client area when a pixel format is set on it. The switch
   happens in the first window position change after the client surface was attached, the
@@ -3685,45 +4115,6 @@ This is the recommended branch. What it changes, by subsystem:
   0.1 s after the first fill in 5 of 5 runs; Windows 10 22H2 shows it at its one reading
   after 3.5 s in 3 of 3 runs (`scripts/repro-433-layered-target.sh` in the workspace, place
   `childg`; issue 604)
-- **opengl32, winex11**: a window with a single-buffered OpenGL pixel format shows what is drawn. An
-  application that ends its frame with `glFlush()`, as is usual without a second buffer, got an
-  empty window in 11.0, on NVIDIA and on llvmpipe: a new context did not know that it draws to the
-  front buffer (backport of 59c0d332094 from Wine 11.8, and of 6802b32b385 from Wine 11.1, which corrects
-  the copy back, both Rémi Bernon). On Mesa that copy reads a front buffer EGL does not have and erased the
-  picture, so the back buffer is preserved over the swap there (`EGL_BUFFER_PRESERVED`), which
-  Wine 12.0-rc3 needs as well. `projects/gl-single-buffer-755` draws full frames, full frames with
-  `SwapBuffers()` and 24 squares one after the other: all right now on both drivers, before only the
-  one with `SwapBuffers()`. `opengl32_test opengl` has no failure, as before. The report comes from
-  dguedry/vstenv (Flux:: FluxCenter; issue 755). The copy back did not happen in 11.0, though: win32u
-  did not load `glBlitFramebuffer()`, which the NVIDIA driver of the test machine hid because it
-  copies on a swap. On a hybrid laptop with PRIME render offload FLUX:: Center stayed black and
-  every other square was missing (report by manub5, giang17/wine issue 54). The function is loaded
-  now, the scissor test of the application no longer limits the copy, and `SwapBuffers()` is followed
-  by one as well; Wine 12.0-rc3 needs the last two. With a libEGL that makes the two buffers take
-  turns (`flip/` in the project) 5 of 7 cases failed in 11.0 and 2 of 7 in 12.0-rc3, none now.
-  On the laptop of the report (RTX 3060, driver 580.196.07) FLUX:: Center draws in 5 of 5 starts and
-  all 24 squares are there with build 1625, black and 12 of 24 with build 1616 (tested by manub5)
-- **opengl32 / win32u**: a context that was passed to `wglShareLists()` works when the DC of
-  `wglCreateContext()` is gone. Wine 11.0 creates the destination context again on its next
-  use; `win32u_wgl_context_reset()` destroyed the driver context first and then looked the
-  pixel format up through the creation DC. After `ReleaseDC()` of that DC (a cache DC), with
-  its handle given to another window, or with its window destroyed, the lookup failed and
-  the context was left without driver context. `wglMakeCurrent()` then ran `strlen()` on the
-  NULL result of `glGetString( GL_EXTENSIONS )` inside the Unix call with the WGL lock held:
-  it returned FALSE, nothing was current, and the next WGL call of the process waited for
-  the lock forever. The editor of a Waves plug-in (API-550A, WaveShell1-VST3 17.1) in REAPER
-  stayed black and REAPER froze. Three changes: the context is created again with the pixel
-  format stored in it (what c62a2c3c810 from Wine 11.2 does, without its split of the driver
-  entry, which changes `struct opengl_funcs`); backport of ea502304ffb from Wine 11.2 (Rémi
-  Bernon): the tracked attributes are copied into the new context on a temporary window
-  instead of the creation DC — a clear colour set before `wglShareLists()` was lost once
-  the DC was released; and the extension string is checked before it is measured (code
-  replaced upstream in Wine 11.7). `sharelists.exe` (workspace `projects/wgl-sharelists-599`,
-  eight cases, 64- and 32-bit, llvmpipe): 4 of 8 cases failed before, three of them with a
-  teardown that never returned, the same with wine-stable 11.0; all 8 pass now, as on the
-  11.22 branch. Wine's `opengl32` test: 4998 executed, 37 todo, 0 failures before and after,
-  64- and 32-bit. The API-550A editor draws in REAPER, also after closing and reopening it
-  twice (`:99`, llvmpipe) (issue 599)
 - **winex11**: the GLX calls whose X errors are caught run without the display lock. This is
   the GLX path, which winex11 takes with `UseEGL`=`N` or without libEGL; with EGL, the
   default, the test program below runs 60 s with 2 and with 8 threads. Creating
@@ -3750,266 +4141,686 @@ This is the recommended branch. What it changes, by subsystem:
   with 7,515 and 8,128 rounds. A context of version 9.9 is still refused and the swap
   interval still set on both, and the d2d1 tests ran 40 times in a row without a hang.
   Upstream has the same code at Wine 11.22.
-- **wined3d**: a GDI present of a window below a top level of another process blits
-  through a fresh cache DC instead of the one held since the swap chain was created.
-  That DC keeps the device origin and visible region of the window's position at that
-  time: `invalidate_dce()` runs in the process that moves a window, so a move of the
-  foreign ancestor never marks it dirty in the presenting process. FL Studio's bit bridge
-  (`ilbridge.exe`) parents the plug-in's popup into FL's frame; after the frame was
-  dragged, every present of the plug-in's Direct2D swap chain (the GDI readback path, the
-  window has no X window of its own) still landed at the old position — the plug-in
-  image stayed there while the frame at the new position showed only the borders FL
-  copies along at each drag step (dense vertical lines with a mouse drag, the "stripes"
-  of issue 479). Measured on `:99` with a 400×150 px drag in 40 px steps: all presents
-  after the drag went through the held DC at the old origin; with the fresh DC the image
-  follows the frame and nothing is left behind. The held DC stays as it is, a GL context
-  that is not forced to GDI is bound to it
-- **wined3d**: a GDI present follows `WS_CLIPCHILDREN` and `WS_CLIPSIBLINGS` of the window also
-  when they change after the swap chain was created. The DC held since then keeps the clipping
-  the style asked for at that time. Pro Tools 2026.11 creates the swap chain of its floating
-  "Clip Effects" window first and sets `WS_CLIPCHILDREN` when it puts the panel (Filters, EQ,
-  Dynamics) into the window, a JUCE 7 window drawn with GDI: each present of the window went
-  over the panel, which left a grey box, with parts of the panel after a click on a clip. The
-  present now takes a fresh cache DC once the style differs, as it does below a top level of
-  another process. A test program with a GDI child in a window with a swap chain (child window
-  or top-level, the style never set, set before or after the swap chain, or removed, four swap
-  effects) agrees with Windows 10 on what is visible after a present in all 32 cases, 24 before;
-  the wrong ones were `SEQUENTIAL` and `FLIP_SEQUENTIAL`. The dxgi tests end with 66 failures as
-  before (issue 815)
-- **wined3d**: the frame of a composition swap chain that is repeated in its window is always a
-  finished one. On `WM_PAINT`, on activation and every 200 ms the window's thread copies the last
-  frame to the window again, and it read the buffer in which a present was putting the next frame
-  together on another thread. With two layers on the window (one target with topmost and one
-  without) that buffer holds the lower layer alone for a moment: the editor of oeksound soothe3
-  turned black for one or two frames, 5 to 15 times in 38 s with REAPER for Linux and yabridge
-  without a compositor (giang17/wine issue 34). Finished frames now go into a buffer of their own,
-  and the window's thread reads that one. In a test program with a black layer below an opaque one
-  that presents 60 times a second, sampled about 1700 times a second for 30 s, the window was black
-  3 times before with the timer alone and 90 times with 161 repaints a second, for 6 ms on average,
-  and not once now. The additional copy takes 0.15 ms per present at 940x520 (1.26 ms before, 1.41
-  now, llvmpipe). The two-target test agrees with Windows 10 in the same 39 of 52 lines as before,
-  the dxgi tests end with the same 66 failures (issue 820)
-- **wined3d**: a present of part of a child window with a copy swap effect reaches the screen.
-  A Direct3D 9 swapchain with `D3DSWAPEFFECT_COPY` may present a rectangle and leave the rest of
-  the window as it is. Wine sends such a present through the GDI blit, because a GL drawable
-  does not keep its content over a swap, and the whole presents of the same swapchain through
-  GL. For a child window the two do not meet: its GL frames are copied to the screen from its
-  client window, and GDI output into it stays in a part of the window surface that is not put
-  on screen. WPF with hardware rendering presents the first frame of a window as a whole and
-  every later one as the rectangle that changed; hosted in a child window (a WinForms
-  `ElementHost`, as the TFMS window of the vatSys plug-in Maestro) its content stood still
-  until a resize (giang17/wine issue 40, wine-dev issue 733; setting `DisableHWAcceleration`
-  under `HKCU\Software\Microsoft\Avalon.Graphics` was the way around it). Unmodified Wine
-  11.0 and 12.0-rc2 do not show the partial presents of a child window either and show those
-  of a top-level window one present late. Such a swapchain now keeps what it shows in a
-  texture of the size of the client area: every present writes its rectangle there, and a
-  partial present draws the whole texture into the drawable and swaps. With five presents
-  (whole, two rectangles, a small rectangle, whole) into a child, an overlapped and a popup
-  top-level window through an additional and the implicit swapchain, the screen equals
-  Windows 10 in 30 of 30 rows for 24 before (unmodified Wine 12), on llvmpipe as x86_64 and
-  i386 and on NVIDIA; a WPF rectangle in an `ElementHost` that changes colour every 700 ms
-  shows 8 of 8 colours for 2. After a resize of the child without a new swapchain a partial
-  present shows the whole back buffer until the next whole present. The d3d9 and d3d8 tests
-  `visual`, `device` and `d3d9ex` fail at the same lines as before.
-- **wined3d**: what the fork adds to the way a swapchain presents — always the GDI blit,
-  the GL swap whatever the swap effect, premultiplied alpha, the topmost of the two
-  composition layers of a window — is kept in fields of the swapchain and no longer in
-  flags of its description. The description is the application's, and its flags are
-  replaced with those of a later call. `wined3d_device_reset()` does that, which cleared
-  the preference for the GL swap a top-level window gets: a Direct3D 9 device with
-  `D3DSWAPEFFECT_FLIP` presented through GL until its first `Reset()` and through the GDI
-  blit, which reads the frame back, after it. Of three presents before and three after a
-  `Reset()` with unchanged parameters 0 and 3 took the GDI blit, now 0 and 0
-  (`D3DSWAPEFFECT_DISCARD` and `D3DSWAPEFFECT_COPY`: 0 and 0 before and after). On the
-  rolling branch upstream's `wined3d_swapchain_resize_buffers()` replaces the flags as
-  well since Wine 11.14, and a composition swapchain lost all four with its first
-  `ResizeBuffers()`: oeksound soothe3 kept the frame its editor opened with there (issue
-  656). Each new upstream swapchain flag also took the bit of one of the fork's at a
-  rebase. The functions dxgi calls are unchanged. The tests of two composition targets on
-  one window and of a third-party subclass on a target window give the same lines as
-  before (39 of 52 as Windows 10; six scenarios pass, 64- and 32-bit). Minimal Audio Current, Serum 2, Trinity, Hotline and EPROM - Memory Rites in
-  REAPER 7.82 create their nine targets on nine windows; the first four draw their
-  editors, and a screenshot of EPROM's editor is the same pixel for pixel as before
-  (issue 657)
-- **wined3d (Vulkan renderer)**: the SPIR-V vertex and fragment pipes carry `state_nop`
-  entries for the 13 fixed-function render states that the stateblock turns into
-  replacement shaders (`LIGHTING`, `FOGENABLE`, `SPECULARENABLE`, `COLORKEYENABLE`,
-  `RANGEFOGENABLE`, `COLORVERTEX`, `LOCALVIEWER`, `NORMALIZENORMALS`, the four material
-  sources, `VERTEXBLEND`), as upstream `d231cb2832a` added them to the GLSL pipes. Without
-  them `validate_state_table()` printed 13 `err:d3d:validate_state_table … should have a
-  representative` lines at every device creation with `renderer=vulkan` (65 at SynthEdit's
-  start). Nothing changes in behaviour: the Vulkan context checks none of these states,
-  and `d3d9_test stateblock` gives the same results before and after, 64- and 32-bit.
-  Upstream 11.20 still prints the lines
-- **wined3d**: a 32-bit process keeps up to 1 GiB of buffer memory persistently mapped
-  instead of 128 MiB, and index buffers are suballocated like vertex and constant buffers.
-  With 64 MiB allocator chunks the old limit held two chunks; from the third one on every
-  buffer object was unmapped after use, and the next `WRITE_DISCARD` map from that chunk
-  was mapped through the command stream and waited for it. A dynamic index buffer was not
-  suballocated at all while `ARB_draw_indirect` is available, so each of its
-  `WRITE_DISCARD` maps created a GL buffer through the command stream and waited for it.
-  d2d1 writes the vertices and indices of every primitive that way. vatSys (PE32, SharpDX
-  Direct2D) redraws its whole map after each `ResizeBuffers()`: 35 000–42 000 waits and
-  8–10 s per redraw, the map frozen for about 65 s after a window drag; now 30 waits, the
-  next frame of the map about 180 ms after `ResizeBuffers()` (median, 63 resizes), and
-  idle waits on its render thread from 494 to under 20 per second. Before an indexed
-  indirect draw the indices of a suballocated index buffer, or of one bound at an offset,
-  are copied to the start of a scratch buffer, since `glDrawElementsIndirect()` takes no
-  offset into the element array buffer; this also makes the index buffer offset of
-  indirect draws work, which was ignored before (`d3d11_test`: the 14 `todo` checks of
-  `test_index_buffer_offset` pass, 32- and 64-bit; the test now uses a dynamic index buffer
-  at an offset, which fails 8 checks without the copy). Under the new WoW64 mode, which
-  this branch is built in, `opengl32` keeps the Vulkan mapping of a buffer until the buffer
-  is destroyed, so the higher limit costs no address space there; a 32-bit Wine or an
-  old-WoW64 build pays up to 1 GiB of the 32-bit address space for it
-- **wined3d**: the limit on persistently mapped buffer memory of a 32-bit process is not
-  applied where unmapping a buffer frees no address space. Under the new WoW64 mode
-  `opengl32` gives a buffer storage a Vulkan allocation mapped at a fixed address, or
-  pinned memory, and keeps it in place until the buffer is destroyed; above 1 GiB wined3d
-  still unmapped every buffer after use, which freed nothing, and each later
-  `NO_OVERWRITE` map of it went through the command stream and waited for it. wined3d now
-  maps and unmaps a small buffer once when the adapter is set up and looks whether its
-  address is still committed afterwards; if it is, the limit is skipped. Mesa maps through
-  client pointer ranges that an unmap can give back and keeps the limit. vatSys (PE32)
-  with four map windows, each on a Direct3D 11 device of its own, has 20 to 22 allocator
-  chunks of 64 MiB mapped (1280 to 1408 MiB), with and without the change. In 15 s with 30
-  tracks, 20 937 maps were not accelerated and the threads waited 174 726 times for the
-  command stream on `d2d1-dcomp-11.0`, now none and 209; on the 12.0-rc2 branch 20 891 and
-  64 412, now none and 411. There the 95th percentile of the gaps between frames of the
-  main map falls from 72 and 86 ms to 44 ms with 60 tracks and from 107 and 113 ms to 79
-  and 83 ms with 100 (two runs each way) at the same frame rate; on `d2d1-dcomp-11.0` the
-  frame times stay within the variation between runs. All through GLX (`UseEGL=N`), NVIDIA
-  580.196.07 (issue 764)
-- **wined3d**: the command stream flushes the GL context when it runs out of commands, on a
-  device that presents through GDI. A GL driver holds what it is given until its buffer is
-  full or a flush, a swap or a read asks for it; an application that issues a few hundred
-  draws per frame between long stretches of its own work never fills that buffer, and the
-  GPU started on the frame when the present read it back. The present then waited for the
-  whole frame on the command stream thread, and for as long the X server got nothing
-  through to the GPU: a put of a window surface, and every request of any client behind
-  it, waited too. Minimal Audio Current's Direct2D editor in REAPER (a composition swap
-  chain on a child window, about 141 draws per frame, NVIDIA): the download of a frame
-  took 17.9 ms at the median, 1.1 ms of that for the transfer; all window surface puts of
-  more than 3 ms (113 of 399 in 12 s) fell into a download and carried 88 % of the time
-  spent in puts, up to 20 ms each where a put takes 0.5 ms otherwise. Now the download
-  takes 1.0 ms, and over two runs of 30 s each way the editor runs at 16.6 and 17.0 frames
-  per second for 15.0 and 15.1, the main thread is blocked 9.5 and 10.2 % of the time for
-  18.6 and 19.0 % (waiting for the X server 3.0 and 3.2 % for 12.7 and 13.0 %), the
-  command stream thread takes 8.7 and 8.9 % of a core for 19.1 and 19.4 % and the X server
-  3.7 and 4.0 % for 14.3 and 14.4 %. KORG's Trinity, which takes the same present path and
-  issues the draws of a frame without a pause, is unchanged at 66 frames per second. A
-  swap chain that swaps is not flushed. `WINE_D3D_IDLE_FLUSH=0` turns it off (issue 634)
-- **wined3d**: buffers that Direct3D 10 and 11 applications only write are created without
-  `GL_CLIENT_STORAGE_BIT` on the NVIDIA driver, in 64-bit processes. With the flag a draw
-  takes about 0.6 us more on the GPU for each vertex attribute that
-  `glVertexAttribPointer()` has pointed into the buffer, and the vertices of Direct2D have
-  up to nine of them; the command stream thread waits for that time when it reads the frame
-  back for a GDI present. 1420 small text draws into a 64-bit HWND render target take 16.0 ms
-  per frame for 24.3 ms (RTX 2000 Ada, driver 580.196.07); the same load in a 32-bit process
-  takes 16.3 ms before and after. The memory stays in the system memory, but it is
-  write-combined now, as dynamic buffers are on Windows: reading it with the CPU is slow.
-  Buffers that can be read and devices below feature level 10, where wined3d may have to
-  fetch the contents of a dynamic buffer, keep the flag, and so do 32-bit processes and other
-  drivers. Checked in Studio Pro 8, Serum 2, with the d3d10core and d3d11 tests and with 60
-  Direct2D pictures that are byte-identical. How much an application gains was not measured
-  (issue 747)
-- **d2d1 / wined3d**: the masks of glyph runs go into a ring buffer that the pixel shader reads,
-  no longer into a texture. Each run used to upload its mask and then draw, and the card waited
-  at every change from an upload to a draw, about 5 us with the NVIDIA driver, wherever in the
-  texture the mask went. The buffer is written with `D3D11_MAP_WRITE_NO_OVERWRITE`, which
-  wined3d serves from mapped memory without a command in between. For that wined3d no longer
-  replaces the buffer object of a buffer with itself after such a map: D3D10 and D3D11 map the
-  whole buffer, so every map invalidated all the views of it, and with that the ring took 28.8 ms
-  per frame. 1420 small text draws into an HWND render target take 7.5 ms per frame for 15.4 ms in
-  a 64-bit process and 11.8 ms for 16.4 ms in a 32-bit one (RTX 2000 Ada, driver 580.196.07).
-  In vatSys a repaint of 20 or 40 flight strips takes about 6.2 ms for 10.3 ms, and scrolling them
-  the same; while the window is resized a repaint takes 22.6 ms for 20.6 ms, with less CPU
-  time of the whole process. Studio Pro 8 and Serum 2 draw little text this way and gain nothing
-  to speak of. Both are identical to the pixel, and so are 120 pictures of text on llvmpipe; the
-  d2d1, ddraw, d3d8, d3d9, d3d10core and d3d11 tests give the same results before and after. On
-  the NVIDIA card single pixels of crowded pictures differ by one step of 255, less than the
-  build before differs from itself with other pictures drawn first.
-  `WINE_D2D_GLYPH_BUFFER=0` brings the texture back (issue 748)
-- **d2d1**: consecutive pieces of text drawn with a solid brush go to the card together.
-  Every glyph run, and with `DrawText()` of single characters every character, was a draw
-  of its own: an upload of its coverage, one of the pixel shader constants (they held the
-  place of the coverage), one of the quad, and about 15 state changes. vatSys draws the
-  labels of its radar tracks one character per `DrawText()`, 390 a frame with 30 tracks,
-  and its main map ran into the limit of the wined3d command stream thread. Runs are now
-  collected until something else is drawn or a clip, layer, target or blend mode changes;
-  their coverage goes up in one piece, each quad carries the place of its coverage and its
-  colour, and one draw shows them all, three for ClearType, one per colour channel. A
-  frame of vatSys with 30 tracks takes 194 draws and 550 buffer maps instead of 556 and
-  1752. With 100 moving tracks on a map of 2892x1945 under Xwayland (RTX 2000 Ada) the map
-  runs at 60 frames per second instead of 34, the command stream thread at 73 % of a core
-  instead of 96 %. 1420 single characters in a 32-bit program take 1.2 ms instead of
-  11.6 ms. Text with a gradient or bitmap brush is drawn run by run as before. A quad lies
-  on the pixel grid and is drawn without edge antialiasing, which had scaled the outermost
-  pixels of a run by a hair less than 1: in 11 of 192 test pictures up to 6 pixels differ,
-  by one step of 255. `WINE_D2D_GLYPH_BATCH=0` switches it off. New test
-  `test_draw_text_order()` (issue 758)
-- **d2d1**: `DrawText()` keeps the text layouts of short texts. Every call made a new
-  DirectWrite layout, about 22 of the 23 us it takes for a single character in a 32-bit
-  process. The factory now keeps up to 512 of them, for texts of up to 32 characters, and
-  finds them by the text, the size of the rectangle and every property of the text format:
-  applications change the alignment of a format between two calls. Formats with a trimming
-  sign, a font fallback or a font collection of the application are left out, and so are the
-  GDI compatible measuring modes. 1420 single characters take 1.5 ms instead of 32.8 ms in a
-  32-bit and 1.2 ms instead of 29.5 ms in a 64-bit process. The thread that draws the main
-  map of vatSys takes 47 to 48 % of a core with 100 moving tracks instead of 77 to 80 %, and
-  25 to 27 % instead of 43 to 45 % with 60. 192 pictures with 2000 texts each, whose formats
-  change all the time, are byte-identical in both architectures.
-  `WINE_D2D_TEXT_LAYOUT_CACHE=0` switches it off. New test `test_draw_text_format_changes()`
-  (issue 758)
-- **d2d1**: a filled geometry realization keeps the antialiased meshes it was drawn with.
-  Every `DrawGeometryRealization()` built the mesh of the fill again, with some twenty
-  working arrays allocated, cleared and freed. vatSys makes one realization per track symbol
-  and draws it for every track and history dot with a transform of its own. A realization
-  keeps up to 512 meshes and finds them by the geometry, both transforms of the draw, the DPI
-  and the size of the target; a process keeps at most 64 MiB of them, a 32-bit process
-  16 MiB. With 100 moving tracks the thread that draws the main map of vatSys takes 35 to
-  39 % of a core instead of 44 to 49 %, with 60 tracks 20 to 23 % instead of 24 to 30 %, and
-  the whole process 149 to 158 % instead of 163 to 179 %. 300 small symbols at places that
-  stay take 2.0 instead of 3.05 ms of the drawing thread per picture in a 32-bit and 1.55
-  instead of 2.05 ms in a 64-bit process. Pictures with 300 and 3000 places, some of them
-  moving, are byte-identical with and without the cache in both architectures.
-  `WINE_D2D_REALIZATION_CACHE=0` switches it off. New test
-  `test_geometry_realization_transforms()` (issue 758)
-- **wined3d**: releasing a swap chain detaches its front and back buffers and the GL
-  contexts from it on the command stream thread, before it is destroyed. A context keeps a
-  pointer to the swap chain it last drew to and takes it from the texture whenever it is
-  acquired for a texture of another swap chain. The release drained the command stream and
-  cleared the contexts on the application's thread; the command stream thread, idle from
-  that moment, flushes the context (issue 634) and acquires it for its current render
-  target, and when that was a back buffer of the swap chain being released, the context was
-  attached to it again and read freed memory on every acquire from then on. Pro Tools
-  2026.11 releases the swap chain of its splash screen right after drawing the last frame;
-  with the splash drawn (issue 705, above) it ended during start in 4 of 10 runs with an
-  access violation on the command stream thread, in none of 13 now. A program that releases
-  200 swap chains, each right after a Direct2D draw that was not presented, left 96 to 97
-  contexts on a freed swap chain per run, none in five runs now (64- and 32-bit); the dxgi,
-  d2d1 and d3d9 device tests fail at the same lines as before (issue 705)
-- **opengl32 (WoW64)**: the Vulkan mapping behind a persistently mappable GL buffer is kept
-  for the lifetime of the buffer instead of being created and destroyed around every
-  `glMapBufferRange()`/`glUnmapBuffer()` pair. 32-bit wined3d does not keep its buffer
-  objects mapped (`wined3d_map_persistent()` is false on 32-bit), so every upload maps and
-  unmaps the 64 MiB allocator chunk; on WoW64 each of these went through `vkMapMemory2KHR`
-  (placed) and `vkUnmapMemory2KHR`, which the NVIDIA driver implements as two 64 MiB `mmap()`
-  calls per cycle (`PROT_NONE` over the range to release it, `MAP_SHARED` on `/dev/nvidiactl` to
-  map it again) plus control ioctls. vatSys (PE32, SharpDX Direct2D) made
-  ~1000 such cycles per second, the `wined3d_cs` thread spent 85 % of its time in them, the
-  radar map only appeared after a window move and zooming, resizing and the whole UI lagged
-  by seconds (WineHQ bug 60354 reports the same for 32-bit games). With the mapping retained
-  the chunk is mapped once: `mmap` 5760 → 206 and `ioctl` 17 861 → 2440 in a 3 s sample of
-  the CS thread, and none of the remaining `mmap()` calls maps 64 MiB any more (the driver still
-  opens `/dev/nvidiactl` for about 40 small mappings per second). The 32-bit reservation of the address
-  range was already kept across unmaps, so this costs no additional address space; the
-  retained mappings show up in the process RSS (13 chunks, ~830 MiB for vatSys). The
-  `VkApplicationInfo` of the Vulkan instance that this path creates now carries the right
-  `sType` and `apiVersion = VK_API_VERSION_1_0`; the loader no longer prints
-  `VkInstanceCreateInfo::pApplicationInfo::apiVersion has value of 0` at every GL context
-  creation. Mesa drivers were never affected (upstream MR 11579 adds a driver-side mapping
-  extension for them); upstream 11.20 still re-creates the mapping on every cycle
+- **Virtual-desktop compositor (winex11)**: windows inside a Wine virtual desktop get
+  real per-pixel alpha, which the plain desktop drawable cannot provide. A small
+  XDamage-driven compositor assembles frames off screen and composites them through an
+  ARGB overlay onto an opaque child window, so translucent plugin popups and drop shadows
+  blend correctly instead of showing black or leftover pixels
+- **File drops that open a dialog (winex11)**: an application that shows a modal dialog
+  from `IDropTarget::Drop()` (an import or overwrite prompt after a file is dropped from a
+  file manager) hung in the drop: the dialog appeared unpainted and took neither mouse nor
+  keyboard input. winex11 called `Drop()` from its XdndDrop event handler, and no X event
+  is processed while an event handler runs. The drop is now posted as a driver message and
+  performed from the message loop; `XdndFinished` goes to the source after it, as before.
+  Measured with a test window whose `Drop()` shows a message box and a GTK 3 drag source
+  under KWin: before, and on Wine 11.0, the box answered neither a click nor Return until
+  the process was ended; now the click closes it and the source sees the drag end. A
+  `Drop()` that returns at once and a drop on a `WM_DROPFILES` window behave as before.
+  WineHQ bug 46522 describes the hang for FormatFactory, Audacity, Ableton Live 9 and Total
+  Commander; none of them was tested here (issue 686)
+- **Drops on child windows and `DragLeave()` after a drop (user32)**: backports of
+  e0d2ddb409c from Wine 11.9 (Bernhard Übelacker, WineHQ bug 59425) and 8ca473d0c6a from
+  Wine 11.14 (Zhou Zhang). A file dropped on a child window that accepts files
+  (`DragAcceptFiles()`) while its top-level window does not was delivered as `WM_DROPFILES`
+  to the top-level window, with the point in that window's coordinates; it now goes to the
+  child (test window: before in the main window at 246,183, now in the child at 146,83).
+  And a drop target got `DragLeave()` right after a successful `Drop()`; now it gets it
+  only when the drag leaves the window or is cancelled (issue 698)
+- **Closing a window while a menu is open (winex11)**: a close request from the window
+  manager that arrived while a context menu was open (`wmctrl -c`) ran the application's
+  close handling inside the menu loop, which keeps the mouse capture: a "save changes?" box
+  shown from `WM_CLOSE` appeared but took no clicks until Escape was pressed. winex11 now
+  ends the menu of the thread before it posts `SC_CLOSE`, the order Windows 10 shows for a
+  click on the close button and for Alt+F4 (test window under KWin with `wmctrl -c`: before,
+  and on Wine 11.0, the click on No did nothing; now it closes the window). Under KWin a
+  user does not reach this path: a click on the close button only closes the menu, since
+  winex11 grabs the pointer while a menu is open (a second click closes the window; Windows
+  10 does both with one click), and Alt closes the menu before F4 arrives, on Wine 11.0 as
+  well. dguedry/vstenv reports the hang for Cubase 14 with a click on the close button under
+  Cinnamon (issue 685)
+- **Keyboard input into out-of-process content (wineserver, winex11)**: a process that
+  translates keys for a window owned by *another* process now has the whole thread input
+  family attached, derives the AltGr modifier from the passed key state rather than from a
+  process-global cache of the last X11 event, and posts a finished IME result string as
+  WM_CHAR as well. Together these make typing work in embedded WebView2 fields, including
+  AltGr characters such as `@`, `\` and `€` on non-US layouts
+- **Lock keys (winex11)**: when the CapsLock, NumLock or ScrollLock state of X differs from
+  Wine's, the driver sets the toggle bit directly instead of sending a lock key press and
+  release before the next key. Wine starts with every toggle off, so with NumLock on at
+  login (Plasma's default) every application saw a NumLock press nobody made, in its window
+  messages, low-level hooks and raw input; DirectInput 8 reads raw input, and vatSys's key
+  binding dialog captured NumLock instead of the key pressed. With any `WH_KEYBOARD_LL` hook
+  on the desktop the mismatch never settled (WineHQ bug 60059): the pair came before every
+  key press and release, and with CapsLock typed text changed case at random. Measured with
+  a 32-bit DirectInput 8 test, ten keys, NumLock on: before 1 fake `DIK_NUMLOCK` without a
+  hook and 20 with one, the toggle left off; now 0 and the toggle on, as on Windows 11. A
+  lock key changed while no Wine window had the focus is no longer replayed to hooks
+- **Idle wake-ups of the SDL controller bus (winebus)**: the `winedevice.exe` that hosts
+  `winebus.sys` kept one thread waking about 900 times per second for as long as a
+  wineserver ran, also with no game controller attached. SDL is initialised there without
+  its video subsystem, and without one `SDL_WaitEventTimeout()` does not block: it polls
+  its event queue every millisecond until the timeout. While the SDL bus has no device,
+  the thread now polls once and sleeps 20 ms; with a controller attached it waits as
+  before. Measured with SDL 2.30.0 in an idle prefix: 922 to 933 wake-ups per second
+  before, 50 now (0.9 % of a core on the desktop before, 0.1 % now; 3.4 % on an i7-5600U
+  before). With a virtual Xbox 360 pad attached 911, unchanged; a hotplugged pad reached
+  `sdl_add_device()` 61 ms after udev announced it (63 ms before), and its button and
+  stick changes reached XInput within 3 ms. Builds without SDL do not have the thread
+- **Application compatibility layers (win32u)**: an entry under
+  `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers` (HKCU or HKLM) named
+  after the full path of the executable applies, as on Windows. Wine looked up only the
+  file name, which Windows 10 22H2 ignores (measured with a test program); the file name
+  and the default value stay as Wine extensions. The vatSys plugins OzStrips and Maestro
+  write `DPIUNAWARE` under the full path of `vatSys.exe`. Without it vatSys became system
+  aware later in its run, and from wine-11.16 on its strip bays stayed empty: their
+  panels, created under the WinForms parking window while the process was still unaware,
+  could not be moved into the system-aware bay forms, because `SetParent()` refuses
+  windows of different DPI awareness. With only the full-path entry, vatSys on 11.20 now
+  creates the four strip bay devices again (six `DXGID3D10CreateDevice` instead of two)
+  and leaves no panel in the parking window. Windows created before the process awareness
+  is set follow it once it is set since the next entry, so the reparenting succeeds
+  without a layer as well. The `HIGHDPIAWARE` layer (the "Application" choice of the high
+  DPI override) makes the process per monitor aware, version 1 (`0x12`), as measured on
+  Windows 10 22H2 in 32 and 64 bit (`projects/dpi-layer-507`); Wine made it system aware.
+  `SetProcessDPIAware()` returns TRUE without changing the last error once the awareness
+  is set, by a layer or an earlier call; it left `ERROR_ACCESS_DENIED` behind
+- **DPI awareness of windows created before the process sets it (win32u, server)**: a
+  window created while the process DPI awareness is still unset takes the awareness once
+  the process sets it, as on Windows. Measured on Windows 10 22H2
+  (`projects/dpi-process-503-probe`): every window of the process created before
+  `SetProcessDPIAware()` or `SetProcessDpiAwarenessContext()` reports the process
+  awareness afterwards, whatever thread context it was created under and on whichever
+  thread, children included; a window whose awareness is already higher keeps it (a
+  system-aware window stays system aware when the process declares itself unaware). Wine
+  fixed the awareness at creation. WinForms applications that load WPF late (vatSys)
+  create their first forms unaware, WPF then calls `SetProcessDPIAware()`, and from
+  wine-11.16 on `SetParent()` refuses to move the earlier, unaware panels into the later,
+  system-aware forms (`ERROR_INVALID_STATE`), which left the vatSys strip bays empty
+  without a `DPIUNAWARE` layer. Now the `create_window` request carries
+  `NTUSER_DPI_CONTEXT_FLAG_PROCESS` while the process awareness is unset, the server
+  marks the window (children and reparented windows take the mark of their parent), and
+  the new request `set_process_dpi_awareness` raises the marked windows of the process
+  when it sets its awareness. Window rectangles are not rescaled (not measured on
+  Windows; at 96 dpi there is nothing to rescale). Covered by `user32/tests/sysparams.c`
+  (`test_dpi_context`, `test_SetProcessDpiAwarenessContext`); the test program's
+  results for Windows 10, Wine before and after lie next to it in the project
+- **Direct2D window targets with DXVK (winex11)**: the window of an `ID2D1HwndRenderTarget`
+  renders offscreen when its swap chain is a Vulkan one. d2d1 marks such a window so that a
+  child is attached to its top-level instead, because wined3d presents it through GDI and
+  the blit of an offscreen window never comes. DXVK presents through the Vulkan swap chain,
+  and attached, the window stayed black: vatSys's strip bays and its VSCS panel on X11 (and
+  under Xwayland, as reported), while its map, a Vulkan child without the mark, rendered.
+  Now they render offscreen like the map. OpenGL surfaces, wined3d's default renderer,
+  keep the attached path
+- **GDI present for a Direct2D window target with child windows (d2d1)**: an
+  `ID2D1HwndRenderTarget` whose window has child windows when it is created gets no DXGI
+  swap chain on a device that is not wined3d. It renders into a GDI-compatible texture, and
+  `EndDraw()` blits the texture's DC to a window DC taken with `DCX_USESTYLE`, which clips
+  the children of a `WS_CLIPCHILDREN` window — the way the DC render target presents.
+  vatSys's VSCS window is such a child, with WinForms children (the Add Freq panel, the
+  Text page) on top of it. wined3d presents a child window's swap chain through GDI and
+  winex11 blits an offscreen Vulkan surface, so the children stay visible there; winewayland
+  attaches DXVK's Vulkan client surface as a `wl_subsurface` above the top-level surface
+  that holds the GDI children, and they were covered (reported with 11.20 + DXVK +
+  winewayland; measured in a Plasma Wayland login and reproduced with a test program in a
+  nested weston: 0 of the 12 800 pixels of a red GDI grandchild visible, all of them with
+  this change, the wined3d and winex11 runs unchanged). The path costs one GPU-to-CPU copy
+  per present (VSCS repaints every 500 ms); only windows with children at creation time and
+  only `B8G8R8A8` targets take it. `WINE_D2D1_HWND_GDI_PRESENT=0` disables it, `=1` takes it
+  on wined3d too, `=2` for every window target
+- **Minimised windows under the Wayland driver (winewayland)**: backport of 7310a48e3d1,
+  3972b7b5337 and 8d64701d80b from Wine 11.8 (WineHQ bug 59577). Minimising sets
+  `WS_MINIMIZE` and moves the window to (-32000,-32000); the driver did not tell the
+  compositor and kept a 160x24 surface that stayed so on every configure, so a window
+  minimised from its title bar remained a bar that could be neither clicked nor restored
+  (Notepad on KWin 5.27, Plasma Wayland). Now the driver minimises through
+  `xdg_toplevel_set_minimized`, sends no `unset_maximized`/`unset_fullscreen` for a minimised
+  window, and restores it with `SC_RESTORE` when the compositor sends a configure;
+  3972b7b5337 fixes a use-after-release of the window rects in the configure handler. On
+  KWin 5.27 the window comes back through Alt+Tab, a click on its task bar entry does not
+  restore it (the same with Wine 11.20, which has the three commits). Only the Wayland driver
+  is affected; the fork default is winex11 through Xwayland
+- **Fractional scaling under the Wayland driver (winewayland)**: backport of 1632129903c and
+  204d2fb3453 from Wine 11.12 (`wp_fractional_scale_v1`). The driver took the scale of a
+  surface from the DPI of the process, so on an output scaled by the compositor a window
+  was passed on at its pixel size in logical units and drawn larger and scaled up: a
+  900x600 window as 900x600 logical units on an output at 125 %, 1125x750 on the screen. It
+  now takes the scale the compositor announces per surface: the same window is 720x480
+  logical units and 900x600 pixels on the screen, a maximized window has the pixel size of
+  the output (1094x704 for 875x563 logical units), and the viewport of an OpenGL client
+  surface is scaled the same way. Measured from the protocol trace in a nested KWin 5.27 at
+  scale 1.25, with the same values as Wine 11.21; at scale 1 nothing changes. Only the
+  Wayland driver is affected (issue 506)
+- **Buffer swaps of windows that are not shown, under the Wayland driver (winewayland)**:
+  with a swap interval other than zero `eglSwapBuffers()` waits for the frame callback of
+  the previous swap — NVIDIA's egl-wayland without a timeout — and a compositor does not
+  send the callback for a surface that is not shown. When a window was hidden, minimized or
+  destroyed, the next `SwapBuffers()` did not return: the rendering thread stopped, a hidden
+  child window stayed frozen after it was shown again, and a Direct3D device (wined3d
+  presents from its command thread) was never released, so the process stayed after its
+  windows were gone — vatSys after a clean close, in 2 of 2 runs. The driver now sets the
+  EGL swap interval to zero and throttles itself: it requests a frame callback before each
+  swap and waits for it at the next one for at most 100 ms; once a callback is missed the
+  swaps go on every 16 ms until it arrives. Measured on KWin 5.27 with NVIDIA 580 and
+  egl-wayland 1.1.18: a visible window stays at 60 frames per second, a hidden or minimized
+  one goes on at 58-61 instead of none, a second window drawn by the same thread keeps its
+  rate, and vatSys ends after a clean close in 3 of 3 runs. A Vulkan swapchain in FIFO mode
+  (DXVK with a sync interval) blocks in `vkQueuePresentKHR()` the same way and is not
+  changed. Only the Wayland driver is affected (issue 510)
+- **Owned windows under the Wayland driver (winewayland)**: a managed window with an owner
+  was an `xdg_toplevel` unrelated to the toplevel of its owner — the driver never called
+  `xdg_toplevel_set_parent()` — so the compositor raised an activated owner above the
+  windows it owns: vatSys's VSCS, strip bays and Error Window went behind its maximized main
+  window. The driver now sets the nearest mapped owner as the parent, when the toplevel is
+  created and again for all windows of the process when a toplevel gets its first buffer or
+  goes away, so an owned window shown before its owner and an owner hidden and shown again
+  are covered. It keeps track of the parent the compositor has for each window and drops a
+  relation that would close a cycle (a protocol error) before setting a new one, as the
+  owner of a window can change without the driver being told. Measured on KWin 5.27 from
+  its window list: owned windows have their owner as parent and stay above it after it is
+  activated, also maximized; in vatSys the six owned windows and a dialog stay above the
+  main window. An owned window with `WS_EX_APPWINDOW` gets a parent too — Wayland has no
+  group transient as used under winex11 — and whether a task bar still lists it is not
+  measured. Only the Wayland driver is affected (issue 508)
+- **Scroll bar size (win32u)**: the default `ScrollHeight` and `ScrollWidth` are 17 px
+  (-255 twips) as on Windows — measured on Windows 10 22H2, where
+  `HKCU\Control Panel\Desktop\WindowMetrics` carries -255 and
+  `GetSystemMetrics(SM_CYHSCROLL)` returns 17 — instead of 16 px (-240), unchanged since the
+  metrics became scalable (a657e5f6efa, 2013). WinForms sizes an auto-sized horizontal
+  `TrackBar` to `SM_CYHSCROLL * 8 / 3`: 42 px instead of 45, and the sliders of vatSys's
+  Display Settings, which paint their value from row `Height / 2 + 10`, cut the digits. The
+  default goes into a new prefix; an existing prefix keeps the value in its registry
+  (`reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v ScrollHeight /d -255 /f`, the
+  same for `ScrollWidth`, brings it in line)
+- **Glyphs FreeType refuses (win32u)**: a glyph `FT_Load_Glyph()` rejects is drawn empty
+  with the advance from `hmtx` instead of failing, and the ABC widths of a glyph that still
+  fails are zero: `GetTextExtentPoint32()`, `GetCharABCWidths()` and the `DrawText()`
+  measurement left them uninitialised, and whatever the stack held became the width.
+  TerminusTTF-Bold 4.39 has a `.notdef` whose instruction count exceeds
+  `maxp.maxSizeOfInstructions` (`FT_Err_Too_Many_Hints`), every control character maps to
+  it, and WinForms measures a tab for the shortcut column of every drop-down menu: vatSys's
+  menus opened across the screen, 30 849 px wide with Wine 11.20 and 32 475 217 px wide and
+  blank with 11.0 (WineHQ bug 60548 reports the same menus with the same font). Windows
+  draws nothing for the glyph and advances 8 px at 16 px (measured on Windows 10); so does
+  Wine now
+- **Embedded bitmap strikes in GDI metrics (win32u)**: `GetGlyphOutline(GGO_METRICS)`,
+  `GetCharWidth32()`, `GetCharABCWidths()`, `GetTextExtentPoint32()` and the `DrawText()`
+  measurement take the advance of a font's embedded bitmap strike when the face has one at
+  the current ppem, and the ClearType rasterisation draws the strike's pixels as the mono
+  one already did; the grey formats keep the outline. Before, every glyph was loaded with
+  `FT_LOAD_NO_BITMAP` for everything but `GGO_BITMAP`, so a face whose strike is wider than
+  its hinted outline was measured narrower than it was drawn. Windows 10 reports the
+  strike's advance for `GGO_METRICS`, the ABC widths and `DrawText(DT_CALCRECT)` under every
+  quality and font smoothing setting and draws the strike for NONANTIALIASED, DEFAULT and
+  CLEARTYPE quality (reference VM; `GetCharWidth32()` and `GetTextExtentPoint32()` on that
+  build still report the outline, on the reporter's Windows the strike — Wine now gives the
+  strike throughout). TerminusTTF-Bold 4.39, shipped with vatSys, has strikes at 12 to
+  28 ppem, and those at 14 and 18 ppem are one pixel wider than the hinted outline: vatSys
+  sizes its strip fields from `TextRenderer.MeasureText("_")` on the 18 px font (reporter's
+  reading of the IL) and draws them with DirectWrite, whose GDI-compatible layout already
+  took the strike (10 px per glyph), so every field was one pixel per character too narrow
+  and the callsign ran past its box. Wine's own Tahoma and Tahoma Bold carry strikes at 8 to
+  16 ppem that Microsoft's Tahoma does not have, with advances that differ from Windows
+  (11 ppem: `i` 2 px against 3, `g` 6 against 7); faces from the Wine data directory keep
+  their strike for the mono rasterisation only, as before. Remaining difference: Windows
+  trims the strike to its ink for the ABC split and the black box (`_` at 18 px: 1/8/1 and
+  8x1 against 0/10/0 and 10x18 here)
+- **Web fonts among the host fonts (win32u)**: WOFF and WOFF2 files are left out of the GDI
+  font list. fontconfig lists them, FreeType unpacks them, and win32u registered them under
+  the `Fonts` key like any other host font, but dwrite cannot open them:
+  `IDWriteGdiInterop::CreateFontFaceFromHdc()` failed with `DWRITE_E_FILEFORMAT` for such a
+  face, the call JUCE 8 maps the font GDI picked back with. They are not among the formats
+  Microsoft documents for `AddFontResource()` either. With Debian's `roboto-fontface`
+  package 4 of 3445 faces ("Roboto Cn", from `.woff2` files) got no DirectWrite face, none
+  does now, and the other faces are the same. Values an earlier start left under the
+  `Fonts` key are removed at the first start. A family that the host has only as a web font
+  is no longer offered; fonts an application loads from memory are not checked (issue 763)
+
+### Runtime and system libraries (ntdll, sockets, C runtime, COM, crypto)
+
+- **msxml3**: the SAX writer (`MXXMLWriter`) accepts `putDocumentLocator()`, and with indentation
+  enabled it no longer writes a newline before the first element or indents the end tag of an
+  element with text, which changed the text content (backport of 7981b37f728 from Wine 11.4 and
+  of 138e23626e3 and 75b3d038b58 from Wine 11.11). The Analysis Services engine of Power BI
+  Desktop (`msmdsrv.exe` 17.0) rewrites its `msmdsrv.ini` through `SAXXMLReader` into an
+  indenting `MXXMLWriter`: the `E_NOTIMPL` from `putDocumentLocator()` aborted the parse and the
+  engine exited before it opened its port, and with the old indentation `<Port>0</Port>` came
+  back as `0` followed by a line break and a tab, so the next start rejected the file
+  (`msmdsrv_Failed_ini.bak`). The engine now starts and listens; the next stop was
+  `ImpersonateAnonymousToken()` (ntdll, below)
+- **ntdll (process exit watchdog)**: a process whose `exit()` did not finish within 31/64 s was
+  SIGKILLed by the wineserver, exit status 137 instead of what the application returned, output
+  complete. Measured with `d2d1_curve_edge_aa.exe` on `:99` (llvmpipe): 27 of 170 runs.
+  `ExitProcess()` has the server kill the other threads with SIGQUIT; in those runs the signal
+  hit the wined3d CS thread inside `_int_free()` with the lock of its glibc malloc arena taken
+  (it was deleting GL shader programs: Mesa `st_release_variants()` → `ralloc_free()`), its
+  `pthread_exit()` ran the TLS destructors, the one of `libEGL_nvidia` called `free()` on the
+  same arena and blocked for good, and the main thread's `exit()` blocked in Mesa's
+  `builtin_builder` destructor, freeing a chunk of that arena as well. The Unix exit path now
+  arms a 300 ms watchdog before `exit()` (SIGALRM, `_exit()` with the process's own status):
+  40 of 40 runs end with status 0, the hung ones 300 ms after the hang starts instead of 480 ms
+  later by SIGKILL. `WINE_EXIT_WATCHDOG_MS` sets the time, 0 restores the old behaviour (3 of
+  20 runs with status 137). The deadlock itself, between glibc's arena lock, Mesa's destructors
+  and the asynchronous thread kill, is not resolved; the kernel32 process tests fail at the
+  same places with and without the watchdog (issue 574)
+- **ntdll (threads end before exit())**: with the NVIDIA driver a program that had used Direct2D,
+  Direct3D or OpenGL sometimes ended with `Fatal glibc error: pthread_mutex_lock.c:460
+  (__pthread_mutex_lock_full): assertion failed: robust || (oldval & FUTEX_OWNER_DIED) == 0`
+  as its last line in the terminal. Seen with Pianoteq 9 standalone, reproduced with
+  `d2d1_curve_edge_aa.exe`: 7 of 75 runs, 10 of 60 with unmodified Wine 11.0, 0 of 75 with Mesa's
+  EGL instead of NVIDIA's; the output of the program was complete and its exit status 0.
+  `ExitProcess()` ends the wined3d CS thread, whose `pthread_exit()` runs the TLS destructor of
+  `libEGL_nvidia`; that releases the GL context while the main thread is already in the exit
+  handler of the same driver, waiting for a lock both of them take. The Unix exit path now waits
+  until the threads it had killed are gone before it calls `exit()`, at most 150 ms and within
+  the time of the watchdog above: 0 of 159 runs, and 0 of 162 on Wine 12.0-rc3 (5 of 75 there
+  without the change). The wait takes about 20 ms in the median; a thread that blocks itself for
+  good (7 of the 159) is left to the watchdog (issue 818)
+- **ntdll**: `NtImpersonateAnonymousToken()` lets the thread impersonate a new token for the
+  anonymous logon SID (S-1-5-7) at `SecurityImpersonation` level, without privileges, as
+  measured on Windows 10 19045; the stub returned `STATUS_NOT_IMPLEMENTED`, also upstream as of
+  Wine 11.20. Windows lists only the untrusted mandatory label as group and uses logon session
+  `0x3e6`; here the anonymous logon SID is the only group, because the server takes the primary
+  group from the group list. The Analysis Services engine of Power BI Desktop calls
+  `ImpersonateAnonymousToken()` right after `listen()` and stopped with "Invalid function"; it
+  now keeps listening and writes its port file
+- **mshtml**: `IHTMLTextAreaElement::disabled` is implemented (backport of f4880b7ee65 from
+  Wine 11.12, with its test); the stub returned `E_NOTIMPL`. Power BI Desktop shows its error
+  dialog as an HTML page in the WinForms web browser control, which stays 2x2 pixels until the
+  page script reports its size; the jQuery UI focus search read `textarea.disabled`, the
+  exception aborted the script, and the invisible modal dialog locked the main window. The
+  dialog now opens at its size and can be closed
+- **mshtml**: a document in IE10 or IE11 mode gets an agent style sheet that sets
+  `min-width` and `min-height` to 0, the minimum size IE 10 and 11 give flex items. Gecko
+  implements the automatic minimum size of the flexbox spec, the item's content size, and a
+  page written for IE that sizes a flex item to its container and lets a child scroll had that
+  item run out of the container instead. Power BI Desktop's options dialog: the options pane
+  grew to 1052 px in a 668 px dialog body and ran over the footer, where the transparent box
+  took every click meant for OK and Cancel (a hit-test probe found the click on the pane's
+  `SECTION`, not on the button); now the pane scrolls and the buttons work. The sheet changes
+  nothing for other elements, whose automatic minimum is zero already, and any rule of the
+  page overrides it; the mshtml `style`, `dom` and `events` tests give the same results with
+  and without it
+- **mshtml**: a `canvas` element has `getContext()`; `getContext("2d")` returns a context with
+  the `font` property and `measureText()`, whose `TextMetrics` result carries the text width
+  measured with GDI (CSS font shorthand: style, weight, size in `px` or `pt`, family list with
+  the generic families mapped to Arial, Times New Roman and Courier New). No drawing method is
+  defined, so a script testing for one still finds it missing; other context types return
+  `null`. Before, `CANVAS` was a plain `HTMLElement`: the HTML ribbon of Power BI Desktop's
+  classic Power Query editor measures its button and tab labels this way, stopped with "Object
+  doesn't support this property or method" and left the editor on its loading spinner. The
+  mshtml `script` test passes with the three objects (`HTMLCanvasElement`,
+  `CanvasRenderingContext2D`, `TextMetrics`) taken off its todo lists and a test of the
+  measuring calls added (issue 562)
+- **msi**: a commit that changes the size of the string references saves every table again. The
+  string pool sets two or three bytes per reference for the whole database, three once it holds
+  more than 65535 strings. Only the tables loaded in the session were written; the others kept
+  the old size, their rows read back empty, and every call returned success. In a test database
+  a table of 9000 rows came back as 6000 bad ones after another table had grown. The missing
+  tables are now read before anything is written. dguedry/vstenv describes the defect for the
+  setups of Native Instruments (Kontakt 8 8.15.2, Absynth 5); they were not run here (issue 750)
+- **msi**: a `DELETE` query deletes the rows it selected. Every deleted row moves the ones after
+  it up, and the rows were deleted from the first to the last: without a `WHERE` clause half of
+  the table stayed, with one that selects several rows others were deleted in their place (of 1
+  to 8, deleting the odd ones left 2 3 5 6 8). They are now deleted from the last to the first.
+  Wine 12.0-rc2 empties a table but leaves 5 6 7 8 in the second case. Both `msi` changes come
+  with tests that pass on Windows 10, 64- and 32-bit, and the other `msi` tests have no failures
+  (issue 750)
+- **msi**: the next dialog of an installer stays on the screen when the window manager minimizes
+  the one before. msi keeps the centre of the last dialog for the next one and took it from every
+  `WM_MOVE`, also from the one a minimized dialog sends with the place of its icon,
+  (-32000,-32000), read unsigned. On GNOME the first dialog of the Plugin Alliance Installation
+  Manager 1.4.0 setup was set to IconicState right after Wine activated it; the welcome dialog
+  then went to (32767,32767), was never mapped, and msiexec waited for a dialog that was not on
+  the screen. A minimized dialog no longer moves the centre, and the coordinates are read
+  signed. With the first dialog minimized as soon as it is shown, the welcome dialog is at
+  (711,338) and mapped in 3 of 3 runs, before (one run) at (32767,32767) and unmapped. Wine
+  12.0-rc2 has the same code; what Windows does with a minimized setup dialog was not measured
+  (issue 762)
+- **winhttp**: a WebSocket ping with data no longer breaks the connection. winhttp answered a
+  ping with an empty pong and left the data of the ping in the stream, where the next receive
+  took it for a frame header: `WinHttpWebSocketReceive()` failed with
+  `ERROR_WINHTTP_INVALID_SERVER_RESPONSE`, an asynchronous session got
+  `WINHTTP_CALLBACK_STATUS_REQUEST_ERROR`, and the connection was lost. A server that puts data
+  into its keep-alive pings lost every winhttp client at the first one; a ping without data
+  went through. The data is now read and sent back with the pong (RFC 6455, 5.5.3), also when
+  the pong of an asynchronous session is queued. With a server that sends pings with 3, 0 and
+  125 bytes, each followed by a text message, the first receive failed before; now the three
+  messages arrive and the pongs carry the same data. The new test passes on Windows 10,
+  64- and 32-bit, synchronous and asynchronous. A ping with more than 125 bytes, which RFC 6455
+  does not allow, fails the receive; what Windows does with one was not measured. Wine 12.0-rc2
+  has the same defect (issue 751)
+- **uiribbon**: `IUIFramework::Initialize()`, `LoadUI()`, `GetView()` and `Destroy()` succeed
+  instead of returning `E_NOTIMPL`; the application gets `IUIApplication::OnViewChanged()` for
+  a ribbon view of height 0, the framework object and the view each have the `IPropertyStore`
+  on which applications set the ribbon colours and `UI_PKEY_Viewable`, and
+  `UIRibbonImageFromBitmapFactory` (registered, but without an implementation) wraps a bitmap
+  in an `IUIImage`. The ribbon markup is not read, no command is created and nothing is drawn:
+  an application that relies on the native ribbon for its commands gets an empty one. Power BI
+  Desktop's classic Power Query editor ("Transform data") failed with "Could not initialize
+  ribbon framework"; it draws its ribbon in HTML and opens with these calls answered
+  (issue 562)
+- **uninstaller**: `uninstaller --remove <key>` exits with 1 when no uninstall entry matches
+  the key; it exited with 0, like a completed removal, after reporting the miss in a message
+  box (on stderr with `--silent`). Scripts that remove packages one by one could not tell a
+  miss from a removal: removing "Wine Mono Runtime" also removes "Wine Mono Windows Support",
+  and the following call for the second GUID returned 0 as well. A matching entry still
+  returns 0, also through the 32-bit `uninstaller.exe`, which restarts the 64-bit one
+  (issue 576)
+- **powershell**: Wine's `powershell.exe` is a stub that returns 0 for every command, and
+  installers that ask PowerShell yes/no questions took that as "yes" (the Native Access
+  installer looped on "Native Access is running"). The fork runs the subset installers and
+  launchers use and returns 1 for anything it did not execute: `Start-Process`/`start` (also
+  on the right of `$p =`/`$p +=`, with `-FilePath`, `-ArgumentList`, `-Verb`, `-WindowStyle`,
+  `-WorkingDirectory`, `-Wait`, `-PassThru`), `Wait-Process` and `New-Item -ItemType
+  Directory`, from `-Command`, `-File` or a bare command line; a script that started a
+  process returns the exit code of the first awaited process that failed (Native Access and
+  its NTKDaemon setup, Minimal Hub; issues 293, 314). It also answers version queries:
+  `$PSVersionTable.PSVersion`, `$Host.Version` and `(Get-Host).Version` with their members,
+  quoted strings, numbers and the `-f` operator are written to stdout as PowerShell
+  5.1.19041.6456 on Windows 10 22H2 formats them, and a `& { ... }` block runs its body.
+  Waves Central 17.1.5 asks `'{0}.{1}' -f $PSVersionTable.PSVersion.Major,
+  $PSVersionTable.PSVersion.Minor` at start and stopped at "Waves Central cannot access
+  PowerShell"; it now continues to its licence dialog. 14 of 16 query forms give the same
+  bytes as the reference VM and 13 also the same exit code: comparisons and `Write-Host`
+  return 1 without output, and a script with a statement the subset skipped returns 1 where
+  PowerShell reports the last statement (issue 595). It answers the size of a directory tree
+  as well: `Get-ChildItem [-Recurse] [-Force] <path> | Measure-Object -Sum Length`, with the
+  aliases `ls`, `gci`, `dir`, `measure`, `select` and shortened parameter names, followed by
+  `| Select-Object -ExpandProperty Sum` or written as `( ... ).Sum`, writes the sum of the
+  file sizes (`Count`: the number of files; hidden entries only with `-Force`). Waves
+  Central asks for its cache size with `ls -r "<dir>" | measure -s Length | Select
+  -ExpandProperty Sum` and takes anything but a number for 0; the subset returned 1 without
+  output. 21 calls give the same stdout bytes and exit code as PowerShell 5.1 on Windows 10
+  22H2, 64- and 32-bit (issue 601). And it answers one property of the instances of a WMI
+  class or of a registry key: `(Get-CimInstance -Class <class>).<property>` and
+  `Get-ItemProperty <key> | Select-Object -ExpandProperty <value>`, each in both spellings,
+  with `Get-WmiObject`, `-Namespace`, `-Filter`, `-Query`, `-Name`, `Get-ItemPropertyValue`
+  and the aliases `gcim`, `gwmi`, `gp`, `gpv`, for the drives `HKLM:` and `HKCU:` and
+  `Registry::<root key>`. Every value is written on a line of its own (array elements, the
+  strings of a `REG_MULTI_SZ` and the bytes of a `REG_BINARY` one per line, a
+  `REG_EXPAND_SZ` expanded). SoundFlow 6.2.4, which Pro Tools 2026.11 starts, takes the MD5
+  of the first line of `(Get-CimInstance -Class Win32_ComputerSystemProduct).UUID` as its
+  machine hash; the subset returned 1 without output, SoundFlow logged "App client has
+  machine hash: undefined", and its server rejected the login Pro Tools hands over with
+  "Missing machineHash argument". It now logs a hash of 32 hex digits. 64 of 69 calls match
+  PowerShell 5.1 on Windows 10 22H2 in exit code, in whether stderr is empty and, where the
+  value does not belong to the machine, in stdout (64-bit; 63 before the registry had
+  `DisplayVersion`, see the wine.inf entry). The five others: a date from
+  `Get-CimInstance`, which PowerShell writes in the format of the locale (left out, exit
+  code 1), and four calls with a class that does not exist, which `wbemprox` answers with
+  an empty result, so no error is written (issue 717). A script with parameters, functions
+  or control flow is no longer taken line by line: it is parsed as a whole and carried out
+  by an interpreter if every command, parameter, member and type in it is one the
+  interpreter has, and left to the subset above otherwise. The interpreter binds the
+  arguments behind `-File <script>` to `param()` by position and name, runs functions,
+  `if`/`elseif`/`else`, `while`, `foreach`, `switch`, `try`/`catch`/`finally`, `throw`,
+  `return` and `exit`, follows `$ErrorActionPreference` and `-ErrorAction`, and has the
+  commands installers use on services (`Get-Service` with `.Status`, `.Start()`, `.Stop()`
+  and `.WaitForStatus()`, `New-Service`, `Start-Service`, `Stop-Service`,
+  `Restart-Service`, `Get-CimInstance Win32_Service`, `Invoke-CimMethod` with `Change`),
+  on processes (`Get-Process`, `Stop-Process`, `Wait-Process`, `Start-Process`), on files
+  (`Test-Path`, `New-Item`, `Remove-Item`, `Join-Path`, `Split-Path`) and for programs
+  (`& <exe>` and by name, with `$LASTEXITCODE`, `2>$null` and `| Out-Null`). The Installer
+  Helper of Softube Central 3.1.0 runs `powershell.exe -File service.ps1 stop` before it
+  installs; the subset did not pass the argument on, skipped 45 statements of the 88-line
+  script and returned 1, the helper showed "The Installer Helper could not be stopped
+  (error 1)", and Softube Central was not installed. The setup now completes: `stop`
+  returns 0, `pace-running` 1, the helper installs PACE License Support, and `start <exe>`
+  registers the `SoftubeInstallerDaemon` service and starts it. 73 of 73 calls (script
+  parameters, control flow, error handling, expressions, programs, files, a test service
+  that is created, started, stopped, changed and removed, and Softube's script without a
+  service) match PowerShell 5.1 on Windows 10 22H2 in exit code, in stdout and in whether
+  stderr is empty, 64- and 32-bit; 2 of 73 did before. The 21 and 69 calls of the two
+  references above give the same results as before (issue 695, giang17/wine issue 50)
+- **taskkill**: `/t` takes a process for the parent only if it was not created after the
+  child. A process keeps the ID of a parent that has exited, and Wine hands freed IDs out
+  again: Waves Central was started by process 0020, which exited, and 0020 later went to
+  `instl.exe`, a child of Waves Central. The two parent IDs formed a cycle, and the
+  installer's `taskkill /im COSMOS.exe /t /f` walked it at 100 % CPU without end, so a
+  product installation stopped at "Closing COSMOS"; `taskkill /pid X /t` also terminated a
+  process whose stale parent ID was X. With a reproduced cycle `taskkill /t` now ends after
+  about 63 ms (before: not within 10 s, 4 of 4 runs), and a real parent/child tree is still
+  terminated (issue 596)
+- **robocopy**: implemented in place of the stub that returned 16 and did nothing. It copies
+  a directory (`/S`, `/E` for the tree), removes what the source does not have (`/PURGE`,
+  `/MIR`), moves (`/MOV`, `/MOVE`), excludes (`/XO`, `/XN`, `/XC` for an older, a newer and
+  a changed file -- same time, other size -- and `/XF`, `/XD` by name with wildcards or by
+  full path; an excluded file stays in the source with `/MOV`, `/MOVE`), copies a file that
+  differs only in its attributes (`/IT`), accepts `/IS` and `/MT[:n]` (the copy runs in one
+  thread), accepts `/COPY:DATSOUX`, `/DCOPY:DATEX` and `/COPYALL` (data, attributes and times
+  are copied in any case; with the security flag a file with the same size and time is
+  copied again as "Changed", like on Windows; the auditing flag ends with 16 unless the
+  process can enable `SeSecurityPrivilege`, which a Wine process always can, so Wine behaves
+  like an elevated administrator), retries a failed copy (`/R:n`, `/W:n`), takes
+  file patterns after the two directories and the logging switches
+  `/NS /NC /NFL /NDL /NP /NJS /NJH`, and returns
+  robocopy's exit code mask (1 copied, 2 extra files or directories, 4 mismatch, 8 failed,
+  16 fatal). Any other option still ends with 16 and changes nothing. Waves Central 17.1.5
+  clears its cache with a batch script that saves two folders with `robocopy ... /e` and
+  mirrors an empty folder over `AppData\Local\Waves Audio` with `robocopy ... /mir`; with
+  the stub nothing was deleted (6.0 GB after one product installation). The post-install
+  scripts of Plugin Alliance plug-ins (Installation Manager 1.4.0, e.g. DS Audio Tantra 2 and
+  Thorn) move the presets out of `%TEMP%` with `robocopy ... /E /MOVE /MT ... /is /it`; with
+  the three switches rejected as invalid parameters no preset arrived. With "All plugins"
+  installed, 53 of 67 calls use `/E /MOVE /MT ... /xo /xc /xn` (Lindell, Unfiltered Audio
+  with the Battalion sample library, Louder Than Liftoff, Swivel, fiedler, Knif, Pro Audio
+  DSP, Manley, THX, bx_oberhausen) and 3 `/COPYALL` (the NKS files of Battalion); they ended with 16 at
+  `/xc` and `/COPYALL` and moved nothing. 104 calls give the same exit code and the same
+  tree afterwards (names, sizes, attributes, write times) as robocopy on Windows 10 22H2 run
+  as an elevated administrator, with the 64-bit and the 32-bit program; before `/XN`, `/XC`,
+  `/COPY`, `/DCOPY` and `/COPYALL` 22 of them ended with 16. Not elevated, Windows ends the
+  six calls with `/COPYALL` or `/COPY:...U` with 16. The console output is English and
+  follows robocopy's layout without being byte-identical (issues 597, 598, 674, 675)
+- **ntdll / kernelbase / wineserver**: the hidden and system attributes of a file stay where
+  Windows keeps them. `SetFileTime()` (`FileBasicInformation` with `FileAttributes` 0, which
+  means "unchanged") removed them and made a read-only file writable; `CopyFile()` dropped
+  them from the copy; together with read-only they were never stored, because the extended
+  attribute `user.DOSATTRIB` cannot be written to a file without write permission; and a
+  read-only file could not be opened with `FILE_WRITE_ATTRIBUTES` (`ERROR_ACCESS_DENIED`),
+  so `SetFileTime()` on it failed. wine-stable 11.0 gives the same results as the fork did;
+  upstream solved the last point in Wine 11.22 (`1a796c367ca`), the other three are open there.
+  A test program with 33 cases gives the result of Windows 10 22H2 in 32 of them (before:
+  14), 64- and 32-bit. Not changed: `CopyFile()` over a hidden file from a source that is
+  not hidden succeeds, Windows refuses it with `ERROR_ACCESS_DENIED` (issue 600)
+- **ntdll**: MADV_FREE for MEM_RESET (improved page reclaim behaviour)
+- **ntdll**: the heap enabled the LFH frontend only for size classes up to 1K; blocks between
+  1K and 16K stayed in the backend heap, whose free path writes the free-list links over the
+  first 16 user bytes of a freed block (the vtable pointer of a C++ object). Windows 10 19045
+  switches every class up to 16K once the frontend is active, after ~2040 allocations or 18
+  live blocks, and keeps the content of freed LFH blocks, so use-after-free bugs on such
+  objects are silent there and threw `std::__non_rtti_object` under Wine. Measured with
+  a probe on both sides, test in `kernel32/tests/heap.c` (`test_lfh_activation`)
+- **Unix pipes and sockets on the standard handles (ntdll)**: a FIFO or Unix socket
+  inherited on fds 0-2 — the journald stream socket of a desktop launcher, `wine app |
+  tee` — reads as `FILE_TYPE_PIPE`, but it is a plain file object and every named-pipe
+  call on it failed: `SetNamedPipeHandleState()` with `ERROR_INVALID_HANDLE`,
+  `GetNamedPipeHandleState()`/`GetNamedPipeInfo()` with `ERROR_INVALID_FUNCTION`,
+  `PeekNamedPipe()` with `ERROR_NOT_SUPPORTED`, `FlushFileBuffers()` with
+  `ERROR_INVALID_PARAMETER`. libuv's `uv_pipe_open()` turned the first into `EBADF`, and
+  Electron applications started from a `.desktop` file aborted with "Uncaught Exception:
+  Error: open EBADF" while creating `process.stderr` (Native Access). ntdll now answers
+  these calls for such a descriptor as Windows 10 does for an anonymous pipe: byte mode
+  and blocking waits are accepted, message mode is refused with `ERROR_INVALID_PARAMETER`,
+  `FilePipeLocalInformation` reports the real buffer size and the bytes pending, the
+  closing state once the writer is gone, `PeekNamedPipe()` returns the bytes available
+  (copied without consuming them, `tee()` for a FIFO and `MSG_PEEK` for a socket),
+  `ERROR_BROKEN_PIPE` on an empty pipe without writer and `ERROR_ACCESS_DENIED` on the
+  write end, `FileNameInformation` is an empty name, and a flush succeeds. Only
+  `PIPE_NOWAIT` is still refused (`ERROR_NOT_SUPPORTED`; Windows accepts it), because it
+  would need `O_NONBLOCK` on a file description the other end shares. Real named pipes
+  are untouched, the server still handles them
+- **ntdll heap**: the first-fit walk in `find_free_block()` tries 16 blocks of the first
+  free list and then continues with the next list, where every block is large enough.
+  With many free blocks of nearly the same size the walk took thousands of steps for each
+  allocation; blocks of 1 KiB and more are hit hardest, because their LFH bins need
+  thousands of live blocks before they are enabled. Dorico 6, ten mode switches: 399 → 9.9
+  steps per call, 15.5 % → 0.3 % of the process samples in the walk, 9 % less CPU time,
+  2 % more anonymous memory. `kernel32:heap` passes unchanged on both architectures
+- **ntdll**: `GetUserPreferredUILanguages()` and its process, thread and system variants
+  returned a one-entry dummy list with the current locale and printed a `FIXME` on every
+  call. JUCE 8.0.4 asks for the user's display language for every piece of text it shapes
+  (twice, for the size and the buffer): with the Cymatics Hotline editor open the message
+  came 552 times per second and made up 98 % of the log. Wine 11.17/11.18 implemented the
+  family (Alexandre Julliard, `c1197354dfc` to `1350cc58cdc`, cherry-picked with their
+  origin): the lists come from `HKCU\Control Panel\Desktop\PreferredUILanguages` and
+  `MuiCached\MachinePreferredUILanguages`, fall back to the user's and the system's UI
+  language, and resource lookup walks that list with en-US as the last resort. The message
+  is gone and the answer is the real list; notepad and winecfg titles under `de_DE` and
+  `en_US` unchanged, `kernel32:locale` passes
+- **ntdll (debugger attach, wow64)**: attaching winedbg to a 32-bit process — `attach`,
+  `bt all` — killed it with a page fault on execute access at an address like
+  `0xffbb11b0`. A 64-bit debugger creates its break-in thread at its own
+  `DbgUiRemoteBreakin`, and a thread of a wow64 process starts in 32-bit code, so it ran at
+  the low half of the 64-bit address (only the old wow64 had a workaround). Backport of
+  a9dd4878b14 from Wine 11.22 (Alexandre Julliard, Wine bug 59803): a thread whose entry
+  point lies above 4 GB stays in 64-bit code, and the break-in thread is created without
+  the thread attach notifications. It replaces the fork's earlier fix, which started the
+  thread at the `DbgUiRemoteBreakin` of the 32-bit ntdll; winedbg now shows the break-in
+  thread of a 32-bit process at the start of `RtlUserThreadStart`. A 32-bit program in
+  `Sleep()` survives `bt all`, an attach/detach and an attach with the 32-bit winedbg,
+  vatSys 1.4.20 (86 threads) `bt all` and an attach/detach; without the fix the 32-bit
+  program dies in 2 of 2 steps. 64-bit processes and the automatic crash handler, which
+  does not attach this way, are unchanged
+- **ntdll (file creation time)**: `struct stat` has no birth time on Linux, and Wine reported
+  the modification time as `CreationTime` — for a directory that moves whenever an entry is
+  created, renamed or removed in it, while a Windows directory keeps its creation time.
+  `statx()` with `STATX_BTIME` now supplies the creation time where the file system records
+  one (measured on ext4), for `NtQueryInformationFile` (basic, all, network-open and stat
+  information), `NtQueryAttributesFile`/`NtQueryFullAttributesFile` and the directory
+  listings; without it the modification time stays the fallback. D16 Group plug-ins (Echolite
+  1.0.0 and Frontier, JUCE 7.0.8) bind their activation to the creation time of their folder
+  under `AppData\Roaming\D16 Group` and write the key into that folder, so every activation
+  invalidated itself: "Plug-in requires activation" on the next load (WineHQ bug 51870, cause
+  WineHQ bug 36958). They now stay activated across re-insertion and host restarts; a key
+  created before this change needs one more activation. A creation time set through
+  `SetFileTime`/`NtSetInformationFile` was ignored; Linux cannot set a birth time, so ntdll
+  now keeps it in the extended attribute `user.WINECREATIONTIME`, which takes precedence when
+  reading and moves with the file on a rename. kernelbase follows Windows for the two calls
+  that touch it: `CopyFileW` no longer hands the source's creation time to the copy, and
+  `ReplaceFileW` gives the result the creation time of the replaced file. Measured against
+  Windows 10 19045 with a probe program (ten cases): Wine now agrees
+  in all but one — NTFS name tunneling, where a file recreated under a deleted name within
+  seconds keeps the old creation time, is not emulated. `test_file_creation_time` in
+  `kernel32/tests/file.c` covers the rest; `ntdll:file` and `kernel32:file` pass on both
+  architectures with 0 failures
+- **ntdll (exceptions through Unix frames)**: an exception that has to pass a frame of
+  Unix code on the Windows stack — the C++ code of a Winelib program such as yabridge's
+  `yabridge-host.exe.so` — ended in a stack overflow of that thread instead of reaching a
+  handler. Two defects, both on the way through such a frame: the DWARF decoder did not
+  read the operand of `DW_CFA_GNU_args_size`, which GCC emits at calls with stack
+  arguments, decoded the rest of the frame's unwind information as nonsense and faulted;
+  and the dispatcher called the frame's C++ personality routine from libstdc++ as an
+  exception handler, which it is not, and faulted on its answer. Each fault was dispatched
+  again on the same thread. Waves Flow Motion in Bitwig through yabridge: inside the
+  plug-in's `IPlugView::attached()` the GUI thread ran 608 times through yabridge's frame
+  and overflowed its stack, and the editor never opened; in REAPER for Windows under Wine
+  the same `attached()` stops with an access violation (WineHQ bug 60350 describes the
+  first defect). The decoder now reads the operands of the GNU and `DW_CFA_val_offset`
+  opcodes and stops at an unknown one, and a personality routine outside every module is
+  no longer called. A Winelib test program whose C++ frame calls a function that raises an
+  exception overflowed its stack and now reaches the unhandled exception filter;
+  `ntdll:exception` gives the same results before and after
+- **ntdll (read-only views under `mlockall()`)**: a read-only view of a section that was
+  mapped while `mlockall(MCL_FUTURE)` was in effect did not follow later writes to the
+  section. On Linux such a view is a private mapping, and Wine created it readable and
+  writable; the kernel fills a locked writable private mapping with copies of its pages,
+  which no longer change with the file. The view is now mapped without write access, as on
+  the other platforms, and stays a private mapping (from Kuenec, giang17/wine pull request
+  36). The shared session memory of win32u is such a view in every process, and upstream
+  WineASIO calls `mlockall(MCL_FUTURE)` when the host initialises the driver; the report
+  is FL Studio 2026 ending at random after "Failed to get shared session object for window
+  class". A test program that maps a read-only view after the call and writes through a
+  writable view of the same section read the old content before and reads the new one
+  now; `ntdll:virtual`, `ntdll:file`, `kernel32:virtual` and `kernel32:file` have 0
+  failures before and after on both architectures
+- **ntdll (xmm6–xmm15 across a system call)**: backport of 1d50ae9762c from Wine 12.0-rc2
+  (Alexandre Julliard, WineHQ bug 60504). The system call dispatcher saves the floating-point
+  state with `xsavec`, and its fast return path reloads MXCSR and xmm6–xmm15 from that frame.
+  `xsavec` leaves out a state component the processor holds in its initial configuration:
+  with every xmm register zero and MXCSR at its default the SSE area of the frame was not
+  written, and the registers came back with what an earlier system call had left there —
+  they are callee-saved in the Win64 ABI, so compiled code that kept a zero in one of them
+  across a call into the system saw it change. The dispatcher now stores MXCSR and
+  xmm6–xmm15 itself when `xsavec` reports the SSE component as not saved. The report is
+  from an AMD Ryzen 5 7600X. A reproduction after it (a pattern in xmm6–xmm15, `Sleep(0)`,
+  all sixteen registers zeroed, `Sleep(0)`) reads zero registers before and after the
+  backport on an Intel Core Ultra 7 265, 3 of 3 runs each, so that processor does not show
+  the defect; `ntdll:exception` passes there with 0 failures in 5425 tests after it
+- **ntdll (guard page at the stack base)**: backport of 45d4eab6918 from Wine 12.0-rc3
+  (Alexandre Julliard, WineHQ bug 60892). `is_inside_thread_stack()` took an address for
+  part of the stack when it lay in `(DeallocationStack, StackBase]`, so a guard page that
+  begins exactly at the `StackBase` of a thread, memory of another allocation, was handled
+  as stack growth: its first access raised no `STATUS_GUARD_PAGE_VIOLATION`, and
+  `Tib.StackLimit` changed (a regression of de89ce1bfed, Wine 6.11). The range is now
+  `[DeallocationStack, StackBase)`. A thread that puts three guard pages at its `StackBase`
+  and accesses each once has counted 0, 1 and 2 exceptions after the three accesses before
+  the backport and 1, 2 and 3 after it, as for an allocation elsewhere, and `StackLimit`
+  stays (`projects/upstream-120rc3-backports` in the workspace); `ntdll:virtual` and
+  `ntdll:exception` have 0 failures after it on both architectures
+- **ntdll (`RtlVirtualUnwind2()` with NULL outputs)**: backport of a55cddce983 from Wine 11.8
+  (Paul Gofman). On x64 `RtlVirtualUnwind2()` wrote the handler through its output
+  pointer without checking it for NULL, and cleared the handler data also for an unwind without
+  a handler type. The patch notes of the downstream Cabinet (`Mark12870/cabinet`, section
+  `yabridge-teardown-guard.patch`) trace a stack overflow of yabridge's plug-in host to this:
+  a plug-in that faults in its own destructor sends the dispatcher down the collided-unwind
+  path, which passes a NULL `HandlerData`, and the dispatch recurses until the main thread's
+  stack is gone; they name this commit as the upstream fix. That scenario was not run here.
+  The new cases in `ntdll:unwind` end the x86_64 test process before its summary with the
+  ntdll deployed before the backport (exit 5); after the backport the run passes 455166 tests with 0 failures
+- **rstrtmgr**: the Restart Manager works. All its functions were stubs that returned success, so an installer
+  was told that nobody uses its files, and an update of a program whose DLL another process had
+  loaded ended with "DeleteFile failed; code 5": the updater of FL Cloud Plugins while FL Studio runs.
+  `RmGetList()` names the processes that have a file open or loaded, `RmShutdown()` asks them with
+  `WM_QUERYENDSESSION`, `WM_ENDSESSION` and `WM_CLOSE` and gives them 30 s, `RmRestart()` starts the ones that called
+  `RegisterApplicationRestart()`, which keeps its command line now. Measured against Windows 10: of
+  15 cases with a process that uses a file, all but one have the same return values, list entries and
+  messages (a console program ends with exit code 0 instead of 0xC000013A), from 32-bit and
+  64-bit callers; of a process with eight kinds of windows the same ones are asked and closed. That updater
+  (Inno Setup 6.7.1) shows the page with the application, closes it, replaces the DLL and restarts it as
+  on Windows. FL Studio itself refuses to be closed that way, because hidden helper windows of it answer
+  0; Windows asks hidden windows too. The updater then says so instead of failing on the file. Wine's own
+  processes and services are never listed; services and `RmAddFilter()` are not supported (issue 677)
+- **ntdll, wineserver**: `NtQueryInformationFile()` answers `FileProcessIdsUsingFileInformation`, the processes
+  that have a handle to a file or a view of it (issue 677)
+- **virtdisk, mountmgr.sys**: an ISO image can be attached as a drive. `OpenVirtualDisk()` returned
+  `ERROR_CALL_NOT_IMPLEMENTED`, `AttachVirtualDisk()` and `GetVirtualDiskPhysicalPath()` were stubs.
+  `NTKDaemon.exe` of Native Access mounts the products it downloads as an ISO image with these
+  functions and then looks for the volume whose device has the product name "Virtual DVD-ROM" and the
+  number from `\\.\CDROM<n>`. The image is attached through UDisks2 as a read-only loop device and
+  mounted where removable media go, which the default policy of UDisks2 allows to an active local
+  session without a password; mountmgr creates a CD drive for it that reports the vendor, product and
+  bus type of Windows 10. An attachment ends with `DetachVirtualDisk()` or when its handle is closed,
+  also by the end of the process (gone within 500 ms after a kill), unless it was attached with
+  `ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME`. Measured against Windows 10 22H2
+  (`projects/virtdisk-iso-735`: the call sequence of the daemon, flags, access masks, error codes, two
+  handles on one image): of 133 result lines 127 are the same, 14 were before; a 32-bit caller gives the
+  same lines, and five runs in a row leave no mount, loop device or drive letter behind. The six that
+  differ: Wine reports 221 instead of 110 as the longest file name of a CDFS volume, fewer volume
+  flags and the archive attribute for its files; `ATTACH_VIRTUAL_DISK_FLAG_NO_LOCAL_HOST` creates a
+  volume without a drive letter where Windows creates none; and Windows keeps an image from being
+  written to or deleted as long as a handle of its virtual disk is open, Wine as long as it is
+  attached. On `Monark.iso` of Native Instruments (UDF 1.50) the drive has the label and all three
+  files of the image; it is mounted with `unhide`, without which the UDF driver of Linux left out the
+  library package, which the image marks as hidden. `AttachVirtualDisk()` takes 63 to 96 ms here. The
+  `WM_DEVICECHANGE` broadcast for the new drive is sent from the device thread now: a thread that owns a
+  window waited 6.1 s in `AttachVirtualDisk()` for its own window. If the D-Bus system bus cannot be
+  reached, `AttachVirtualDisk()` returns `ERROR_CALL_NOT_IMPLEMENTED`; VHD images are not supported. The
+  virtdisk tests pass on Windows 10 and in the fork. With it come the backports of `b88f5b1a53d` (the
+  bus types after `BusTypeRAID`, Wine 11.2) and `c36a288fb3b` (the name
+  `OPEN_VIRTUAL_DISK_VERSION_UNSPECIFIED`, Wine 11.17). On the 12.0 branch the device of a CD volume
+  opens its Unix device since Wine 11.18, which the user cannot read for a loop device; the device of
+  an attached image opens the image file there, and 126 of the 133 lines are as on Windows
+  (`GetFileType()` of the handle of the virtual disk is 1 instead of 0). The setup of that image, run
+  from the attached drive with `/s`, ends with exit code 100 after 2.1 s and installs the same 392
+  files (64.0 MB) as from the files extracted with 7-Zip; started without the hidden library package it
+  had installed nothing after 301 s. The loop device has autoclear set once it is mounted, so it goes
+  away with the unmount also when Wine ends while an image is attached and the image is unmounted by
+  hand later. An installation through Native Access with daemon 1.33.1, of the product that is
+  delivered as `Native_Browser_Preview_Library.iso` (8.5 GB, UDF): the daemon starts the setup on the
+  attached image 88 ms after the download has ended, the setup ends with exit code 100 after 103 s
+  with 116462 files (8.6 GB) installed, and the image is detached; no mount, loop device or drive
+  letter is left (issue 735)
 - **ole32**: RevokeDragDrop no longer touches drop targets owned by other processes
   (fixes a crash when closing plugin windows)
 - **ole32**: `RevokeDragDrop()` and a drag no longer dereference the public window property
@@ -4548,11 +5359,6 @@ This is the recommended branch. What it changes, by subsystem:
   `dsound` and `dsound8` tests have no failures before and after; the mmdevapi `capture` test of
   12154421e34 ended early before and has no failures now. REAPER plays through WASAPI in shared
   mode, WaveOut and DirectSound. TONEX itself was not run here (issue 823)
-- **Virtual-desktop compositor (winex11)**: windows inside a Wine virtual desktop get
-  real per-pixel alpha, which the plain desktop drawable cannot provide. A small
-  XDamage-driven compositor assembles frames off screen and composites them through an
-  ARGB overlay onto an opaque child window, so translucent plugin popups and drop shadows
-  blend correctly instead of showing black or leftover pixels
 - **msvcrt (ucrtbase)**: the tmpnam() family returns names in the temporary directory as
   the UCRT does (`<temp>\u<pid>.<n>`, one prefix letter per function, base 36), instead
   of the `\s<pid>.<n>` form in the drive root that only the classic msvcrt.dll uses.
@@ -4591,192 +5397,6 @@ This is the recommended branch. What it changes, by subsystem:
   stopped with "The type initializer for 'System.Net.WebSockets.WebSocketProtocolComponent'
   threw an exception" at `fixme:websocket:WebSocketCreateClientHandle … stub`; its
   simulation data connection now comes up
-- **File drops that open a dialog (winex11)**: an application that shows a modal dialog
-  from `IDropTarget::Drop()` (an import or overwrite prompt after a file is dropped from a
-  file manager) hung in the drop: the dialog appeared unpainted and took neither mouse nor
-  keyboard input. winex11 called `Drop()` from its XdndDrop event handler, and no X event
-  is processed while an event handler runs. The drop is now posted as a driver message and
-  performed from the message loop; `XdndFinished` goes to the source after it, as before.
-  Measured with a test window whose `Drop()` shows a message box and a GTK 3 drag source
-  under KWin: before, and on Wine 11.0, the box answered neither a click nor Return until
-  the process was ended; now the click closes it and the source sees the drag end. A
-  `Drop()` that returns at once and a drop on a `WM_DROPFILES` window behave as before.
-  WineHQ bug 46522 describes the hang for FormatFactory, Audacity, Ableton Live 9 and Total
-  Commander; none of them was tested here (issue 686)
-- **Drops on child windows and `DragLeave()` after a drop (user32)**: backports of
-  e0d2ddb409c from Wine 11.9 (Bernhard Übelacker, WineHQ bug 59425) and 8ca473d0c6a from
-  Wine 11.14 (Zhou Zhang). A file dropped on a child window that accepts files
-  (`DragAcceptFiles()`) while its top-level window does not was delivered as `WM_DROPFILES`
-  to the top-level window, with the point in that window's coordinates; it now goes to the
-  child (test window: before in the main window at 246,183, now in the child at 146,83).
-  And a drop target got `DragLeave()` right after a successful `Drop()`; now it gets it
-  only when the drag leaves the window or is cancelled (issue 698)
-- **Closing a window while a menu is open (winex11)**: a close request from the window
-  manager that arrived while a context menu was open (`wmctrl -c`) ran the application's
-  close handling inside the menu loop, which keeps the mouse capture: a "save changes?" box
-  shown from `WM_CLOSE` appeared but took no clicks until Escape was pressed. winex11 now
-  ends the menu of the thread before it posts `SC_CLOSE`, the order Windows 10 shows for a
-  click on the close button and for Alt+F4 (test window under KWin with `wmctrl -c`: before,
-  and on Wine 11.0, the click on No did nothing; now it closes the window). Under KWin a
-  user does not reach this path: a click on the close button only closes the menu, since
-  winex11 grabs the pointer while a menu is open (a second click closes the window; Windows
-  10 does both with one click), and Alt closes the menu before F4 arrives, on Wine 11.0 as
-  well. dguedry/vstenv reports the hang for Cubase 14 with a click on the close button under
-  Cinnamon (issue 685)
-- **Keyboard input into out-of-process content (wineserver, winex11)**: a process that
-  translates keys for a window owned by *another* process now has the whole thread input
-  family attached, derives the AltGr modifier from the passed key state rather than from a
-  process-global cache of the last X11 event, and posts a finished IME result string as
-  WM_CHAR as well. Together these make typing work in embedded WebView2 fields, including
-  AltGr characters such as `@`, `\` and `€` on non-US layouts
-- **Lock keys (winex11)**: when the CapsLock, NumLock or ScrollLock state of X differs from
-  Wine's, the driver sets the toggle bit directly instead of sending a lock key press and
-  release before the next key. Wine starts with every toggle off, so with NumLock on at
-  login (Plasma's default) every application saw a NumLock press nobody made, in its window
-  messages, low-level hooks and raw input; DirectInput 8 reads raw input, and vatSys's key
-  binding dialog captured NumLock instead of the key pressed. With any `WH_KEYBOARD_LL` hook
-  on the desktop the mismatch never settled (WineHQ bug 60059): the pair came before every
-  key press and release, and with CapsLock typed text changed case at random. Measured with
-  a 32-bit DirectInput 8 test, ten keys, NumLock on: before 1 fake `DIK_NUMLOCK` without a
-  hook and 20 with one, the toggle left off; now 0 and the toggle on, as on Windows 11. A
-  lock key changed while no Wine window had the focus is no longer replayed to hooks
-- **Idle wake-ups of the SDL controller bus (winebus)**: the `winedevice.exe` that hosts
-  `winebus.sys` kept one thread waking about 900 times per second for as long as a
-  wineserver ran, also with no game controller attached. SDL is initialised there without
-  its video subsystem, and without one `SDL_WaitEventTimeout()` does not block: it polls
-  its event queue every millisecond until the timeout. While the SDL bus has no device,
-  the thread now polls once and sleeps 20 ms; with a controller attached it waits as
-  before. Measured with SDL 2.30.0 in an idle prefix: 922 to 933 wake-ups per second
-  before, 50 now (0.9 % of a core on the desktop before, 0.1 % now; 3.4 % on an i7-5600U
-  before). With a virtual Xbox 360 pad attached 911, unchanged; a hotplugged pad reached
-  `sdl_add_device()` 61 ms after udev announced it (63 ms before), and its button and
-  stick changes reached XInput within 3 ms. Builds without SDL do not have the thread
-- **Application compatibility layers (win32u)**: an entry under
-  `Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers` (HKCU or HKLM) named
-  after the full path of the executable applies, as on Windows. Wine looked up only the
-  file name, which Windows 10 22H2 ignores (measured with a test program); the file name
-  and the default value stay as Wine extensions. The vatSys plugins OzStrips and Maestro
-  write `DPIUNAWARE` under the full path of `vatSys.exe`. Without it vatSys became system
-  aware later in its run, and from wine-11.16 on its strip bays stayed empty: their
-  panels, created under the WinForms parking window while the process was still unaware,
-  could not be moved into the system-aware bay forms, because `SetParent()` refuses
-  windows of different DPI awareness. With only the full-path entry, vatSys on 11.20 now
-  creates the four strip bay devices again (six `DXGID3D10CreateDevice` instead of two)
-  and leaves no panel in the parking window. Windows created before the process awareness
-  is set follow it once it is set since the next entry, so the reparenting succeeds
-  without a layer as well. The `HIGHDPIAWARE` layer (the "Application" choice of the high
-  DPI override) makes the process per monitor aware, version 1 (`0x12`), as measured on
-  Windows 10 22H2 in 32 and 64 bit (`projects/dpi-layer-507`); Wine made it system aware.
-  `SetProcessDPIAware()` returns TRUE without changing the last error once the awareness
-  is set, by a layer or an earlier call; it left `ERROR_ACCESS_DENIED` behind
-- **DPI awareness of windows created before the process sets it (win32u, server)**: a
-  window created while the process DPI awareness is still unset takes the awareness once
-  the process sets it, as on Windows. Measured on Windows 10 22H2
-  (`projects/dpi-process-503-probe`): every window of the process created before
-  `SetProcessDPIAware()` or `SetProcessDpiAwarenessContext()` reports the process
-  awareness afterwards, whatever thread context it was created under and on whichever
-  thread, children included; a window whose awareness is already higher keeps it (a
-  system-aware window stays system aware when the process declares itself unaware). Wine
-  fixed the awareness at creation. WinForms applications that load WPF late (vatSys)
-  create their first forms unaware, WPF then calls `SetProcessDPIAware()`, and from
-  wine-11.16 on `SetParent()` refuses to move the earlier, unaware panels into the later,
-  system-aware forms (`ERROR_INVALID_STATE`), which left the vatSys strip bays empty
-  without a `DPIUNAWARE` layer. Now the `create_window` request carries
-  `NTUSER_DPI_CONTEXT_FLAG_PROCESS` while the process awareness is unset, the server
-  marks the window (children and reparented windows take the mark of their parent), and
-  the new request `set_process_dpi_awareness` raises the marked windows of the process
-  when it sets its awareness. Window rectangles are not rescaled (not measured on
-  Windows; at 96 dpi there is nothing to rescale). Covered by `user32/tests/sysparams.c`
-  (`test_dpi_context`, `test_SetProcessDpiAwarenessContext`); the test program's
-  results for Windows 10, Wine before and after lie next to it in the project
-- **Direct2D window targets with DXVK (winex11)**: the window of an `ID2D1HwndRenderTarget`
-  renders offscreen when its swap chain is a Vulkan one. d2d1 marks such a window so that a
-  child is attached to its top-level instead, because wined3d presents it through GDI and
-  the blit of an offscreen window never comes. DXVK presents through the Vulkan swap chain,
-  and attached, the window stayed black: vatSys's strip bays and its VSCS panel on X11 (and
-  under Xwayland, as reported), while its map, a Vulkan child without the mark, rendered.
-  Now they render offscreen like the map. OpenGL surfaces, wined3d's default renderer,
-  keep the attached path
-- **GDI present for a Direct2D window target with child windows (d2d1)**: an
-  `ID2D1HwndRenderTarget` whose window has child windows when it is created gets no DXGI
-  swap chain on a device that is not wined3d. It renders into a GDI-compatible texture, and
-  `EndDraw()` blits the texture's DC to a window DC taken with `DCX_USESTYLE`, which clips
-  the children of a `WS_CLIPCHILDREN` window — the way the DC render target presents.
-  vatSys's VSCS window is such a child, with WinForms children (the Add Freq panel, the
-  Text page) on top of it. wined3d presents a child window's swap chain through GDI and
-  winex11 blits an offscreen Vulkan surface, so the children stay visible there; winewayland
-  attaches DXVK's Vulkan client surface as a `wl_subsurface` above the top-level surface
-  that holds the GDI children, and they were covered (reported with 11.20 + DXVK +
-  winewayland; measured in a Plasma Wayland login and reproduced with a test program in a
-  nested weston: 0 of the 12 800 pixels of a red GDI grandchild visible, all of them with
-  this change, the wined3d and winex11 runs unchanged). The path costs one GPU-to-CPU copy
-  per present (VSCS repaints every 500 ms); only windows with children at creation time and
-  only `B8G8R8A8` targets take it. `WINE_D2D1_HWND_GDI_PRESENT=0` disables it, `=1` takes it
-  on wined3d too, `=2` for every window target
-- **Minimised windows under the Wayland driver (winewayland)**: backport of 7310a48e3d1,
-  3972b7b5337 and 8d64701d80b from Wine 11.8 (WineHQ bug 59577). Minimising sets
-  `WS_MINIMIZE` and moves the window to (-32000,-32000); the driver did not tell the
-  compositor and kept a 160x24 surface that stayed so on every configure, so a window
-  minimised from its title bar remained a bar that could be neither clicked nor restored
-  (Notepad on KWin 5.27, Plasma Wayland). Now the driver minimises through
-  `xdg_toplevel_set_minimized`, sends no `unset_maximized`/`unset_fullscreen` for a minimised
-  window, and restores it with `SC_RESTORE` when the compositor sends a configure;
-  3972b7b5337 fixes a use-after-release of the window rects in the configure handler. On
-  KWin 5.27 the window comes back through Alt+Tab, a click on its task bar entry does not
-  restore it (the same with Wine 11.20, which has the three commits). Only the Wayland driver
-  is affected; the fork default is winex11 through Xwayland
-- **Fractional scaling under the Wayland driver (winewayland)**: backport of 1632129903c and
-  204d2fb3453 from Wine 11.12 (`wp_fractional_scale_v1`). The driver took the scale of a
-  surface from the DPI of the process, so on an output scaled by the compositor a window
-  was passed on at its pixel size in logical units and drawn larger and scaled up: a
-  900x600 window as 900x600 logical units on an output at 125 %, 1125x750 on the screen. It
-  now takes the scale the compositor announces per surface: the same window is 720x480
-  logical units and 900x600 pixels on the screen, a maximized window has the pixel size of
-  the output (1094x704 for 875x563 logical units), and the viewport of an OpenGL client
-  surface is scaled the same way. Measured from the protocol trace in a nested KWin 5.27 at
-  scale 1.25, with the same values as Wine 11.21; at scale 1 nothing changes. Only the
-  Wayland driver is affected (issue 506)
-- **Buffer swaps of windows that are not shown, under the Wayland driver (winewayland)**:
-  with a swap interval other than zero `eglSwapBuffers()` waits for the frame callback of
-  the previous swap — NVIDIA's egl-wayland without a timeout — and a compositor does not
-  send the callback for a surface that is not shown. When a window was hidden, minimized or
-  destroyed, the next `SwapBuffers()` did not return: the rendering thread stopped, a hidden
-  child window stayed frozen after it was shown again, and a Direct3D device (wined3d
-  presents from its command thread) was never released, so the process stayed after its
-  windows were gone — vatSys after a clean close, in 2 of 2 runs. The driver now sets the
-  EGL swap interval to zero and throttles itself: it requests a frame callback before each
-  swap and waits for it at the next one for at most 100 ms; once a callback is missed the
-  swaps go on every 16 ms until it arrives. Measured on KWin 5.27 with NVIDIA 580 and
-  egl-wayland 1.1.18: a visible window stays at 60 frames per second, a hidden or minimized
-  one goes on at 58-61 instead of none, a second window drawn by the same thread keeps its
-  rate, and vatSys ends after a clean close in 3 of 3 runs. A Vulkan swapchain in FIFO mode
-  (DXVK with a sync interval) blocks in `vkQueuePresentKHR()` the same way and is not
-  changed. Only the Wayland driver is affected (issue 510)
-- **Owned windows under the Wayland driver (winewayland)**: a managed window with an owner
-  was an `xdg_toplevel` unrelated to the toplevel of its owner — the driver never called
-  `xdg_toplevel_set_parent()` — so the compositor raised an activated owner above the
-  windows it owns: vatSys's VSCS, strip bays and Error Window went behind its maximized main
-  window. The driver now sets the nearest mapped owner as the parent, when the toplevel is
-  created and again for all windows of the process when a toplevel gets its first buffer or
-  goes away, so an owned window shown before its owner and an owner hidden and shown again
-  are covered. It keeps track of the parent the compositor has for each window and drops a
-  relation that would close a cycle (a protocol error) before setting a new one, as the
-  owner of a window can change without the driver being told. Measured on KWin 5.27 from
-  its window list: owned windows have their owner as parent and stay above it after it is
-  activated, also maximized; in vatSys the six owned windows and a dialog stay above the
-  main window. An owned window with `WS_EX_APPWINDOW` gets a parent too — Wayland has no
-  group transient as used under winex11 — and whether a task bar still lists it is not
-  measured. Only the Wayland driver is affected (issue 508)
-- **Scroll bar size (win32u)**: the default `ScrollHeight` and `ScrollWidth` are 17 px
-  (-255 twips) as on Windows — measured on Windows 10 22H2, where
-  `HKCU\Control Panel\Desktop\WindowMetrics` carries -255 and
-  `GetSystemMetrics(SM_CYHSCROLL)` returns 17 — instead of 16 px (-240), unchanged since the
-  metrics became scalable (a657e5f6efa, 2013). WinForms sizes an auto-sized horizontal
-  `TrackBar` to `SM_CYHSCROLL * 8 / 3`: 42 px instead of 45, and the sliders of vatSys's
-  Display Settings, which paint their value from row `Height / 2 + 10`, cut the digits. The
-  default goes into a new prefix; an existing prefix keeps the value in its registry
-  (`reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v ScrollHeight /d -255 /f`, the
-  same for `ScrollWidth`, brings it in line)
 - **GDI+ font metrics and text baseline (gdiplus)**: three things, measured against Windows
   10 with Terminus (TTF) Bold 4.39, the font vatSys ships. `GdipCreateFontFamilyFromName()`
   finds a family whose only face is bold (backport of e6e9d7627c0 from Wine 11.17): the
@@ -4791,49 +5411,6 @@ This is the recommended branch. What it changes, by subsystem:
   afterwards; before, the digits of 16 px Terminus sat one row lower than on Windows). With
   the three and the 45 px slider, the digits under vatSys's brightness sliders are complete,
   as on Windows
-- **Glyphs FreeType refuses (win32u)**: a glyph `FT_Load_Glyph()` rejects is drawn empty
-  with the advance from `hmtx` instead of failing, and the ABC widths of a glyph that still
-  fails are zero: `GetTextExtentPoint32()`, `GetCharABCWidths()` and the `DrawText()`
-  measurement left them uninitialised, and whatever the stack held became the width.
-  TerminusTTF-Bold 4.39 has a `.notdef` whose instruction count exceeds
-  `maxp.maxSizeOfInstructions` (`FT_Err_Too_Many_Hints`), every control character maps to
-  it, and WinForms measures a tab for the shortcut column of every drop-down menu: vatSys's
-  menus opened across the screen, 30 849 px wide with Wine 11.20 and 32 475 217 px wide and
-  blank with 11.0 (WineHQ bug 60548 reports the same menus with the same font). Windows
-  draws nothing for the glyph and advances 8 px at 16 px (measured on Windows 10); so does
-  Wine now
-- **Embedded bitmap strikes in GDI metrics (win32u)**: `GetGlyphOutline(GGO_METRICS)`,
-  `GetCharWidth32()`, `GetCharABCWidths()`, `GetTextExtentPoint32()` and the `DrawText()`
-  measurement take the advance of a font's embedded bitmap strike when the face has one at
-  the current ppem, and the ClearType rasterisation draws the strike's pixels as the mono
-  one already did; the grey formats keep the outline. Before, every glyph was loaded with
-  `FT_LOAD_NO_BITMAP` for everything but `GGO_BITMAP`, so a face whose strike is wider than
-  its hinted outline was measured narrower than it was drawn. Windows 10 reports the
-  strike's advance for `GGO_METRICS`, the ABC widths and `DrawText(DT_CALCRECT)` under every
-  quality and font smoothing setting and draws the strike for NONANTIALIASED, DEFAULT and
-  CLEARTYPE quality (reference VM; `GetCharWidth32()` and `GetTextExtentPoint32()` on that
-  build still report the outline, on the reporter's Windows the strike — Wine now gives the
-  strike throughout). TerminusTTF-Bold 4.39, shipped with vatSys, has strikes at 12 to
-  28 ppem, and those at 14 and 18 ppem are one pixel wider than the hinted outline: vatSys
-  sizes its strip fields from `TextRenderer.MeasureText("_")` on the 18 px font (reporter's
-  reading of the IL) and draws them with DirectWrite, whose GDI-compatible layout already
-  took the strike (10 px per glyph), so every field was one pixel per character too narrow
-  and the callsign ran past its box. Wine's own Tahoma and Tahoma Bold carry strikes at 8 to
-  16 ppem that Microsoft's Tahoma does not have, with advances that differ from Windows
-  (11 ppem: `i` 2 px against 3, `g` 6 against 7); faces from the Wine data directory keep
-  their strike for the mono rasterisation only, as before. Remaining difference: Windows
-  trims the strike to its ink for the ABC split and the black box (`_` at 18 px: 1/8/1 and
-  8x1 against 0/10/0 and 10x18 here)
-- **Web fonts among the host fonts (win32u)**: WOFF and WOFF2 files are left out of the GDI
-  font list. fontconfig lists them, FreeType unpacks them, and win32u registered them under
-  the `Fonts` key like any other host font, but dwrite cannot open them:
-  `IDWriteGdiInterop::CreateFontFaceFromHdc()` failed with `DWRITE_E_FILEFORMAT` for such a
-  face, the call JUCE 8 maps the font GDI picked back with. They are not among the formats
-  Microsoft documents for `AddFontResource()` either. With Debian's `roboto-fontface`
-  package 4 of 3445 faces ("Roboto Cn", from `.woff2` files) got no DirectWrite face, none
-  does now, and the other faces are the same. Values an earlier start left under the
-  `Fonts` key are removed at the first start. A family that the host has only as a web font
-  is no longer offered; fonts an application loads from memory are not checked (issue 763)
 - **GDI+ text metrics from the outline (gdiplus, win32u)**: gdiplus selects its fonts with
   `ANTIALIASED_QUALITY`, and a font selected with that quality keeps the outline's advances
   for `GGO_METRICS` and the measurements built on it where the strike metrics above would
@@ -4848,6 +5425,9 @@ This is the recommended branch. What it changes, by subsystem:
   reporter's Windows reports the outline for ANTIALIASED quality (9 px and ABC 0/8/1 at
   18 px against 10 px for DEFAULT and CLEARTYPE), which Wine gives now; DEFAULT quality,
   the `TextRenderer` measurement of the strip fields, keeps the strike
+
+### Video and Media Foundation
+
 - **Media Foundation video playback (mf, evr, winegstreamer)**: playing and scrubbing
   video on a DAW timeline exercises paths a straight play-to-the-end never reaches. The
   session asked for a new sample on *every* call of its delivery routine instead of one at
@@ -4932,6 +5512,64 @@ This is the recommended branch. What it changes, by subsystem:
   `bit out of range 0 - FD_SETSIZE`. With the helper, the plugin loads in the scanner, a
   crash there blacklists the plugin, and the application never sees it (measured with a
   forced full rescan: media source created, two streams, where the same run aborted before)
+
+### WinRT classes and prefix defaults (wine.inf)
+
+- **winecfg (ProductName as in wine.inf)**: choosing a Windows version in winecfg wrote
+  `ProductName` under `HKLM\Software\Microsoft\Windows NT\CurrentVersion` as
+  `Microsoft Windows 10`, while wine.inf installs `Windows 10 Pro` and Windows 10 itself has
+  no "Microsoft" prefix there (`Windows 10 Education`, measured on 22H2; the prefixed form is
+  the WMI caption). Steinberg's setup bootstrapper (SetupBootstrapper 3.14.0.6526, shipped
+  with Cubase 13.0.55 and MediaBay 1.3.100) gets Windows 8 from `Environment.OSVersion` (no `supportedOS` in its
+  manifest) and lifts that to Windows 10 only if `ProductName` starts with "Windows 10" —
+  so in a prefix whose version had been set in winecfg it rejected the operating system.
+  winecfg now writes the wine.inf value for Windows 10 and no prefix from Vista on
+  (Windows 7, Windows 8.1, Windows 11); Windows XP and 2000 keep it. A prefix that already
+  carries the old value needs the version set once more in winecfg
+- **wine.inf, winecfg (DisplayVersion, ReleaseId)**: `HKLM\Software\Microsoft\Windows
+  NT\CurrentVersion` had neither value. Windows 10 22H2 (19045.6456) has `DisplayVersion`
+  = `22H2` and `ReleaseId` = `2009`, both `REG_SZ`, in the 64-bit and the 32-bit view.
+  wine.inf installs the two values (backport of f923f455557 from Proton, Paul Gofman, with
+  `22H2` in place of Proton's `21H1` to go with build 19045), and winecfg writes them when
+  the Windows version is changed: `22H2`/`2009` for Windows 10, `21H2`/`2009` for Windows 11
+  (after public reports, not measured), none for the other versions. SoundFlow 6.2.4,
+  which Pro Tools 2026.11 starts, asks for `DisplayVersion` through PowerShell
+  (`Get-ItemProperty ... | Select-Object -ExpandProperty 'DisplayVersion'`) for a version
+  text; the call now prints `22H2` like on Windows instead of failing. An existing prefix
+  gets the values with its next update; in a prefix set to a version older than Windows 10
+  that update adds them as well (as it does with `UBR`), until the version is set once more
+  in winecfg (issue 718)
+- **wintypes**: `RoResolveNamespace()` looks up the `.winmd` files in `system32\WinMetadata`
+  (backport of 5542cd8541f and 03d18c456aa from Wine 11.19, with their tests). The stub
+  returned `RO_E_METADATA_NAME_NOT_FOUND` for every namespace, and the .NET Framework resolves
+  a Windows Runtime type through this call: Power BI Desktop 2.158 stopped at start-up with
+  `Could not find Windows Runtime type 'Windows.Storage.StorageFile'` (WineHQ bug 57410, an
+  empty main window and a 2x2 "Something went wrong" dialog). `StorageFile` resolves; the
+  start then failed on `Windows.Storage.Streams.IInputStreamReference`, which no installed
+  `.winmd` defined — the next entry
+- **windows.*.winmd (widl, include)**: eight more Windows Runtime metadata files are generated
+  and installed — Windows.Foundation, Windows.Foundation.Collections,
+  Windows.Foundation.Metadata, Windows.Storage.Streams, Windows.Storage.FileProperties,
+  Windows.Networking.Connectivity, Windows.UI.Core and Windows.UI.Xaml.Interop — and
+  `windows.storage.fileproperties.idl` carries the content property classes (backport of
+  13289668fd1 from Wine 11.11). widl writes only the types of one IDL into its `.winmd`, so of
+  the Windows.* types the ten installed files refer to, 37 were defined in none of them; with
+  eighteen files the set holds 381 type definitions instead of 202, and 31 references stay
+  open (parameterized interfaces, which widl does not write, the Windows.Foundation.Metadata
+  attribute classes, `EventRegistrationToken`, `AsyncStatus`, `Windows.UI.Input.PointerPoint`).
+  widl itself needed three fixes to produce the files: the class column of the MethodImpl
+  table was written with the index width of the table that the class index happened to name
+  (backport of 8b963e98fe4 from Wine 11.17; `windows.networking.connectivity.winmd` had four
+  rows 8 bytes wide and every table after them shifted), the contract attribute of a method
+  is taken from the class (an interface without one crashed widl on `windows.foundation.idl`;
+  from Tao Wen's change for Power BI Desktop, taowen/wine f2ca524b98f), and a property with a
+  setter only is registered on the setter, as midlrt does (`ICoreWindow2.PointerPosition`
+  crashed widl on `windows.ui.core.idl`). Power BI Desktop 2.158 resolves
+  `Windows.Storage.StorageFile`, `Windows.Storage.FileProperties.StorageItemContentProperties`
+  and `Windows.Foundation.Metadata.ApiInformation` from these files and starts without the
+  `.winmd` of a Windows installation (measured on the devel branch, whose local NTLM sign-in
+  it also needs); `Windows.System.Launcher` and `IStorageItemProperties` are still defined in
+  no IDL
 - **windows.security.authentication.web.core**: WebAuthenticationCoreManager
   implementation, for applications that probe the WinRT web-account API on startup
 - **wpnapps**: `Windows.UI.Notifications.ToastNotificationManager` and `ToastNotification` as
@@ -4957,14 +5595,14 @@ This is the recommended branch. What it changes, by subsystem:
   new prefix. This branch creates new prefixes with `ThemeActive=0`: the classic look with
   the win32u default colours (button face, menu and scroll bar 212 208 200), which is what
   Reaper's own dialogs look like on Linux. The theme stays installed and can be switched on
-  in winecfg — see the note on the visual style below
+  in winecfg — see the note on the visual style above
 - **Direct2D for JUCE 8.0.13+ (ntdll, wine.inf)**: JUCE 8.0.13 and later pick their
   renderer with `GetProcAddress(GetModuleHandleA("ntdll"), "wine_get_version") != nullptr`
   and fall back to GDI whenever that succeeds, which bypasses this entire stack — a JUCE
   plugin then never creates a device context and never gets a composition swapchain. This
   branch hides that one export inside the plug-in hosts, so those plugins take the Direct2D
   path again. **On by default for the DAWs listed in `wine.inf`**, off elsewhere — see the
-  note below
+  note above
 - **OpenGL through GLX for vatSys (wine.inf)**: through EGL the NVIDIA driver serialises the
   OpenGL calls that touch an object (`glBindBufferBase`, `glDrawArrays` and others) over all
   threads of a process, shared contexts or not; through GLX they wait far less. A test
@@ -4985,615 +5623,3 @@ This is the recommended branch. What it changes, by subsystem:
   waits for the next frame itself (read from the code). Real Mesa hardware was not
   measured. Plug-in hosts keep EGL: REAPER with the editors of two JUCE plug-ins gave the
   same frame rates both ways and took more CPU through GLX (issue 764)
-
-### Note: JUCE 8.0.13+ and the hidden `wine_get_version` export
-
-Since JUCE 8.0.13 (upstream commit `5179690ff7`, "Restore Wine functionality") every JUCE
-plugin falls back to the GDI renderer as soon as it detects Wine. That fallback exists
-because stock Wine does not implement the Direct2D 1.3 / DirectComposition surface JUCE
-needs — but this branch does, so the fallback only costs functionality here. Measured with
-one plugin: 23 d2d1 calls with the fallback, 2.6 million without it. What the GDI path
-loses is bitmaps: background artwork, icons and keyboard graphics vanish while text and
-vector shapes survive, which is the fingerprint to look for.
-
-This branch therefore hides `wine_get_version` from `GetProcAddress`. Doing so restored
-the complete UI of a WebView2-based JUCE plugin whose artwork, icons and content had been
-missing, and removed flicker that had been chased for weeks in the wrong place.
-
-The switch is a per-process registry value. `wine.inf` (section `[JuceHosts]`) sets it for
-the plug-in hosts that have been checked here, so a prefix created or updated with this
-branch has it without further setup:
-
-```
-reaper.exe · FL64.exe · Studio Pro.exe · Studio One.exe · Ableton Live 12 {Intro,Lite,Standard,Suite,Trial}.exe
-yabridge-host.exe · yabridge-host-32.exe
-BitwigAudioEngine-X64-{AVX2,SSE41}.exe · BitwigPluginHost-{X64-AVX2,X64-SSE41,X86-SSE41}.exe
-Cubase{12,13,14,15}.exe
-ProTools.exe
-```
-
-The entries use the INF "do not overwrite" flag, so a value you set yourself — including
-`"N"` to turn the switch off for one of these hosts — survives every prefix update.
-Existing prefixes pick the defaults up on their next start after the branch is installed
-(the usual `wineboot` update). For any other host, or for a single run:
-
-```bash
-# single run
-WINE_HIDE_WINE_VERSION=1 wine your-host.exe
-```
-
-```
-# per application
-HKCU\Software\Wine\AppDefaults\your-host.exe\HideWineVersion = "Y"
-# globally, if you know what runs in this prefix (not recommended, see below)
-HKCU\Software\Wine\HideWineVersion = "Y"
-```
-
-The per-application value wins over the global one, so `"N"` can carve out an exception
-where the global switch is on. **It keys on the process name, not on the plug-in**: a
-plug-in that renders correctly in one host and loses its artwork in another has simply
-landed in a host without the value. Bridged hosting runs the plug-in in a different
-process, which needs its own entry: yabridge's hosts are in the list (checked with JUCE
-8.0.13 plug-ins in a Linux DAW), FL Studio's `ilbridge.exe` is not. The Bitwig entries
-name the processes Bitwig runs plug-ins in; they were added by name and have not been
-exercised here yet.
-
-**Why not system-wide:** the switch applies to the whole process, so anything else probing
-for Wine stops finding it — and some software depends on the answer. Ableton Live's
-embedded Splice view stopped loading with the global switch, which also hides Wine from the
-`msedgewebview2.exe` child processes Splice renders in — with the per-host entry that
-`wine.inf` now sets, Live runs and Splice loads. Standalone JUCE applications are
-deliberately not in the list; add them per application.
-
-The switch has not affected PACE/iLok copy protection in the cases checked here. Pro
-Tools 2026.11, itself PACE-protected, does not ask `GetProcAddress()` for
-`wine_get_version` before its first AAX plug-in loads, and it passes its license check
-with the switch on; EPROM - Memory Rites (AAX, JUCE 8.0.13) then shows its artwork instead
-of a black background. UVI Workstation as a standalone application does ask for the export
-and starts the same with and without the switch, with the same window and messages and
-without Error 2000 (Pro Tools and both UVI runs started from a cold prefix).
-PACE-protected plug-ins inside a host were not affected either (checked with UVI
-Workstation as a plug-in under yabridge). An earlier version of this note said that
-PACE-protected standalone applications fail with *"Error 2000: An iLok background component
-required to validate the license for this product is not running"* when the switch is on;
-that does not reproduce. Error 2000 does occur when a PACE program is the first program
-started in a prefix while the iLok service is still initialising, which the `services`
-entry above fixes.
-
-An upstream fix is proposed as [juce-framework/JUCE#1701](https://github.com/juce-framework/JUCE/pull/1701),
-which would add the same opt-in inside JUCE and make this workaround unnecessary.
-
-### Building
-
-```bash
-git clone https://github.com/giang17/wine.git
-cd wine
-git checkout d2d1-dcomp-11.0
-./configure --prefix=/opt/wine-d2d1 --enable-archs=i386,x86_64
-make -j$(nproc)
-sudo make install
-```
-
-**Build both architectures.** `--enable-archs=i386,x86_64` builds the 64-bit and the
-32-bit PE side (new WoW64, the Unix side stays 64-bit) and needs the `i686-w64-mingw32`
-cross compiler next to the x86_64 one. It is what this branch is built and tested with,
-and it matters for plug-ins: 32-bit hosts and plug-ins load `d2d1`, `dcomp` and `dxgi`
-directly, and a 32-bit half left over from an older build keeps running old code without
-anything failing. `--enable-win64` still works and gives a 64-bit-only build. Use a
-separate `--prefix` to avoid overwriting your distro's Wine installation. (Thanks to
-@jibeape for working out the `--enable-archs` form for Bottles.)
-
-**`wine.inf` is part of the install.** `make install` also puts `loader/wine.inf` into
-`<prefix>/share/wine/`; it carries this branch's registry defaults — the `HideWineVersion`
-entries for the plug-in hosts, see the JUCE note above. New prefixes get them at creation,
-existing ones at their next start. If you update an installation by copying DLLs rather
-than running `make install`, copy `loader/wine.inf` as well: nothing fails when it is
-missing, the plug-in hosts simply keep rendering with GDI.
-
-**Visual style.** Upstream `wine.inf` activates the Light theme in a new prefix. This
-branch sets `ThemeActive` to `0` instead; the `DllName`, `ColorName` and `SizeName` entries
-stay, so winecfg still offers the theme under Desktop Integration. Existing prefixes are not
-changed, the entries carry the no-clobber flag. The reason, seen in Reaper 7.80: with the Light
-theme active, Win32 dialogs lose their 3D edges, and the first activation replaces the system
-colours with the theme's (white windows, menus and tree controls, button face 245 245 245);
-setting the classic colours again while the theme is active did not bring the grey dialog
-background back. The *WinRT theme* selector next to it only writes `Themes\Personalize\AppsUseLightTheme`,
-which `windows.ui` UISettings and uxtheme's `ShouldAppsUseDarkMode()` report to applications
-that ask; the Win32 drawing reads neither, so light and dark look the same.
-
-When switching the theme on in winecfg, two things follow. The first activation also writes
-the theme's `[SysMetrics]` fonts (Tahoma 8 and 10pt) into `WindowMetrics`, so run
-`wine-font-setup.sh` again afterwards to get Segoe UI 9pt back. And Ableton Live 12's dark
-menu bar is only drawn with an active theme, as on Windows. Switch the theme off in winecfg,
-not by deleting the registry value: only uxtheme restores the system colours and fonts it
-saved when the theme was first activated.
-
-**ntsync** (recommended, upstream Wine feature): with a kernel that provides the
-`ntsync` driver (`/dev/ntsync`), make sure `/usr/include/linux/ntsync.h` exists before
-running `./configure`; check with `grep HAVE_LINUX_NTSYNC_H include/config.h` afterwards.
-NT synchronisation then runs in the kernel instead of through the wineserver, and the
-audio thread keeps up at 64 samples / 48 kHz without xruns (measured here with Serum 2 and
-FL Studio).
-
-**GNU ld 2.47 and `--rosegment`** (the linker default on Fedora 45 and later): on x86_64,
-when the compiler cannot link `-static-pie`, `configure` falls back to linking the preloader
-at a fixed address with `-Wl,-Ttext=0x7d7d00000000`. With `--rosegment` that linker puts the
-read-only data in front of the code at its default base address, out of reach of the code's
-PC-relative references, and the link fails with `relocation truncated to fit: R_X86_64_PC32
-against '.rodata'` (WineHQ bug 60552, binutils bug 34714). On i386 (`-Ttext=0x7d400000`)
-the link succeeds, but `.rodata` then lies at 0x08048000, inside the low memory area the
-preloader reserves, and the preloader crashes right after reserving it. `configure` adds
-`-Wl,--no-rosegment` to these fixed-address links when the linker is GNU ld and accepts the
-option, so no change to `loader/Makefile.in` is needed. Measured with GNU ld 2.47 built with
-`--enable-rosegment`: the x86_64 fallback build fails without the option, and with it `cmd`
-and the six system processes of a prefix run through the preloader; the i386 preloader
-crashes without it and gets past the reservation with it; with the option both come out
-byte-identical to a GNU ld 2.46 link. A `-static-pie` link, the usual case and the one this
-branch is built with, is not affected: it links and runs with GNU ld 2.47 as well.
-
-**DXVK**: not a hard conflict, but the two do not combine inside one application — in a
-prefix DXVK replaces `dxgi.dll` and `d3d11.dll`, while this branch's composition-swapchain
-and DComp popup handling live in `dxgi` (the GL present in `wined3d`). The simplest setup
-is to leave DXVK out of the prefix; the package alone changes nothing, it takes effect
-once `setup_dxvk.sh` has run there. If it is needed for something else on the same
-machine, select per application rather than per prefix — and for a 32-bit D3D11
-application that per-application route can be the cheaper one by a wide margin: vatSys
-(PE32, SharpDX Direct2D on D3D11) took 24 % of a core with DXVK 3.1.1 against 113 % with
-wined3d on an RTX 2000 Ada, where wined3d's command stream thread stays near one core even
-after the wow64 mapping fix above (`opengl32 (WoW64)`), while the map rendered identically
-and nothing in that application needs this branch's `dxgi` or `wined3d` presentation
-path. The switch is
-`WINEDLLOVERRIDES="d3d11,dxgi,d3d10core=n"` (the prefix copies, DXVK) against `=b` (the
-builtins of this branch); a setup that survives desktop-icon launches and keeps `system32`
-untouched puts DXVK's three DLLs next to the host's executable (Wine looks there first
-for native DLLs), sets the same three overrides under
-`HKCU\Software\Wine\AppDefaults\<host>.exe\DllOverrides`, and points
-`DXVK_CONFIG_FILE` in `HKCU\Environment` at a `dxvk.conf` — DXVK reads that file from the
-working directory otherwise, and hosts like REAPER change theirs before the first D3D
-call. Moving the trio together is the predictable choice, since a partial override runs
-one implementation's D3D11 against the other's DXGI; a single override has worked here
-(EZ Keys 2 with `d3d10core=n`), but that combination is not something this branch tests.
-Korg's modwave native and opsix native, listed here before with `d3d11=n`, need no DXVK:
-opsix native 1.3.0 presents through `wglSwapBuffers` (JUCE's OpenGL context) and modwave
-native 1.4.2 loads neither `d2d1` nor `d3d11`, as standalones and as VST3 in REAPER, with
-the builtins of this branch. Two things not to read as "DXVK is not
-active": DXVK's HUD appears only in an image DXVK presents itself, and none of the
-plug-ins measured here let it — EZ Keys 2 draws through a Direct2D DC render target and a
-GDI blit, Serum 2 through a DComp surface and this branch's blit, JUCE 8 plug-ins through
-a composition swapchain that `dcomp` reads back — so a missing HUD says nothing, while
-`WINEDEBUG=+loaddll` (the DLL next to the host as `native`) and `DXVK_LOG_LEVEL=info` do.
-
-**DXVK and DComp plug-ins**: `DxgiFactory::CreateSwapChainForComposition` returns
-`E_NOTIMPL` unless `dxgi.enableDummyCompositionSwapchain` is set, and DXVK's own
-`dxvk.conf` still calls that option *not a valid implementation of DirectComposition
-swapchains*. The code has moved past its own description — since the fix for DXVK issue
-5053 the present path also runs for a swap chain with no window at all, which is the
-composition case. What is missing on that route is the other half: something has to
-composite the result, and upstream Wine's `dcomp` does not. This branch's `dcomp` does: a
-swapchain that publishes no composition window of this `dxgi` is read back through public
-D3D11 (buffer 0 into a staging texture, fetched per readback and never held) and composited
-like a composition texture, with `WM_PAINT` passed on to the application, which draws into
-its swapchain from there. Measured with the option set: a reproducer shows the swapchain
-colour over the whole client area where it showed the window's own before, and a JUCE 8
-test window comes out pixel-identical to the builtin run. Plug-ins that draw into a DComp
-surface instead of a swapchain (Serum 2) do not need the option: their Direct2D runs on
-DXVK's D3D11 and the surface reaches the window through this branch's blit as before —
-measured complete and stable. What decides whether a swapchain plug-in is usable is DXVK
-itself: two things in DXVK 3.1.1 get in the way, both found with an app-free reproducer
-and both fixed in DXVK master the same day (issue 5919). The first `Present1` with dirty
-rects after a single full `Present` composed over black — a deferred-clear regression for
-shared images, `8438318`. And the back buffers stayed incomplete across `Present1` with
-dirty rects, which is how JUCE 8 paints, so a readback alternated between two partial
-frames (KORG Trinity flickered at 60 Hz) — `ba62c42` writes the composed frame back into
-the last back buffer, as native D3D does, measured against Windows 10. With a DXVK build
-from master at or past `ba62c42`, Trinity through this branch's readback is stable; with
-3.1.1 the per-application switch above remains the answer for JUCE plug-ins. The readback
-path costs nothing while no foreign swapchain is set as content.
-
-**GL present for top-level windows** (default ON): D3D11 swapchains on top-level windows
-present through the driver's SwapBuffers (EGL by default in Wine 11) directly from the GPU
-instead of the GDI readback path — this removes a large per-frame GPU→CPU copy (order of
-650 MB/s display-server traffic during continuous UI activity in Ableton Live) and fixes
-main-window flicker when an app hosts WebView2 content (Ableton Live's Learn View).
-`WS_CHILD` and `WS_POPUP` windows keep the GDI path, unless their flip-model or sequential
-swapchain has a back buffer the GDI path cannot hand to a DC (any format other than the BGR
-ones, e.g. `R8G8B8A8_UNORM`): those present through GL as well, because the GDI path drew
-nothing for them — VirtualDJ 2026 showed only black windows. Adopted from shibco/ableton-linux
-patch 0055 (diagnosis: ClickSentinel). If you see misplaced frames, set
-`WINE_DISABLE_GL_PRESENT=1` to restore the GDI path for every window.
-
-**One wined3d per process in dxgi**: every `CreateDXGIFactory*()` call created a new wined3d
-object, and with it a full adapter initialisation — a window, a GL context, the extension
-strings, the card guess. Measured with VirtualDJ 2026, which creates a factory before every
-frame: 36 ms per call on llvmpipe, 60–480 ms on an NVIDIA card, and a render loop throttled
-to 20 frames per second by it. The factories now share the first wined3d of the process
-(0.03 ms per call); on Windows and under DXVK the call is trivial.
-
-**Serum2 settings** (recommended — DComp gives the best performance):
-- `"Disable DirectComposition": false`
-- `"Disable Partial Redraw": false`
-
-The GDI fallback (`"Disable DirectComposition": true`) is supported as well: the plugin's
-HWND is marked so `needs_offscreen_rendering()` returns FALSE and its X11 child is attached
-directly to the host's toplevel, instead of an offscreen-redirected child that wined3d's
-GDI present never composited.
-
-**SynthEdit / GMPI plugins**: plugins built with SynthEdit — recognisable by the `.sem`
-modules inside the bundle — render through GMPI's DirectX backend, which maps straight
-onto the modern, colour-space aware D2D1 interfaces (`ID2D1GradientStopCollection1`, the
-Color Management effect, sRGB bitmaps). Without those patches such a plugin crashes on
-load or draws its GUI far too dark. No configuration is required. VProm3 is the plugin
-these were developed against, but they are not specific to it.
-
-## Tested Applications
-
-| Application | Framework | Status |
-|-------------|-----------|--------|
-| Serum2 (VST3 in Reaper) | VSTGUI + DComp | Fully functional, all waveform views + envelopes + presets; dragging the envelope, LFO and macro handles shows the drag bitmap with per-pixel alpha and no flicker |
-| VProm3 (VST3 in Reaper) | SynthEdit/GMPI + D2D1 | Fully functional, correct colours (needs the Color Management effect patches) |
-| Korg Trinity (VST3 in Reaper) | JUCE 8.0.13 + DComp | Fully functional on the DComp path — with the `HideWineVersion` entry, which `wine.inf` sets for Reaper; the standalone needs its own entry |
-| Korg Prophecy (VST3 in Reaper) | JUCE 8.0.12 + DComp | Fully functional |
-| Pianoteq 9.1.2 (standalone + VST3) | JUCE 8.0.10 + DComp | Fully functional; with unmodified Wine 11.0 the standalone opens no window (3 of 3 runs) |
-| Pianoteq 9.3.1 (standalone + VST3) | JUCE 9.0.6, which draws with GDI on Wine | The standalone also runs on unmodified Wine 11.0, five views compared pixel by pixel are identical; the VST3 plays in REAPER on Wine and through yabridge |
-| FL Studio 2026 (Wine + ntsync) | Custom | Runs without xruns at 64 samples / 48 kHz; Cloud plugins install (needs the AF_UNIX patches) and stream |
-| UVI Portal | WebView2 | Installs and signs in, including special characters typed into the login fields |
-| Ableton Live 12 (Intro / Lite) | Custom (D3D11 + WebView2) | Fully functional — window decorations, stable move/resize, F11 fullscreen both ways, menu bar hit testing, Splice view; the content indexer (`Ableton Index.exe`) runs on the built-in VC runtime |
-| VirtualDJ 2026 (build 9583) | Custom skin engine (D3D11, FLIP_SEQUENTIAL swapchains with an R8G8B8A8 back buffer) | Runs — decks, browser, and the skin re-lays out while the window is being resized (4–5 relayouts per second during a corner drag). Needs two patches from this branch: the wined3d GL present for flip-model swapchains without a BGR back buffer, without which both windows stay black, and the wined3d shared between all DXGI factories of the process — the application calls `CreateDXGIFactory1()` before every frame and several times per relayout, and at 60–480 ms per call on an NVIDIA card the skin followed a resize only seconds after the drag |
-| Native Access 3.25.2 | Electron/Chromium (D3D11 + DComp) | Installs, signs in and installs products (verified with a Kontakt 7 update, Supercharger and the bundled NTKDaemon). Needs the `powershell` patch from this branch: without it the installer loops forever on "Native Access is running" and the bundled NTKDaemon is never installed, leaving the app stuck at "grant permission to install dependencies". Kontakt 8's own installer aborts under Wine for unrelated reasons (InstallAware) |
-| Kontakt 8 Player 8.12.1 | Custom; installer: InstallAware/MSI | Installs and runs. The official installer needs the `msi` string-pool fix of this branch — without it it aborts after 77 s with "Setup has failed: FALSE", writes no installer log and leaves the product missing (WineHQ bug 59056). The fix is the backport of fd1a09b8702 and its test af2f3f557f2 from upstream master after Wine 11.22 (Selim Bucher); it replaces the fork's own patch, which bounded the saved string pool the same way, at the highest id with a persistent reference. Both routes were verified with the fork's patch: running the setup executable directly, and a reinstall through Native Access 3; each produces the desktop shortcut and registry entries. Both the standalone and the VST3 in Reaper run: the Player browser lists its 1940 presets and instruments load and play, alongside Kontakt 6 and 7. Clicking a preset in the browser needs `basic_ios::set_rdbuf()` from this branch when the prefix uses the builtin `msvcp140` (checked with 8.13.1) |
-| SynthEdit 1.5 | Custom engine (D2D1 + winex11 client surfaces) | Fully functional — the MDI canvas draws completely and stays stable: no permanently black regions after a menu closes, no caption flicker while resizing or moving the top-level window, and canvas children no longer vanish mid-resize. Needs the winex11 client-surface and d2d1 bitmap-brush fixes from this branch |
-| EPROM - Memory Rites (VST3 in Reaper) | JUCE 8.0.13; splash/login via WebView2 | Fully functional — the splash and login window render through WebView2, and once signed in the GUI is entirely JUCE. Requires the `HideWineVersion` entry (`wine.inf` sets it for the plug-in hosts); without it JUCE 8.0.13 detects Wine, falls back from Direct2D to GDI and the plug-in comes up with a black background and missing GUI elements |
-| Minimal Audio Current / Evoke / Lucid (VST3 in Reaper) | JUCE 8.0.13 | Fully functional, same `HideWineVersion` requirement as above — without it the GDI fallback leaves the background black and parts of the interface missing |
-| Minimal Hub | Tauri v2 + SvelteKit + WebView2 | Starts, signs in and installs products (an 11.8 MB update completed). Needs the `secur32`/schannel `DecryptMessage` fix from this branch: without it the `oauth/token` request stops after a partial response and the app waits indefinitely, because reqwest has no response timeout. Its installer step also shells out to `powershell Start-Process`, but in a form the `powershell` patch does not recognise — it ran both with and without that patch |
-| Fender Studio Pro 8 | CCL (DXGI + DWrite + DComp) | Fully functional — the song view draws completely and stays stable, no stale tool bar or transport and no flicker; the transport playhead and the selection rectangle no longer flicker while the transport runs, and video on the timeline plays, seeks, loops and jumps without stalling or going black. Starting at all needs the `UIAnimationManager2` and `UIAnimationTransitionLibrary2` implementation from this branch; without it the CCL framework aborts with "requires Windows 10 or later" |
-| Steinberg Cubase Pro 15.0.30 | Custom (DComp + D2D1 + DirectWrite) + WebView2 | Installs through Steinberg's own bootstrapper and runs: project window, MixConsole with live meters, Hub. Installing needs the `msi` feature-cost fix (the setup crashed before its first dialog) and the Script SIP for signed PowerShell — without `pwrshsip`/`wintrust` the installer stops at "preinstall.ps1 … not trusted". Starting needs the `Windows.Globalization.Calendar` runtime class, without which `headtracking.dll` aborts behind the licence splash, and the `comdlg32` folder-dialog fix, without which the Hub reports the project folder as read-only. The window itself needs the dcomp virtual-surface resize and child-surface readback work — and the d2d1 WIC target fix, without which the MixConsole level meters stay empty. The video player needs the planar NV12 textures in the OpenGL renderer, the `CPU_LOCKABLE` format bit, custom Direct2D effects and the larger decoder sample pool (see the video-player entry above) |
-| Steinberg Nuendo 15.0.30 | Custom (as Cubase) | The Ambisonics Mixing and Audio Post Production templates and the demo project "The Crone" open and play; the Ambisonics template brings up the MixConsole with the 3OA bus and the VST MultiPanner. The ProRes 422 demo clip (10-bit, decoded by Steinberg's own `VideoCodec-Apple-ProRes.dll`) plays in the video player, which needs the d2d1 bitmap-format table from this branch — without `R10G10B10A2_UNORM` in `IsDxgiFormatSupported` the engine never builds its 10-bit upload path and the player stays black. Needs the `ucrtbase` complex-math functions from this branch; without them the template aborts while the MultiPanner loads |
-| vatSys 1.4.20 (VATSIM ATC radar client) | .NET Framework 4.8 WinForms + SharpDX Direct2D/DirectWrite; GDI+ for the application's own controls | Runs with the Australian profile: map with labels and symbols, menus and strips with the bundled Terminus (TTF) font, strip bays and VSCS, spoken ATIS with the Speech SDK 5.1 voices (`scripts/speechsdk51-setup.sh`), AFV voice. Needs from this branch: `FillOpacityMask()`, the serialised draw calls of a multi-threaded factory, the embedded-strike GDI metrics together with the GDI+ outline metrics, the compatibility layers under the full path, the lock-key toggle states, the winemenubuilder backport, the sapi default voice token, the keyboard sink for push-to-talk while another window has the focus, for a fluid map resize without DXVK the 32-bit buffer mapping and index buffer suballocation of `wined3d`, for several map windows with traffic on NVIDIA OpenGL through GLX (`wine.inf` sets `UseEGL=N` for `vatSys.exe`), and — with DXVK per application, which takes the process from 113 % to 24 % of a core on NVIDIA — the offscreen Vulkan surfaces of Direct2D window targets and the GDI present of a target with child windows. On a Wayland desktop keep Wine on Xwayland; for push-to-talk while a Wayland window has the focus, KDE's Legacy X11 App Support has to pass the key to X11 applications |
-| NinjaTrader 8.1.8.4 | .NET Framework 4.8 WPF (Direct3D 9); chat in WebView2 inside an `UpdateLayeredWindow()` window | Runs with native .NET Framework 4.8 (`winetricks dotnet48`; under Wine-Mono it stops at start-up, WineHQ bug 59948): logs on to the simulation data servers, charts with live data, the chat, and the built-in self-update (8.1.8.3 → 8.1.8.4). Needs from this branch: the `websocket.dll` WebSocket Protocol Component, without which the logon fails in the .NET `WebSocketProtocolComponent` type initializer; the wineserver changes that keep the client area of an `UpdateLayeredWindow()` window in its surface region and let a DirectComposition child of another process draw over it, without which the chat shows only its grey background; and the present blit no longer replayed over a layered window's content, without which the welcome window keeps an L-shaped hole at its top-left corner |
-| UTAU 0.4.19 (singing voice synthesis) | Visual Basic 6 | Installs (`utau0419cInstaller.zip`, Japanese MSI) and starts with `LANG=ja_JP.UTF-8`: project window with piano roll and the voicebank report at start-up. The project window is owned by a 1x1 window that skips the taskbar; it gets its own taskbar entry from the owned `WS_EX_APPWINDOW` change in this branch, without which it has none under KDE Plasma (KDE bug 514758). In a fresh prefix the installer's text shows as boxes, the application's own text does not. Editing and rendering were not tried |
-| D16 Group Echolite 1.0.0 / Frontier (VST3 in Reaper) | JUCE 7.0.8 | Online activation with a D16 account holds across re-insertion and REAPER restarts. Needs the `ntdll` creation-time patch from this branch: without it the plug-in asks for activation again on every load, because writing the key changes the creation time Wine reports for its folder (WineHQ bug 51870) |
-| Power BI Desktop 2.158 | .NET Framework 4.8 WinForms + WebView2 (report views, title bar) + IE web browser control (dialogs); Analysis Services engine `msmdsrv.exe` | Runs on the devel branch only: the local NTLM sign-in to the Analysis Services engine needs Wine 11.17 or later, on `d2d1-dcomp-11.0` the start ends in "Authentication failed". Also needs native .NET Framework 4.8 (`winetricks dotnet48`), Gecko for the IE control and `ntlm_auth` from Samba's winbind package (the daemon need not run). Then: the untitled report with its semantic model, the options and error dialogs, move, resize and maximize without flicker or black frames, clean exit; importing the sample workbook and editing it in the classic Power Query editor ("Transform data") work; publishing was not tried. Needs from this branch: `NtImpersonateAnonymousToken()`, the Windows Runtime metadata files (without them the start fails on `Windows.Storage.Streams.IInputStreamReference`), the dcomp clipping of covered `WS_EX_TRANSPARENT` hosts and the hold of an absent swap-chain leaf, the wineserver fixes for the surface flush over foreign children and for the sibling list during an unlink, the winex11 capture during a window-manager move, the IE flex minimum and the canvas text measuring in mshtml, and the `uiribbon` framework start-up. `Windows.System.Launcher` and `IStorageItemProperties` are defined in no IDL yet |
-| Waves Central 17.1.5 | Electron | Installs, starts, signs in and installs products (the Waves Ultimate demo, 254 plug-in bundles). Needs the `powershell` and `taskkill` patches from this branch: without the version queries it stops at start with "Waves Central cannot access PowerShell", and `taskkill /t` could leave the product installation stuck at "Closing COSMOS". Its cache cleanup ("Clear cache") calls `robocopy.exe`, a stub in upstream Wine; with the `robocopy` of this branch it removes the download cache (6.3 GB down to 3.5 MB in the measured run), keeps the two server folders, and Waves Central restarts |
-| Waves V17 plug-ins (VST3 in Reaper) | Waves framework (WaveShell + WavesLib); the editor draws through OpenGL (measured for API-550A) | The editors draw, also side by side and after closing and reopening them — checked with API-550A, Abbey Road Reel ADT Live and CLA Guitars; audio passes and the meter moves (checked with the Clavinet instrument, stereo). Needs the `wglShareLists()` patches from this branch: without them the editor stayed black and REAPER froze. Flow Motion's editor opens and can be operated; it needs the `ShowWindowAsync()` patch, without it REAPER crashed when the plug-in was inserted. Checked with the demo licence, which mutes the audio periodically |
-| Waves COSMOS Sample Finder 17 | Electron 36, frameless window | The window resizes at edges and corners, maximizes, restores and moves, also by dragging the title bar of the maximized window (checked on KWin X11; the sample analysis itself is not checked). Needs the size hint and window state patches from this branch: it answers `WM_GETMINMAXINFO` with a maximum of `INT_MAX`, which fixed the window at its minimum size, and a drag on the maximized window left it fullscreen. |
-| oeksound bloom 1.2.1 (VST3 in Reaper) | JUCE 8.0.6 | Loads, the editor draws and can be operated, next to Serum 2 on the same track (checked in the Windows build of REAPER on KWin X11) |
-| oeksound soothe3 1.0.6 (VST3 in Reaper) | JUCE 8.0.6 interface and a spectrum display of its own, each in a DComp target on the editor window; PACE/iLok wrapper | Loads after the iLok activation, the editor draws and the display follows the audio signal (checked in REAPER 7.82 on KWin X11 with an NVIDIA card). With the builtin `msvcp140` it loads only with the money facet ids from this branch; the editor is the case of the third-party subclass and two-targets entries |
-| Avid Pro Tools 2026.11 (Ultimate, iLok licence) | Qt 6 with Qt WebEngine (dashboard); dialogs through D2D1 on DXGI swap chains; PACE/iLok | Runs: splash, dashboard with the Avid account sign-in (a Qt WebEngine page), sessions created, opened and saved, clean quit. JUCE 8.0.13 AAX plug-ins (EPROM, Current) draw with the `HideWineVersion` entry that `wine.inf` sets for `ProTools.exe`. Needs the kernelbase/powrprof/concrt140, user32, d2d1, dxgi/d3d11, wined3d, services and `wpnapps` changes of this branch listed above; the tutorials under Dashboard > Learn also need the powershell (SoundFlow's login) and ncrypt (SoundFlow's signed configuration) changes. Also needs `icu.dll`, `icuuc.dll` and `icuin.dll` (`Qt6Core.dll` imports `icuuc.dll`), which Wine builds only from 11.5 on, and their data file `share/wine/nls/icudtl.dat`: a prefix created by the 11.0 branch has none of them, and Pro Tools stops with "Import DLL QtUI.dll cannot be loaded". The tested 11.0 prefix carries the three DLLs from a later Wine development build and the data file from the 12.0-rc1 build; the rolling branch builds all four. Without the data file SoundFlow 6.2.4, which Pro Tools starts, quits at once ("Could not load ICU data"). Recommended on a 96 dpi display: an empty file `DisableHiDPI` in `%APPDATA%\Avid\Pro Tools` (`drive_c/users/<user>/AppData/Roaming/Avid/Pro Tools`), which Pro Tools reads at start. With HiDPI on (the default) Pro Tools renders at 192 dpi and keeps the edit controls of dialogs without `WS_CLIPCHILDREN` at twice the drawn size behind its output, and the part of their caret outside the drawn field flashes as a thin line (issue 711); with the file the controls have the drawn size and the caret blinks inside the field |
-| Universal Audio UA Connect 1.11.2 | Electron, with the native helper `uacloudhelper.exe` (C++/WinRT) and PACE/iLok | Installs, signs in, starts plug-in demos and installs them (VST3, AAX and LUNA component), checked with five demos in `~/.wine`. The helper keeps running after an install; its notification ends at the `CreateToastNotification()` stub of wpnapps, which it catches. "Download All" with several products is not checked. The UADx plug-in editors (WebView2) draw and take input in native REAPER through yabridge without WebView2 flags or a `dcomp` override, checked with Cooper Time Cube Delay (issue 724) |
-| FM-Alive DX Manager 5.5.10 | .NET Framework 4.8 (WinForms/WPF), ClickOnce | Installs through `rundll32 dfshim.dll,ShOpenVerbApplication` in a prefix with the native .NET Framework 4.8 (Wine Mono has no ClickOnce, and the application refuses to start outside it), talks SysEx to a Yamaha DX11 and lists all five voice banks in its Patch Viewer. Needs the `winealsa` MIDI input patch from this branch: without it the first bank of a sync arrived short and the Patch Viewer never finished |
-| Softube Central 3.1.0 | Electron, with the Installer Helper service and PACE License Support | Installs, starts, signs in, and installs, activates and uninstalls a plug-in (verified with Marshall Silver Jubilee 2555 2.6.49). Needs the script interpreter of the `powershell` patch from this branch: without it the Installer Helper ends with "The Installer Helper could not be stopped (error 1)" and Softube Central is not installed. The plug-in loads as VST3 in REAPER 7.86 with its iLok activation and its editor works; it is Softube's own code (the VST3 module loads a `.ssx` module without JUCE or VSTGUI strings), and its picture (1160x549) reaches the window through GDI `BitBlt` — neither `wglSwapBuffers` nor a wined3d present in 25 s with the editor open, on llvmpipe and on NVIDIA |
-| Soundtoys 5.5.5.19885 (VST3 in FL Studio 26.2.3) | - | Decapitator opens a preset, shows its editor and plays (reported by manub5 with `build-11.0-1625`, Xwayland; giang17/wine issue 55). The other plug-ins of the bundle were loaded on a build of `d2d1-dcomp-11.22` only |
-
-## Font Setup
-
-The DWrite patches fix font rendering in VSTGUI-based plugins, but some applications
-also require system fonts to be configured correctly (Unicode symbols, GDI menus).
-
-**[scripts/wine-font-setup.sh](scripts/wine-font-setup.sh)** does the
-host part for you:
-
-```bash
-scripts/wine-font-setup.sh --prefix ~/.wine
-scripts/wine-font-setup.sh --prefix ~/.wine --check   # report only
-```
-
-It locates the fonts through fontconfig (so distribution paths do not matter),
-copies them into the prefix, registers the copies under the Fonts key, writes the
-`FontLink` fallback chain and switches on this branch's text rendering. It is
-idempotent, and `--check` shows whether everything is still in place — worth running
-after a prefix update. Wine rewrites the FontLink chain with its own defaults whenever
-its stored codepage record does not match the running process, and one process
-started under `LC_ALL=C` already triggers that; since 2026-09-02 this branch therefore
-carries the two fallback entries in win32u's own defaults, so the rewrite no longer
-loses them. The fonts themselves still have to be in the prefix, which is this
-script's job.
-
-Four of those steps matter more than they look:
-
-- **MS Core Fonts** are not cosmetic. Some plugins check for font *files* during DLL
-  initialisation — FL Studio's "Fruity Delay 3" looks for `C:\windows\Fonts\Arialbd.ttf`
-  and Verdana — and crash with an access violation and no usable error message when
-  they are missing.
-- **Consolas** is not part of the MS Core Fonts, and iZotope Neutron 3 and Neutron 4.3.0 crash
-  while opening their window when the prefix has none (giang17/wine issue 51, WineHQ bug 50847).
-  The script puts DejaVu Sans Mono in its place unless a Consolas is registered;
-  `winetricks consolas` installs the genuine font, before or after.
-- **FontLink** is what makes symbol glyphs resolve; without it Serum 2's star
-  ratings render as tofu boxes.
-- **The text rendering switches live in the prefix, not in the build.** Enhanced
-  contrast, linear blending and outline rasterisation are all read from the
-  registry once at startup, and each falls back to stock behaviour when its value
-  is absent. A prefix that never saw this script therefore renders text the way
-  stock Wine does, however carefully the branch was built — and nothing in the
-  log says so. If text looks unchanged after installing this branch, check here
-  before suspecting the build:
-
-  ```bash
-  scripts/wine-font-setup.sh --prefix ~/.wine --check
-  ```
-
-  The values themselves are `text_enhanced_contrast`, `text_linear_blend`,
-  `text_grayscale_blend` and `text_cleartype_blend` under `HKCU\Software\Wine\Direct2D`, and
-  `outline_in_natural_modes` under `HKCU\Software\Wine\DirectWrite`. Enhanced
-  contrast is also in winecfg's
-  graphics tab (*Off* / *Medium (50)* / *Strong (70)*). winecfg stores *Off* as
-  the absence of the value, so the script writes a contrast only on its first run
-  (when no switch is set yet) or when `--contrast N` is given; a choice made
-  there, *Off* included, survives a re-run, and `--check` does not count a
-  missing contrast as a gap.
-
-See **[documentation/wine-font-setup-guide.md](documentation/wine-font-setup-guide.md)**
-for the full guide, including working around the missing `BitPDisp-10` tooltip font in
-Serum 2, which the script deliberately leaves out.
-
-Not every application needs any of this. Some ship their typefaces as binary
-resources and load them with `AddFontMemResourceEx` into a private DirectWrite
-collection, never touching the prefix' font directory for their own UI — Fender
-Studio Pro 8 loads 25 faces that way, from its "Nimbus Sans Novus" interface
-family to the notation fonts. Running the setup script changes nothing for those,
-and text that looks wrong in such an application is not a missing system font.
-The guide's *Which font is the application actually using?* section tells the two
-cases apart from a single `WINEDEBUG=+font,+dwrite` log.
-
-Since 2026-09-17 the branch also keeps such embedded fonts. A font that an
-application registers with `AddFontMemResourceEx` is visible to GDI in that process
-only; DirectWrite builds its system collection from the registry font list and
-never sees it, so an application that embeds its GUI font and then asks DirectWrite
-for it *by family name* gets whatever DirectWrite falls back to — JUCE 5 to 7 take
-family 0 of the collection, which under Wine is the first installed font in
-alphabetical order (the Kurzweil KM88 Editor rendered its whole interface in
-Dorico's serif *Academico* that way). `win32u` therefore writes each memory font
-to `C:\windows\fonts\wine-embedded\<hash>.<otf|ttf>` and registers it in the
-`Fonts` key the way an installer would, and `dwrite` rebuilds a cached system
-collection when that key changes. The first start of such an application still
-shows the fallback (it asks for the font before it registers it); every later
-start finds it. Font collections, bitmap fonts, PDF-style subset fonts and fonts
-whose OS/2 `fsType` forbids embedding altogether are left alone;
-`HKCU\Software\Wine\Fonts` → `PersistMemoryFonts` = `"0"` switches the feature
-off, `"installable"` limits it to fonts whose `fsType` allows installable
-embedding. `HKCU\Software\Wine\Fonts\Embedded Fonts` lists what has been kept.
-
-The other half of that fallback are families that every Windows ships and no Wine
-prefix has: KORG Legacy Cell asks DirectWrite for *Meiryo UI* for its menus and
-dialogs and ended up in the same serif. DirectWrite on Windows knows no
-substitution, but since 2026-09-17 this branch's `dwrite` resolves a family that
-`FindFamilyName` cannot find through the GDI `FontSubstitutes` key (up to three
-steps; if the chain ends at a missing family too, the system message font stands
-in), and `wine.inf` and the setup script point *Meiryo UI*, *Meiryo*, *Yu Gothic
-UI*, *Microsoft YaHei UI*, *Microsoft JhengHei UI* and *Malgun Gothic* at Segoe UI.
-Families without an entry still report "not found", so applications that probe
-for a font before bundling their own keep working. `--check` reports the entries.
-
-### Subpixel (ClearType-style) text
-
-The subpixel text patches are inert until the prefix says it wants them. A fresh
-prefix carries no `FontSmoothingType`, and its absence means "follow the host", so
-these three values are what turns the feature on:
-
-```bash
-wine reg add 'HKCU\Control Panel\Desktop' /v FontSmoothing            /t REG_SZ    /d 2 /f
-wine reg add 'HKCU\Control Panel\Desktop' /v FontSmoothingType        /t REG_DWORD /d 2 /f
-wine reg add 'HKCU\Control Panel\Desktop' /v FontSmoothingOrientation /t REG_DWORD /d 1 /f
-```
-
-`FontSmoothingType` is the switch: 2 is ClearType, 1 is greyscale. Orientation is
-1 for an RGB panel and 0 for BGR — a BGR panel driven as RGB fringes the wrong way.
-Match it to the host (`XftSubPixel` in `kdeglobals`, or
-`gsettings get org.gnome.desktop.interface font-rgba-order`).
-
-What to expect: DirectWrite text is rendered with three coverage samples per pixel
-and reaches the screen that way. Measured on Fender Studio Pro 8, counting pixels
-whose channels differ by more than 15 of 255 — that is, pixels carrying a visible
-colour fringe: 0.00 % without the patches, 29.05 % (body text) and 8.47 % (file
-list) with them; in a test program the GRAYSCALE and ALIASED lines stay at exactly
-0.00 %, which is what makes the measurement trustworthy. FL Studio's Sounds tab is
-a good place to see the difference by eye.
-
-A font's embedded bitmap strikes used to defeat this: where a face carries one,
-FreeType returns the strike, which has a single coverage sample per pixel. Wine's
-bundled Tahoma carries strikes for 8 to 16 ppem and `MS Shell Dlg` resolves to Tahoma,
-so the default interface font lost its subpixel resolution across the whole size range
-interface text uses. DWrite now asks for the outline when the caller wants a ClearType
-texture; a face with no outline for a glyph keeps its strike.
-
-### Greyscale text and embedded strikes
-
-Greyscale text still takes the strike, and Tahoma does not carry one for *every* size
-in its range, so at 96 dpi the character of the text flips between neighbouring sizes —
-12, 15 and 16 px come out as hard 1-bpp bitmaps while 14 px and everything from 17 px
-up is antialiased. Windows selects by **rendering mode** instead: the GDI-compatible
-modes take the strike, the NATURAL modes take the outline — and applications measured
-here request NATURAL exclusively (Fender Studio Pro 8 in 1625 of 1625 glyph-run
-analyses).
-
-```bash
-wine reg add 'HKCU\Software\Wine\DirectWrite' /v outline_in_natural_modes /t REG_DWORD /d 1 /f
-wineserver -k
-```
-
-With the key set, greyscale follows the same rule as Windows and the size-to-size
-inconsistency disappears; unset, rendering is unchanged. It is opt-in because the
-strike is hand-tuned and crisp: switching to the outline makes small greyscale text
-softer, which is a matter of taste. With `FontSmoothingType=2` it barely matters,
-since almost everything then goes through the ClearType path anyway.
-
-### Linear-space text blending
-
-Coverage is a geometric area, so a correct composite linearises source and
-destination, mixes there, and encodes the result back. Direct2D's text path mixes
-in the target's *encoded* space instead, which makes the same text carry a
-different amount of ink depending on its polarity — light text on dark comes out
-thinner than dark text on light, from the arithmetic alone.
-
-```bash
-wine reg add 'HKCU\Software\Wine\Direct2D' /v text_linear_blend /t REG_DWORD /d 1 /f
-wineserver -k
-```
-
-Measured against identical text drawn in both polarities, the polarity bias goes
-from up to -0.57 (half coverage) to 8-bit quantisation noise. On a dark audio
-interface black-on-white becomes more restrained, white-on-black slightly heavier —
-the expected direction. **It costs about 500 µs per `DrawText`** (+12 to +13 % of
-the call), which is why it is off by default; with the key unset rendering is
-bit-identical. Two things worth knowing: it deliberately departs from Direct2D on a
-plain UNORM target, where Windows blends in encoded values; and the cheaper route —
-an `_SRGB` render target view — does not work in Wine, because wined3d honours the
-sRGB cast only for swapchains with a single back buffer, so the blend is finished in
-the shader instead. `text_cleartype_blend` (see *Enhanced contrast*) reproduces what
-Windows does instead and takes precedence for text in a solid colour; the linear blend
-then only reaches gradient and bitmap brushes.
-
-### Enhanced contrast — worth setting on a dark interface
-
-DirectWrite reports an *enhanced contrast* value alongside gamma and ClearType
-level; Wine hardcodes it to zero, so nothing is applied. This branch honours it and
-lets the prefix override it — in winecfg (*Graphics* tab, *Direct2D text*, three named
-settings) or by hand:
-
-```bash
-wine reg add 'HKCU\Software\Wine\Direct2D' /v text_enhanced_contrast /t REG_DWORD /d 70 /f
-wineserver -k    # the value is read when d2d1 loads, so restart the application
-```
-
-The value is in hundredths; deleting it restores the default. On its own it raises
-partial coverage while leaving fully covered and empty samples alone, so at 0 — the
-default — rendering is bit-identical to not having the feature at all. `AppDefaults`
-works as for the other keys, so it can be set for a single application. With
-`text_cleartype_blend` (below) the value feeds DirectWrite's own curve instead, where
-it only reaches dark text.
-
-| value | when |
-|---|---|
-| `0` | default. Clean as it stands; leave it unless you have a reason |
-| `50` | what Windows runs. A safe middle if you want a little more weight |
-| `70` | dark interfaces with dense body text — light text on dark looks thinner than it geometrically is, and this puts the weight back |
-
-On a **light** background the effect works against you — there the same setting makes
-text look heavy. Watch small sizes if you go high: at 11px a strong setting can start
-closing the counters in `e`, `a` and `g`.
-
-All of the above reaches ClearType text only. Direct2D draws ClearType on opaque
-targets alone, so text on a target with an alpha channel is greyscale, and that covers
-whole interfaces: Cubase 15's Hub draws everything into premultiplied DirectComposition
-surfaces, and its light-on-dark sidebar looked thin however the ClearType settings
-were tuned. Wine handed greyscale coverage through unchanged; DirectWrite does not. It
-applies its greyscale enhanced contrast only to dark text (scaled down to nothing as the
-text colour gets light) and then corrects the coverage for the gamma of a blend in
-encoded space, which gives light text weight and takes most of the contrast back from
-dark text. The branch does the same when asked to; `scripts/wine-font-setup.sh` sets it
-with the other text switches:
-
-```bash
-wine reg add 'HKCU\Software\Wine\Direct2D' /v text_grayscale_blend /t REG_DWORD /d 1 /f
-# or for one application only:
-wine reg add 'HKCU\Software\Wine\AppDefaults\Cubase15.exe\Direct2D' /v text_grayscale_blend /t REG_DWORD /d 1 /f
-```
-
-Gamma and greyscale contrast come from the DirectWrite rendering parameters, as on
-Windows; text in a gradient or bitmap brush keeps the plain coverage. Measured against
-Windows 10 with Segoe UI at 12 px on a premultiplied target, as extra ink over the bare
-coverage: light-on-dark text +12.8 % on Windows and +13.5 % here, dark-on-light +2.7 %
-and +3.9 %, black on white -2.7 % and -2.3 % — with Windows' parameters (gamma 1.8). Wine's
-dwrite reports gamma 2.0, which makes light text about three points heavier than that.
-Bold and larger text stay a few points above Windows, from FreeType's coverage rather
-than the blend. With the value unset, greyscale text is bit-identical. An earlier
-`text_grayscale_enhanced_contrast` applied the ClearType curve above to every greyscale
-pixel regardless of colour; it made dark text on light backgrounds blotchy and was
-replaced by this.
-
-ClearType text gets the same treatment on request. DirectWrite scales the enhanced
-contrast for the text colour as above, applies it per subpixel channel, corrects each
-channel for the gamma of an encoded-space blend with that channel of the text colour as
-its intensity, and blends in encoded space. The branch's own curve ignored the colour,
-and `text_linear_blend` on top of it corrected the gamma a second time: with Windows'
-parameters black on white lost 22 % of its ink against 10 % on Windows, and without
-the contrast 35 %.
-
-```bash
-wine reg add 'HKCU\Software\Wine\Direct2D' /v text_cleartype_blend /t REG_DWORD /d 1 /f
-wine reg add 'HKCU\Software\Wine\Direct2D' /v text_enhanced_contrast /t REG_DWORD /d 50 /f
-```
-
-The contrast belongs with it: Wine's dwrite reports 0 where Windows reports 0.5, and
-at 0 the blend takes 23 % of the ink from black text on white (Windows: 10 %). With
-both set, Segoe UI at 12 px on an opaque target measures against Windows 10 as
-light-on-dark +17.0 % here and +11.5 % there, black on white -11.5 % and -9.7 %; the
-light-on-dark rest comes from FreeType spreading subpixel coverage over more partial
-pixels than Windows' rasteriser, not from the blend. For a run in a solid colour this
-takes precedence over `text_linear_blend`; gradient and bitmap brushes keep the
-previous path. Unset, ClearType text is bit-identical.
-
-Unrelated to the above, FL Studio 2026's piano roll needs one more font file to show the
-flat sign (♭) in its chord names instead of a box. FL draws that text with its own font
-code, not through DirectWrite or GDI, and opens the font files by name in
-`C:\windows\Fonts`: `segoeui.ttf`, and for a glyph that file lacks a list of further
-files, of which `malgun.ttf` is the first with a flat sign on Windows 10. Wine's font
-substitution and fallback are not on that path, and a Wine prefix has none of those files
-(measured with FL Studio 26.1.7, issue 618). `scripts/wine-font-setup.sh --segoe-from DIR`
-copies `malgun.ttf` along with Segoe UI from a Windows font directory. Without Microsoft
-fonts, [giang17/flstudio-wine-font-fix](https://github.com/giang17/flstudio-wine-font-fix)
-puts DejaVu Sans, which has ♭ and ♯, in place of `segoeui.ttf`. (FL Studio 2025 still
-looked glyphs up through DirectWrite's `GetGlyphIndices` on a Segoe UI face, which returns
-no glyph for a character the font lacks.)
-
-While Segoe UI is missing, `scripts/wine-font-setup.sh` points the family at Wine's Tahoma in the
-`FontSubstitutes` key. TX16Wx asks DirectWrite for Segoe UI by name and throws on a miss, which left
-its editor empty (report by manub5, who found the entry, giang17/wine issue 53). `--check` reports it.
-A run with the genuine family in the prefix removes the entry: the font enumeration of GDI follows it
-first, and the system UI font would stay at Tahoma.
-
-## Steinberg installers: PowerShell hosting in Wine-Mono
-
-The complete setup in a new prefix, this step included, is in
-[documentation/steinberg-setup-guide.md](documentation/steinberg-setup-guide.md).
-
-Steinberg's `Setup.exe` (the bootstrapper behind every Download Assistant package) runs
-the `preinstall.ps1` scripts from `setup.xml` by hosting PowerShell in-process through
-`System.Management.Automation`, an assembly Wine-Mono does not ship. The load fails,
-Setup.exe swallows the exception, logs "Finished Installation" and exits with 0 —
-without installing a single MSI. Nothing in the setup log says so. The Script SIP from
-this branch (`pwrshsip`/`wintrust`) gets such scripts past the "not trusted" check;
-this is the step after it.
-
-**[scripts/mono-sma-shim](scripts/mono-sma-shim/README.md)** is a
-`System.Management.Automation.dll` with the identity Setup.exe asks for (version
-3.0.0.0, delay-signed with Microsoft's public key; Mono does not verify strong-name
-signatures) that implements the hosting API the installer uses and runs the script
-with a small interpreter for the PowerShell subset those preruns are written in.
-Constructs outside that subset raise an error, so a script the shim cannot run is
-reported as failed rather than as done. It is a prefix-side component, not part of
-the Wine build: Wine-Mono ships the C# compiler it needs, and it goes into the
-prefix' Wine-Mono GAC.
-
-```bash
-scripts/mono-sma-shim/build.sh
-scripts/mono-sma-shim/install.sh --prefix ~/.wine          # then a probe through the GAC
-scripts/mono-sma-shim/install.sh --prefix ~/.wine --status # after a Wine-Mono update
-```
-
-A `wineboot -u` with a newer Wine replaces Wine-Mono and the shim with it; `--status`
-reports that (exit 3). Verified with MediaBay 1.3.100: removed with `msiexec /x`, then
-installed again through `Setup.exe --silent`, the setup log showing the prerun's
-`Write-Host` output and `preinstall.ps1 executed successfully`.
-
-## D2D1 Patches Only (Branch: `d2d1-v6`) — DEPRECATED
-
-Deprecated since 2026-05-03; last update 2026-02-14, 15 patches against vanilla Wine 11.0
-(`git format-patch wine-11.0..d2d1-v6`). It was the upstream-targeted D2D1-only series
-and no longer reflects the current D2D1 work, all of which lives in `d2d1-dcomp-11.0`.
-No bundled successor series is planned, and no fixes are submitted upstream while Wine's
-Clean-Room Guidelines exclude LLM-generated code; the fork itself stays a rolling
-devel-tracking distribution.
-
-## Related
-
-- Discussion: [yabridge#413](https://github.com/robbert-vdh/yabridge/issues/413)
-- Upstream: [wine-mirror/wine](https://github.com/wine-mirror/wine)
-- Subpixel text: [shibco/ableton-linux](https://github.com/shibco/ableton-linux),
-  pull request 155 by Cade (@shibco), who wrote the nine patches and wants to take
-  them to WineHQ. Reviewed there by @ClickSentinel, whose measurements are worth
-  reading before touching this code
-
-## License
-
-Same as Wine -- GNU LGPL. See [LICENSE](LICENSE) for details.
