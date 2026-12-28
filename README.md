@@ -143,6 +143,33 @@ on the rolling branch, Power BI Desktop.
 Every application shown runs from a purchased licence, from the vendor's own demo or trial
 version, or, like vatSys, from a free download; no application software is distributed here.
 
+## Graphics performance
+
+A test program draws the same picture with Direct2D on each build, only with what Wine 11.0 draws
+as well; the first frame of every scene is pixel-identical on the three builds (compared with
+software rendering). Frames per second in 1190x740, not limited by the display:
+
+| Build | 1000 rectangles | 1000 bitmaps | 148 texts | List of 27 rows with icon, texts and rating |
+|---|---|---|---|---|
+| Wine 11.0 | 54 | 55 | 8 | 12 |
+| This fork, April 2026 | 53 | 53 | 7 | 11 |
+| **This fork** | **271** | **182** | **974** | **278** |
+
+The preset browser of Serum 2 (demo 2.1.4, VST3 in REAPER 7.86), scrolled with the mouse wheel,
+visible updates per second on a 60 Hz display:
+
+| Build | 30 notches/s | 60 notches/s | 120 notches/s | CPU time per update at 60 |
+|---|---|---|---|---|
+| Wine 11.0 | 29.8 | 42.8 | 40.4 | 46 ms |
+| This fork, April 2026 | 12.5 | 12.6 | 12.8 | 98 ms |
+| **This fork** | **30.0** | **60.0** | **64.0** | **11 ms** |
+
+Here Wine 11.0 does less work: it leaves out arcs and stroke styles. The April build draws them but
+predates the performance fixes. DirectComposition in this fork presents at most about 66 times a
+second. Medians of one to four runs on 28 December 2026, NVIDIA RTX 2000 Ada with driver
+595.112.07, Core Ultra 7 265, X11 with KWin; other GPUs were not measured. The programs and how to
+repeat the measurement are in [scripts/graphics-performance](scripts/graphics-performance/README.md).
+
 ## Audio performance
 
 Pianoteq 9.3.1 (VST3) in REAPER 7.86, the same MIDI file and preset, JACK at 48 kHz with
