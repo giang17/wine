@@ -1955,6 +1955,15 @@ This is the recommended branch. What it changes, by subsystem:
   highlights of tabs stayed on the screen after the pointer had left (Pianoteq). A layer
   honours the antialias mode of its geometric mask,
   `D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND` and `D2D1_LAYER_OPTIONS1_IGNORE_ALPHA`
+- **d2d1 (gradient interpolation)**: gradients are interpolated the way Windows does it. A
+  gradient stop collection stored its interpolation mode, gamma, colour spaces and extend mode,
+  but the shader used none of them: colours were always interpolated with premultiplied alpha
+  and clamped at the ends. A gradient made through `ID2D1RenderTarget`, which is what JUCE uses,
+  takes straight alpha on Windows, so translucent fills came out too bright: (41,96,112) instead
+  of (34,69,82) in the middle of a spectrum curve. Now straight and premultiplied alpha, gamma
+  1.0, sRGB and scRGB before and after the interpolation, wrap and mirror are honoured, and
+  stops are used in the order of their position. Of 48 strips measured against Windows 10, 37
+  differed by more than 1 of 255, up to 255; now none does (issue 826)
 
 ### DirectComposition, DXGI, Direct3D 11 and WineD3D
 
