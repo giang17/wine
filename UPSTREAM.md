@@ -26,6 +26,7 @@ information for users of the fork, not a request to take the code upstream.
 | include | On i386, `IP_ADAPTER_INFO` is 648 bytes instead of 640 since `time_t` became 64-bit in Wine 11.19 | `028829b7497` | [60999](https://bugs.winehq.org/show_bug.cgi?id=60999) | Wine 12.0-rc3, `6dc61c2dda5` |
 | ntdll | A guard page that begins exactly at the `StackBase` of a thread is handled as stack growth: its first access raises no `STATUS_GUARD_PAGE_VIOLATION` and `Tib.StackLimit` changes | `4f62346c9b9` (backport of `45d4eab6918`) | [60892](https://bugs.winehq.org/show_bug.cgi?id=60892) | Wine 12.0-rc3, `45d4eab6918` |
 | bcrypt | `BCryptEncrypt()` with `BCRYPT_PAD_NONE` (raw RSA) returns `STATUS_NOT_IMPLEMENTED`; THE OVEN (Plugin Alliance) fails its signature check after the activation ("error code 7") | `7f8d72cb1b2` (own implementation; upstream came with the move of bcrypt to SymCrypt, too large to backport) | - | Wine 11.11, `b77b0a29b9e` |
+| mmdevapi | `IAudioClient::IsFormatSupported()` returns `S_OK` in shared mode for any channel count with the Pulse driver; TONEX Modeler asks for 64 channels on a stereo input and cannot open it | `f72550b2dce` (backport of `9c554d2df99`, with ten more commits of Wine 11.3 to 11.6) | - | Wine 11.5, `9c554d2df99` |
 
 ## Open upstream
 
