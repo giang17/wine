@@ -232,9 +232,81 @@ static void swapchain_dcomp_window_update_layered(struct wined3d_swapchain *swap
     swapchain->dcomp_layered = layered;
 }
 
+/* --- The finished frame, for the re-blits of dxgi (issue 820) ---------------
+ *
+ * dxgi's subclass of a composition target window repeats the last frame on
+ * WM_PAINT, on activation and every 200 ms, from the DC that the window
+ * property names.  It does so on the window's thread, while the presents run
+ * on the command stream thread.  The property used to name comp_dc, where a
+ * present puts the frame together: with two layers on the window the buffer
+ * first holds the layer of the swapchain that presents, then the lower one
+ * alone, then the blend of both, row by row.  A re-blit in between showed
+ * that -- the editor of oeksound soothe3, whose lower layer is black, turned
+ * black for a few milliseconds.
+ *
+ * So the property names a second buffer that only ever receives finished
+ * frames.  A re-blit during that copy shows rows of the new frame and rows of
+ * the one before it; the blit of the present itself comes after the copy and
+ * leaves the new frame in the window.  No lock is taken, the window's thread
+ * never waits for a present. */
+static void swapchain_destroy_shown_buffer(struct wined3d_swapchain *swapchain)
+{
+    if (!swapchain->shown_dc)
+        return;
+
+    SelectObject(swapchain->shown_dc, swapchain->shown_old_bitmap);
+    DeleteObject(swapchain->shown_bitmap);
+    DeleteDC(swapchain->shown_dc);
+    swapchain->shown_dc = NULL;
+    swapchain->shown_bitmap = NULL;
+    swapchain->shown_bits = NULL;
+}
+
+static BOOL swapchain_create_shown_buffer(struct wined3d_swapchain *swapchain)
+{
+    BITMAPINFO bmi;
+
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+    bmi.bmiHeader.biWidth = swapchain->comp_width;
+    bmi.bmiHeader.biHeight = -(int)swapchain->comp_height; /* top-down */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    if (!(swapchain->shown_dc = CreateCompatibleDC(swapchain->dc)))
+        return FALSE;
+    if (!(swapchain->shown_bitmap = CreateDIBSection(swapchain->shown_dc, &bmi,
+            DIB_RGB_COLORS, (void **)&swapchain->shown_bits, NULL, 0)))
+    {
+        DeleteDC(swapchain->shown_dc);
+        swapchain->shown_dc = NULL;
+        swapchain->shown_bits = NULL;
+        return FALSE;
+    }
+    swapchain->shown_old_bitmap = SelectObject(swapchain->shown_dc, swapchain->shown_bitmap);
+    return TRUE;
+}
+
+/* Returns the DC to publish on the window.  Without a second buffer that is
+ * comp_dc, as it was before. */
+static HDC swapchain_update_shown_buffer(struct wined3d_swapchain *swapchain)
+{
+    if (!swapchain->shown_dc && !swapchain_create_shown_buffer(swapchain))
+    {
+        WARN("Failed to create the buffer for finished frames.\n");
+        return swapchain->comp_dc;
+    }
+
+    GdiFlush();
+    memcpy(swapchain->shown_bits, swapchain->comp_bits,
+            (SIZE_T)swapchain->comp_width * swapchain->comp_height * sizeof(DWORD));
+    return swapchain->shown_dc;
+}
+
 void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
 {
-    HDC comp_dc = swapchain->comp_dc;
+    HDC comp_dc = swapchain->comp_dc, shown_dc = swapchain->shown_dc, published;
     HRESULT hr;
     UINT i;
 
@@ -254,9 +326,10 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
         swapchain->comp_dc = NULL;
         swapchain->comp_bits = NULL;
     }
+    swapchain_destroy_shown_buffer(swapchain);
 
     /* Remove the composition props this swapchain set on its window during
-     * Present (see SetPropW of __wine_dcomp_comp_dc/_size/_bits). The comp_dc
+     * Present (see SetPropW of __wine_dcomp_comp_dc/_size/_bits). The DC
      * and bits they reference are freed above; leaving the props behind lets
      * the child-compositing path read a stale HDC/bits pointer after the
      * swapchain is gone. Only our own props are touched — __wine_dcomp_child_*
@@ -264,7 +337,8 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
      * And only while they are ours: the other layer of the window publishes
      * its frame under the same names, and that one is still there. */
     if (swapchain->win_handle
-            && (HDC)GetPropW(swapchain->win_handle, WINE_DCOMP_COMP_DC_PROP) == comp_dc)
+            && ((published = (HDC)GetPropW(swapchain->win_handle, WINE_DCOMP_COMP_DC_PROP)) == comp_dc
+            || published == shown_dc))
     {
         RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_DC_PROP);
         RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_SIZE_PROP);
@@ -1712,6 +1786,7 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
         /* The mark of a swapchain that composites as a child of another one:
          * it only fills its buffer, the root reads it. */
         BOOL is_child = !!GetPropW(swapchain->win_handle, WINE_DCOMP_IS_CHILD_PROP);
+        HDC published_dc;
 
         /* From here to the blit under the lock of the window's layers. */
         if (!is_child)
@@ -1730,6 +1805,7 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
                 DeleteObject(swapchain->comp_bitmap);
                 DeleteDC(swapchain->comp_dc);
             }
+            swapchain_destroy_shown_buffer(swapchain);
 
             memset(&bmi, 0, sizeof(bmi));
             bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
@@ -2036,9 +2112,14 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
         if (is_child)
         {
             /* Child visuals: only update comp buffer, skip window blit. */
+            published_dc = swapchain->comp_dc;
         }
         else
         {
+            /* Before the blit, so that a re-blit that ran meanwhile cannot
+             * leave the previous frame in the window. */
+            published_dc = swapchain_update_shown_buffer(swapchain);
+
             /* No area is kept out of this blit on account of another DComp
              * target sharing the top level.  That exclusion used to live here
              * (for issue 121) and was measured to subtract nothing: it keys off
@@ -2066,9 +2147,9 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
             }
         }
 
-        /* Store comp_dc as window property so WM_PAINT can re-blit. Don't
+        /* Store the DC of the finished frame as window property so WM_PAINT can re-blit. Don't
          * publish a partially-initialized composition state via props. */
-        if (!SetPropW(swapchain->win_handle, WINE_DCOMP_COMP_DC_PROP, (HANDLE)swapchain->comp_dc))
+        if (!SetPropW(swapchain->win_handle, WINE_DCOMP_COMP_DC_PROP, (HANDLE)published_dc))
             WARN("Failed to set __wine_dcomp_comp_dc property.\n");
         {
             /* Store dimensions as a single LPARAM-sized value. */

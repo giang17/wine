@@ -4174,6 +4174,14 @@ struct wined3d_swapchain
     unsigned int comp_width;
     unsigned int comp_height;
 
+    /* The last finished frame of the composition buffer, same size.  This is
+     * the one the window property names: comp_dc holds parts of a frame while
+     * a present composes it. */
+    HDC shown_dc;
+    HBITMAP shown_bitmap;
+    HGDIOBJ shown_old_bitmap;
+    DWORD *shown_bits;
+
     /* Per-visual surface buffer (persistent, separate from comp_buffer) */
     DWORD *surface_bits;
     unsigned int surface_width;
