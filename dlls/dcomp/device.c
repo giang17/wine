@@ -3765,7 +3765,8 @@ struct dcomp_target
     BOOL prev_capture_valid;
     BOOL backdrop_settled;                /* backdrop_bits is final; captures no longer feed it (issue 421) */
     UINT comp_dc_generation;              /* how many comp DIBs this target has had (1 = the first) */
-    LONGLONG last_present_qpc;            /* QPC of last actual present — drives ~60 Hz coalescing (issue 56) */
+    LONGLONG last_present_qpc;            /* QPC of last actual present, 0 before the first */
+    LONGLONG next_present_qpc;            /* start of the next present slot — drives ~60 Hz coalescing (issues 56, 822) */
     BOOL foreign;                         /* target hwnd belongs to another process — no subclass, hook-driven compositing (issue 88) */
     BOOL present_layered;                 /* layered top-level without attributes: the rootless tree goes out through UpdateLayeredWindow (issue 433) */
     DWORD last_tree_composite_tick;       /* GetTickCount of last hook-driven tree composite (~60 Hz rate limit) */
@@ -7648,6 +7649,55 @@ static void dcomp_target_composite_tree(struct dcomp_target *target, BOOL from_t
 #define DCOMP_COALESCE_TIMER  ((UINT_PTR)0xDC0FFEE1)
 #define DCOMP_FRAME_MS        15u   /* ~66 Hz present cap (issue 56) */
 
+/* Measurement dial (issue 822): WINE_DCOMP_PRESENT_SLOT=0 counts the 15 ms from
+ * the end of the previous present again. */
+static BOOL dcomp_present_slots(void)
+{
+    static int cached = -1;
+
+    if (cached < 0)
+    {
+        const char *e = getenv("WINE_DCOMP_PRESENT_SLOT");
+
+        cached = (e && !atoi(e)) ? 0 : 1;
+    }
+    return cached;
+}
+
+/* A present that ran from start to end took a slot: set the start of the next one.
+ *
+ * The slots follow each other at DCOMP_FRAME_MS, counted from slot to slot and not from
+ * the end of the present.  Counted from there, the cost of the present came on top of the
+ * 15 ms, and an application drawing at 60 Hz (16.7 ms) found every second frame inside the
+ * window: it was shown at 30 Hz (issue 822).  A present that comes up to one slot late
+ * keeps the schedule, so jitter around 60 Hz loses no frame either.  Forced full presents
+ * do not wait for their slot; they start the schedule anew instead of moving it ahead.
+ *
+ * The pause after a present is at least as long as the present was, which leaves the
+ * window's thread half of its time when readback and blit are slow. */
+static void dcomp_target_advance_slot(struct dcomp_target *target, LONGLONG start, LONGLONG end)
+{
+    LONGLONG period = dcomp_qpc_freq() * DCOMP_FRAME_MS / 1000;
+    LONGLONG next = target->next_present_qpc + period;
+
+    if (!dcomp_present_slots())
+        next = end + period;
+    else
+    {
+        if (next <= start || next > start + period) next = start + period;
+        if (next < end + (end - start)) next = end + (end - start);
+    }
+    target->next_present_qpc = next;
+}
+
+/* Milliseconds until the next present slot, rounded up; 0 when it has begun. */
+static UINT dcomp_target_slot_delay(const struct dcomp_target *target, LONGLONG now)
+{
+    LONGLONG freq = dcomp_qpc_freq(), left = target->next_present_qpc - now;
+
+    return left > 0 ? (left * 1000 + freq - 1) / freq : 0;
+}
+
 /* Read back region [l,r)x[t,b) of the GPU render target into surface->bits.  Split out of
  * EndDraw and deferred to the throttled present (issue 56): the GPU→CPU Map forces a
  * ~1.3ms GPU sync stall, so running it once per present (~60/s) instead of once per
@@ -8191,6 +8241,7 @@ static void dcomp_target_flush_present(struct dcomp_target *target, struct dcomp
 {
     BOOL present_dirty = surface->has_pending && !target->root_visual->children
                       && !target->comp_needs_full_present;
+    LONGLONG start = dcomp_qpc_now();
     LONG l, t, r, b;
 
     if (present_dirty)
@@ -8237,6 +8288,7 @@ static void dcomp_target_flush_present(struct dcomp_target *target, struct dcomp
     dcomp_target_present_region(target, surface, l, t, r, b, present_dirty);
     target->comp_needs_full_present = FALSE;
     target->last_present_qpc = dcomp_qpc_now();
+    dcomp_target_advance_slot(target, start, target->last_present_qpc);
 }
 
 /* Move a target's tree to `now' -- taking pending animations over when this
@@ -8569,6 +8621,7 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
     {
         struct dcomp_surface *surface;
         LONGLONG now = dcomp_qpc_now();
+        UINT delay;
 
         /* Animations bound since the last Commit begin now, running ones move
          * to now, and on a root that presents only from here a timer keeps
@@ -8616,9 +8669,9 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
          * trailing flush guaranteeing the final frame.  Forced full presents (first frame /
          * DIB recreate) always go through. */
         if (!target->comp_needs_full_present && target->last_present_qpc
-                && (now - target->last_present_qpc) * 1000 / dcomp_qpc_freq() < DCOMP_FRAME_MS)
+                && (delay = dcomp_target_slot_delay(target, now)))
         {
-            SetTimer(target->hwnd, DCOMP_COALESCE_TIMER, DCOMP_FRAME_MS, NULL);
+            SetTimer(target->hwnd, DCOMP_COALESCE_TIMER, dcomp_present_slots() ? delay : DCOMP_FRAME_MS, NULL);
             continue;
         }
 
