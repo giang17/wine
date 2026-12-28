@@ -196,6 +196,7 @@ struct d2d_brush_cb
             D2D1_POINT_2F start;
             D2D1_POINT_2F end;
             unsigned int stop_count;
+            unsigned int flags;
         } linear;
         struct
         {
@@ -204,7 +205,8 @@ struct d2d_brush_cb
             D2D1_POINT_2F ra;
             D2D1_POINT_2F rb;
             unsigned int stop_count;
-            float pad[3];
+            unsigned int flags;
+            float pad[2];
         } radial;
         struct
         {
@@ -635,6 +637,11 @@ HRESULT d2d_bitmap_render_target_init(struct d2d_bitmap_render_target *render_ta
         const D2D1_SIZE_U *pixel_size, const D2D1_PIXEL_FORMAT *format,
         D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS options);
 
+/* Flags for sample_gradient() in the pixel shader; the low byte holds the D2D1_EXTEND_MODE. */
+#define D2D_GRADIENT_PREMULTIPLIED  0x100
+#define D2D_GRADIENT_ENCODE_SRGB    0x200
+#define D2D_GRADIENT_DECODE_SRGB    0x400
+
 struct d2d_gradient
 {
     ID2D1GradientStopCollection1 ID2D1GradientStopCollection1_iface;
@@ -650,6 +657,7 @@ struct d2d_gradient
     D2D1_COLOR_SPACE postinterpolation_space;
     D2D1_BUFFER_PRECISION buffer_precision;
     D2D1_COLOR_INTERPOLATION_MODE color_interpolation_mode;
+    unsigned int flags;
 };
 
 static inline ID2D1GradientStopCollection *d2d_gradient_iface(struct d2d_gradient *gradient)
@@ -659,9 +667,9 @@ static inline ID2D1GradientStopCollection *d2d_gradient_iface(struct d2d_gradien
 
 HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const D2D1_GRADIENT_STOP *stops,
         UINT32 stop_count, D2D1_GAMMA gamma, D2D1_EXTEND_MODE extend_mode,
-        D2D1_COLOR_SPACE preinterpolation_space, D2D1_COLOR_SPACE postinterpolation_space,
-        D2D1_BUFFER_PRECISION buffer_precision, D2D1_COLOR_INTERPOLATION_MODE color_interpolation_mode,
-        struct d2d_gradient **gradient);
+        D2D1_COLOR_SPACE stop_space, D2D1_COLOR_SPACE preinterpolation_space,
+        D2D1_COLOR_SPACE postinterpolation_space, D2D1_BUFFER_PRECISION buffer_precision,
+        D2D1_COLOR_INTERPOLATION_MODE color_interpolation_mode, struct d2d_gradient **gradient);
 
 struct d2d_brush
 {
