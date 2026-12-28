@@ -205,20 +205,22 @@ these were developed against, but they are not specific to it.
 ## Note: JUCE 8.0.13+ and the hidden `wine_get_version` export
 
 Since JUCE 8.0.13 (upstream commit `5179690ff7`, "Restore Wine functionality") every JUCE
-plugin falls back to the GDI renderer as soon as it detects Wine. That fallback exists
-because stock Wine does not implement the Direct2D 1.3 / DirectComposition surface JUCE
-needs — but this branch does, so the fallback only costs functionality here. Measured with
-one plugin: 23 d2d1 calls with the fallback, 2.6 million without it. What the GDI path
-loses is bitmaps: background artwork, icons and keyboard graphics vanish while text and
-vector shapes survive, which is the fingerprint to look for.
+plugin falls back to the GDI renderer as soon as it detects Wine. On stock Wine the Direct2D
+renderer cannot present: `CreateSwapChainForComposition()` and `DCompositionCreateDevice()`
+return `E_NOTIMPL` there (11.0 and 12.0-rc3). This branch implements both. Measured with one
+plugin: 23 d2d1 calls with the fallback, 2.6 million without it. Some plug-ins lose their
+bitmaps under the fallback: in EPROM, Evoke and Current, artwork and icons vanished while text
+and vector shapes survived. Others do not: Korg Trinity's start screen was complete, and so was
+a fifteen-panel test of JUCE's own drawing. The cause of the difference is not known.
 
 This branch therefore hides `wine_get_version` from `GetProcAddress`. Doing so restored
 the complete UI of a WebView2-based JUCE plugin whose artwork, icons and content had been
 missing, and removed flicker that had been chased for weeks in the wrong place.
 
 The switch is a per-process registry value. `wine.inf` (section `[JuceHosts]`) sets it for
-the plug-in hosts that have been checked here, so a prefix created or updated with this
-branch has it without further setup:
+the plug-in hosts listed below (not every version and edition was tested; Studio One and
+Bitwig were added by name only), so a prefix created or updated with this branch has it
+without further setup:
 
 ```
 reaper.exe · FL64.exe · Studio Pro.exe · Studio One.exe · Ableton Live 12 {Intro,Lite,Standard,Suite,Trial}.exe
@@ -276,8 +278,10 @@ that does not reproduce. Error 2000 does occur when a PACE program is the first 
 started in a prefix while the iLok service is still initialising, which the `services`
 entry below fixes.
 
-An upstream fix is proposed as [juce-framework/JUCE#1701](https://github.com/juce-framework/JUCE/pull/1701),
-which would add the same opt-in inside JUCE and make this workaround unnecessary.
+[juce-framework/JUCE#1701](https://github.com/juce-framework/JUCE/pull/1701) (open) proposes
+an opt-in inside JUCE. It would only reach plug-ins built with a JUCE version that contains
+it; plug-ins already released still need this switch, and so does Serum 2, which is not a
+JUCE plug-in but looks up `wine_get_version` itself.
 
 ## Font Setup
 
