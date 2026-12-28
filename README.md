@@ -147,7 +147,15 @@ version, or, like vatSys, from a free download; no application software is distr
 
 A test program draws the same picture with Direct2D on each build, only with what Wine 11.0 draws
 as well; the first frame of every scene is pixel-identical on the three builds (compared with
-software rendering). Frames per second in 1190x740, not limited by the display:
+software rendering). The window is 1190x740.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-direct2d-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-direct2d-light.png" width="800" alt="Bar chart, Direct2D frames per second on Wine 11.0, on this fork in April 2026 and now. 148 texts: 8, 7, 974. List: 12, 11, 278. 1000 rectangles: 54, 53, 271. 1000 bitmaps: 55, 53, 182.">
+</picture>
+
+<details>
+<summary>The numbers as a table</summary>
 
 | Build | 1000 rectangles | 1000 bitmaps | 148 texts | List of 27 rows with icon, texts and rating |
 |---|---|---|---|---|
@@ -155,14 +163,34 @@ software rendering). Frames per second in 1190x740, not limited by the display:
 | This fork, April 2026 | 53 | 53 | 7 | 11 |
 | **This fork** | **271** | **182** | **974** | **278** |
 
-The preset browser of Serum 2 (demo 2.1.4, VST3 in REAPER 7.86), scrolled with the mouse wheel,
-visible updates per second on a 60 Hz display:
+</details>
+
+**Where the difference comes from.** For every shape and every run of text, Wine 11.0 creates new
+buffers and swaps the whole Direct3D state in and out, for text it creates a texture as well; the
+code of 12.0-rc3 still does. This fork swaps the state once per frame, writes into mapped buffers
+that it reuses, sends consecutive solid-colour shapes and texts to the card together and keeps the
+layouts of short texts. The Direct2D maintainer of Wine has named the same two steps, reusing
+buffers and, as a bigger change, batching
+([bug 59857, comment 22](https://bugs.winehq.org/show_bug.cgi?id=59857#c22)). The fixes came from
+applications that draw thousands of small items per frame: SynthEdit, Cymatics Hotline and vatSys.
+
+The preset browser of Serum 2 (demo 2.1.4, VST3 in REAPER 7.86), scrolled with the mouse wheel:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-serum2-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-serum2-light.png" width="800" alt="Bar chart, Serum 2 preset browser at 60 wheel notches per second. Visible updates per second: Wine 11.0 42.8, this fork in April 2026 12.6, now 60.0. CPU time per update: 46, 98 and 11 ms.">
+</picture>
+
+<details>
+<summary>The numbers as a table</summary>
 
 | Build | 30 notches/s | 60 notches/s | 120 notches/s | CPU time per update at 60 |
 |---|---|---|---|---|
 | Wine 11.0 | 29.8 | 42.8 | 40.4 | 46 ms |
 | This fork, April 2026 | 12.5 | 12.6 | 12.8 | 98 ms |
 | **This fork** | **30.0** | **60.0** | **64.0** | **11 ms** |
+
+</details>
 
 Here Wine 11.0 does less work: it leaves out arcs and stroke styles. The April build draws them but
 predates the performance fixes. DirectComposition in this fork presents at most about 66 times a
@@ -175,11 +203,21 @@ repeat the measurement are in [scripts/graphics-performance](scripts/graphics-pe
 Pianoteq 9.3.1 (VST3) in REAPER 7.86, the same MIDI file and preset, JACK at 48 kHz with
 128 samples, anticipative FX processing off as for live playing, on a Core Ultra 7 265:
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-audio-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-audio-light.png" width="800" alt="Bar chart, Pianoteq 9 in REAPER. CPU time in percent of one core: native 28.6, Windows plugin through yabridge on this fork 31.8, REAPER and plugin on this fork 33.5. JACK DSP load, mean and maximum: 16.6 and 19.7, 18.5 and 24.6, 20.7 and 27.8 percent. No xruns.">
+</picture>
+
+<details>
+<summary>The numbers as a table</summary>
+
 | Setup | CPU (one core = 100 %) | JACK DSP load, mean / max | Xruns |
 |---|---|---|---|
 | REAPER and plugin native | 28.6 % | 16.6 / 19.7 % | 0 in 292 s |
 | Native REAPER, Windows plugin through yabridge on this fork | 31.8 % | 18.5 / 24.6 % | 0 in 292 s |
 | REAPER and plugin on this fork, WineASIO | 33.5 % | 20.7 / 27.8 % | 0 in 409 s |
+
+</details>
 
 With anticipative FX processing on, the last setup had one xrun in 117 s, the other two none.
 WineASIO ran with `Output buffering` 0, yabridge is 5.1.1-giang17.2. Measured on 28 December
