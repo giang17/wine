@@ -140,8 +140,9 @@ on the rolling branch, Power BI Desktop.
 </tr>
 </table>
 
-Every application shown runs from a purchased licence, from the vendor's own demo or trial
-version, or, like vatSys, from a free download; no application software is distributed here.
+> [!NOTE]
+> Every application shown runs from a purchased licence, from the vendor's own demo or trial
+> version, or, like vatSys, from a free download; no application software is distributed here.
 
 ## Graphics performance
 
