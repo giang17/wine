@@ -900,8 +900,9 @@ This is the recommended branch. What it changes, by subsystem:
   `libEGL_nvidia`; that releases the GL context while the main thread is already in the exit
   handler of the same driver, waiting for a lock both of them take. The Unix exit path now waits
   until the threads it had killed are gone before it calls `exit()`, at most 150 ms and within
-  the time of the watchdog above: 0 of 159 runs. The threads needed a few milliseconds in the
-  usual run; one that blocks itself for good (7 of the 159) is left to the watchdog (issue 818)
+  the time of the watchdog above: 0 of 159 runs, and 0 of 162 on Wine 12.0-rc3 (5 of 75 there
+  without the change). The wait takes about 20 ms in the median; a thread that blocks itself for
+  good (7 of the 159) is left to the watchdog (issue 818)
 - **ntdll**: `NtImpersonateAnonymousToken()` lets the thread impersonate a new token for the
   anonymous logon SID (S-1-5-7) at `SecurityImpersonation` level, without privileges, as
   measured on Windows 10 19045; the stub returned `STATUS_NOT_IMPLEMENTED`, also upstream as of
