@@ -2225,7 +2225,7 @@ This is the recommended branch. What it changes, by subsystem:
   no longer reads an uninitialised stream count (winegstreamer, Wine bug 60241); and a
   `RtlWaitOnAddress()` entry is unlinked with release semantics and re-checked with acquire
   semantics, so a waiter cannot see its address cleared before the unlink is visible
-  (ntdll, the queue the loader-lock wake runs through)
+  (ntdll, the queue the wake-up of a critical section below runs through)
 - **Backports from Wine 11.21** (nine upstream commits plus one test, cherry-picked with
   their origin): the QPC values the audio drivers return with a capture buffer and a stream
   position are passed through instead of being converted with `stamp * 10000000 / frequency`
@@ -5425,6 +5425,21 @@ This is the recommended branch. What it changes, by subsystem:
   reporter's Windows reports the outline for ANTIALIASED quality (9 px and ABC 0/8/1 at
   18 px against 10 px for DEFAULT and CLEARTYPE), which Wine gives now; DEFAULT quality,
   the `TextRenderer` measurement of the strip fields, keeps the strike
+- **ntdll (wake-up of a terminated waiter)**: a wake-up is no longer lost when the thread it
+  goes to has been ended with `TerminateThread()`. `RtlWakeAddressSingle()` wakes the first
+  thread waiting on an address, and the release of a critical section — the loader lock, for
+  example — passes the lock on with that wake-up. The queue entry of a terminated thread stayed
+  linked, so the wake-up could go to the dead thread, and the free lock had no owner until the
+  5 second timeout of another waiter ran out (`err:sync:RtlpWaitForCriticalSection` with
+  `blocked by 0000`). A terminated thread now takes its entry out of the queue or, when the
+  wake-up has already been spent on it, hands it on to the next waiter on the same address;
+  32-bit threads are covered as well. Seen when Fender Studio Pro 8 quits: `dspshell.dll`
+  terminates its worker thread after a 5 second timeout of its own while the worker waits for
+  the loader lock, and nine more threads then waited another 5 seconds. The process is gone
+  8.6 s after Ctrl+Q instead of 14.1 s. In a test program that terminates the first of two
+  threads waiting for a critical section, the second one got the section after 4950 ms
+  (64-bit) and 4945 ms (32-bit), on unmodified Wine 11.0 as well, and gets it after at most
+  1 ms now (issue 287)
 
 ### Video and Media Foundation
 
