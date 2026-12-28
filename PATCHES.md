@@ -5165,7 +5165,8 @@ these were developed against, but they are not specific to it.
 | VProm3 (VST3 in Reaper) | SynthEdit/GMPI + D2D1 | Fully functional, correct colours (needs the Color Management effect patches) |
 | Korg Trinity (VST3 in Reaper) | JUCE 8.0.13 + DComp | Fully functional on the DComp path — with the `HideWineVersion` entry, which `wine.inf` sets for Reaper; the standalone needs its own entry |
 | Korg Prophecy (VST3 in Reaper) | JUCE 8.0.12 + DComp | Fully functional |
-| Pianoteq 9 (standalone + VST3) | JUCE 8.0.10 + DComp | Fully functional |
+| Pianoteq 9.1.2 (standalone + VST3) | JUCE 8.0.10 + DComp | Fully functional; with unmodified Wine 11.0 the standalone opens no window (3 of 3 runs) |
+| Pianoteq 9.3.1 (standalone + VST3) | JUCE 9.0.6, which draws with GDI on Wine | The standalone also runs on unmodified Wine 11.0, five views compared pixel by pixel are identical; the VST3 plays in REAPER on Wine and through yabridge |
 | FL Studio 2026 (Wine + ntsync) | Custom | Runs without xruns at 64 samples / 48 kHz; Cloud plugins install (needs the AF_UNIX patches) and stream |
 | UVI Portal | WebView2 | Installs and signs in, including special characters typed into the login fields |
 | Ableton Live 12 (Intro / Lite) | Custom (D3D11 + WebView2) | Fully functional — window decorations, stable move/resize, F11 fullscreen both ways, menu bar hit testing, Splice view; the content indexer (`Ableton Index.exe`) runs on the built-in VC runtime |
