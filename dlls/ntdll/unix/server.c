@@ -1601,11 +1601,18 @@ static void exit_watchdog( int signal )
  * exit status is 137 instead of what the application returned. Once
  * exit() has had its time the watchdog ends the process with the status
  * it was given; WINE_EXIT_WATCHDOG_MS sets the time, 0 disables it.
+ *
+ * The threads that terminate_process() killed run their TLS destructors at
+ * the same time. The one of the NVIDIA driver releases the GL context of
+ * the thread under a lock that the exit handler of the driver takes as
+ * well, and glibc aborts the process when the thread ends while the lock
+ * is still marked as its own. Give the threads the time to end first; one
+ * that is blocked for good must not keep exit() from running.
  */
 void process_exit_wrapper( int status )
 {
     const char *env = getenv( "WINE_EXIT_WATCHDOG_MS" );
-    unsigned int ms = env ? strtoul( env, NULL, 10 ) : 300;
+    unsigned int i, ms = env ? strtoul( env, NULL, 10 ) : 300;
 
     if (ms)
     {
@@ -1626,6 +1633,7 @@ void process_exit_wrapper( int status )
         timer.it_value.tv_usec = (ms % 1000) * 1000;
         setitimer( ITIMER_REAL, &timer, NULL );
     }
+    for (i = 0; i < 150 && virtual_other_threads_alive(); i++) usleep( 1000 );
     close( fd_socket );
     exit( status );
 }
@@ -1714,7 +1722,7 @@ size_t server_init_process(void)
     SERVER_START_REQ( init_first_thread )
     {
         req->unix_pid    = getpid();
-        req->unix_tid    = get_unix_tid();
+        req->unix_tid    = data->unix_tid = get_unix_tid();
         req->reply_fd    = reply_pipe;
         req->wait_fd     = data->wait_fd[1];
         req->debug_level = (TRACE_ON(server) != 0);
@@ -1832,7 +1840,7 @@ void server_init_thread( void *entry_point, BOOL *suspend )
 
     SERVER_START_REQ( init_thread )
     {
-        req->unix_tid  = get_unix_tid();
+        req->unix_tid  = ntdll_get_thread_data()->unix_tid = get_unix_tid();
         req->teb       = wine_server_client_ptr( teb );
         req->entry     = wine_server_client_ptr( entry_point );
         req->reply_fd  = reply_pipe;
