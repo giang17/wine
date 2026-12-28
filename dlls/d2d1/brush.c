@@ -187,23 +187,44 @@ static const struct ID2D1GradientStopCollection1Vtbl d2d_gradient_vtbl =
     d2d_gradient_GetColorInterpolationMode,
 };
 
+static float d2d_srgb_to_linear(float c)
+{
+    if (c <= 0.0f)
+        return 0.0f;
+    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float d2d_clamp_unorm(float c)
+{
+    return max(0.0f, min(c, 1.0f));
+}
+
 HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const D2D1_GRADIENT_STOP *stops,
         UINT32 stop_count, D2D1_GAMMA gamma, D2D1_EXTEND_MODE extend_mode,
-        D2D1_COLOR_SPACE preinterpolation_space, D2D1_COLOR_SPACE postinterpolation_space,
-        D2D1_BUFFER_PRECISION buffer_precision, D2D1_COLOR_INTERPOLATION_MODE color_interpolation_mode,
-        struct d2d_gradient **out)
+        D2D1_COLOR_SPACE stop_space, D2D1_COLOR_SPACE preinterpolation_space,
+        D2D1_COLOR_SPACE postinterpolation_space, D2D1_BUFFER_PRECISION buffer_precision,
+        D2D1_COLOR_INTERPOLATION_MODE color_interpolation_mode, struct d2d_gradient **out)
 {
     D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc;
     D3D11_SUBRESOURCE_DATA buffer_data;
     ID3D11ShaderResourceView *view;
     struct d2d_gradient *gradient;
     D3D11_BUFFER_DESC buffer_desc;
+    unsigned int i, j, flags;
     struct d2d_vec4 *data;
     ID3D11Buffer *buffer;
-    unsigned int i;
     HRESULT hr;
 
     *out = NULL;
+
+    flags = extend_mode;
+    if (color_interpolation_mode == D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)
+        flags |= D2D_GRADIENT_PREMULTIPLIED;
+    if (preinterpolation_space == D2D1_COLOR_SPACE_SCRGB && postinterpolation_space == D2D1_COLOR_SPACE_SRGB)
+        flags |= D2D_GRADIENT_ENCODE_SRGB;
+    else if (preinterpolation_space == D2D1_COLOR_SPACE_SRGB && postinterpolation_space == D2D1_COLOR_SPACE_SCRGB)
+        flags |= D2D_GRADIENT_DECODE_SRGB;
+
     if (!(data = calloc(stop_count, 2 * sizeof(*data))))
     {
         ERR("Failed to allocate data.\n");
@@ -212,12 +233,41 @@ HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const 
 
     for (i = 0; i < stop_count; ++i)
     {
-        float a = stops[i].color.a;
-        data[i * 2].x = stops[i].position;
-        data[i * 2 + 1].x = stops[i].color.r * a;
-        data[i * 2 + 1].y = stops[i].color.g * a;
-        data[i * 2 + 1].z = stops[i].color.b * a;
-        data[i * 2 + 1].w = a;
+        D2D1_COLOR_F c = stops[i].color;
+
+        if (buffer_precision != D2D1_BUFFER_PRECISION_16BPC_FLOAT
+                && buffer_precision != D2D1_BUFFER_PRECISION_32BPC_FLOAT)
+        {
+            c.r = d2d_clamp_unorm(c.r);
+            c.g = d2d_clamp_unorm(c.g);
+            c.b = d2d_clamp_unorm(c.b);
+            c.a = d2d_clamp_unorm(c.a);
+        }
+        if (stop_space == D2D1_COLOR_SPACE_SRGB && preinterpolation_space == D2D1_COLOR_SPACE_SCRGB)
+        {
+            c.r = d2d_srgb_to_linear(c.r);
+            c.g = d2d_srgb_to_linear(c.g);
+            c.b = d2d_srgb_to_linear(c.b);
+        }
+        if (flags & D2D_GRADIENT_PREMULTIPLIED)
+        {
+            c.r *= c.a;
+            c.g *= c.a;
+            c.b *= c.a;
+        }
+
+        /* The shader walks the stops in order of their position; stops that
+         * share a position keep the order they were given in. */
+        for (j = i; j && data[(j - 1) * 2].x > stops[i].position; --j)
+        {
+            data[j * 2] = data[(j - 1) * 2];
+            data[j * 2 + 1] = data[(j - 1) * 2 + 1];
+        }
+        data[j * 2].x = stops[i].position;
+        data[j * 2 + 1].x = c.r;
+        data[j * 2 + 1].y = c.g;
+        data[j * 2 + 1].z = c.b;
+        data[j * 2 + 1].w = c.a;
     }
 
     buffer_desc.ByteWidth = 2 * stop_count * sizeof(*data);
@@ -257,11 +307,6 @@ HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const 
         return E_OUTOFMEMORY;
     }
 
-    if (gamma != D2D1_GAMMA_2_2)
-        FIXME("Ignoring gamma %#x.\n", gamma);
-    if (extend_mode != D2D1_EXTEND_MODE_CLAMP)
-        FIXME("Ignoring extend mode %#x.\n", extend_mode);
-
     gradient->ID2D1GradientStopCollection1_iface.lpVtbl = &d2d_gradient_vtbl;
     gradient->refcount = 1;
     ID2D1Factory_AddRef(gradient->factory = factory);
@@ -272,6 +317,7 @@ HRESULT d2d_gradient_create(ID2D1Factory *factory, ID3D11Device1 *device, const 
     gradient->postinterpolation_space = postinterpolation_space;
     gradient->buffer_precision = buffer_precision;
     gradient->color_interpolation_mode = color_interpolation_mode;
+    gradient->flags = flags;
 
     gradient->stop_count = stop_count;
     if (!(gradient->stops = calloc(stop_count, sizeof(*stops))))
@@ -1475,6 +1521,7 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             d2d_point_transform(&cb->u.linear.start, &b, brush->u.linear.start.x, brush->u.linear.start.y);
             d2d_point_transform(&cb->u.linear.end, &b, brush->u.linear.end.x, brush->u.linear.end.y);
             cb->u.linear.stop_count = brush->u.linear.gradient->stop_count;
+            cb->u.linear.flags = brush->u.linear.gradient->flags;
 
             return TRUE;
 
@@ -1517,6 +1564,7 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             d2d_point_set(&cb->u.radial.rb, t * -sin_theta, t * cos_theta);
 
             cb->u.radial.stop_count = brush->u.radial.gradient->stop_count;
+            cb->u.radial.flags = brush->u.radial.gradient->flags;
 
             return TRUE;
 
