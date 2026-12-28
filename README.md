@@ -1,24 +1,4 @@
-<div align="center">
-<pre>
-                  #   # ### #   # ####                   
-                  #   #  #  ##  # #                      
-                  # # #  #  # # # ###                    
-                  ## ##  #  #  ## #                      
-                  #   # ### #   # ####                   
-&#32;                                                        
-####  ####  ####   #      # ####   ####  ###  #   # #### 
-#   #     # #   # ##     #  #   # #     #   # ## ## #   #
-#   #  ###  #   #  #    #   #   # #     #   # # # # #### 
-#   # #     #   #  #   #    #   # #     #   # #   # #    
-####  ##### ####  ### #     ####   ####  ###  #   # #    
-&#32;                                                        
-        Wine with DirectComposition and Direct2D         
-&#32;                                                        
-            Modern Windows software on Linux:            
-           built for DAWs and plugins, running           
-           .NET and WebView2 applications too.           
-</pre>
-</div>
+<h1 align="center">Wine with DirectComposition and Direct2D</h1>
 
 <p align="center">
   <a href="#which-branch"><img alt="Base: Wine 11.0 stable" src="https://img.shields.io/badge/base-Wine%2011.0%20stable-blue"></a>
