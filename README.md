@@ -143,6 +143,24 @@ on the rolling branch, Power BI Desktop.
 Every application shown runs from a purchased licence, from the vendor's own demo or trial
 version, or, like vatSys, from a free download; no application software is distributed here.
 
+## Audio performance
+
+Pianoteq 9.3.1 (VST3) in REAPER 7.86, the same MIDI file and preset, JACK at 48 kHz with
+128 samples, anticipative FX processing off as for live playing, on a Core Ultra 7 265:
+
+| Setup | CPU (one core = 100 %) | JACK DSP load, mean / max | Xruns |
+|---|---|---|---|
+| REAPER and plugin native | 28.6 % | 16.6 / 19.7 % | 0 in 292 s |
+| Native REAPER, Windows plugin through yabridge on this fork | 31.8 % | 18.5 / 24.6 % | 0 in 292 s |
+| REAPER and plugin on this fork, WineASIO | 33.5 % | 20.7 / 27.8 % | 0 in 409 s |
+
+With anticipative FX processing on, the last setup had one xrun in 117 s, the other two none.
+WineASIO ran with `Output buffering` 0, yabridge is 5.1.1-giang17.2. Measured on 28 December
+2026 with one instance and a closed plugin window. The native plugin is the Pro build, the
+Windows one the trial of the same version. Unmodified Wine was not measured, so the table says
+nothing about the effect of the patches. The scripts and how to repeat the measurement are in
+[scripts/audio-performance](scripts/audio-performance/README.md).
+
 ## Install
 
 ### Release builds
