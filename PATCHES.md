@@ -448,6 +448,16 @@ This is the recommended branch. What it changes, by subsystem:
   many or a layer left behind): 6 of 6 cases as on Windows 10, 4 before; five pointer moves on and
   off the buttons of the editor each repaint it, before only the first two did. A new context
   costs about 10 us per frame on NVIDIA and 42 us on llvmpipe in a frame with text (issue 809)
+- **DComp surface presents keep up with 60 frames per second**: a `Commit()` within 15 ms of the
+  last present is held back and collected into the next one, because an application can commit
+  several hundred times a second while a knob is dragged. The 15 ms were counted from the end of
+  the present, so its own cost came on top, and an application that commits every 16.7 ms had
+  every second frame held back. They are counted from slot to slot now, the timer for a frame
+  held back waits only for the rest of its slot, and the pause after a present is at least as
+  long as the present was. Serum 2 (demo 2.1.4 in REAPER, NVIDIA), the list of its preset browser
+  scrolled with the mouse wheel, visible updates per second before and after: 30.5 and 59.9 at 60
+  notches per second, 34.9 and 63.8 at 70, 41.2 and 64.0 at 120, 49.9 and 66.0 at 300, with the
+  same picture at the end. `WINE_DCOMP_PRESENT_SLOT=0` restores the old counting (issue 822)
 - **Two DComp targets on one window**: Windows lets a window carry one target created with
   `topmost` set and one without and composes the topmost tree over the other. Here the two
   swapchains replaced each other on the window, and the transparent parts of the topmost
