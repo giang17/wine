@@ -4279,7 +4279,8 @@ This is the recommended branch. What it changes, by subsystem:
   installation (a NULL buffer first, then one of the returned size) and aborts with
   `Failed to get current service config info` on any error other than
   `ERROR_INSUFFICIENT_BUFFER`; dguedry/vstenv describes that stop for the setup of iLok
-  License Support 6, which was not run here. The service manager now keeps the reset
+  License Support 6, which runs through since `rundll32` reports Windows 10 (see there). The
+  service manager now keeps the reset
   period, the actions, the reboot message and the command, writes them to the registry
   values `FailureActions`, `RebootMessage` and `FailureCommand` in the format Windows 10
   writes, and reads them at start -- also a `FailureActions` value an installer wrote
@@ -4318,6 +4319,16 @@ This is the recommended branch. What it changes, by subsystem:
   the constants and structures of the levels 8, 9 and 12 (issue 701). A new service reports a
   preshutdown timeout of 10000 ms like Windows 10 since 1709 instead of the 180000 ms of
   earlier Windows versions (issue 702)
+- **rundll32, regsvr32**: DLLs that run in these programs see the version of the prefix instead
+  of Windows 8. `rundll32.exe` had no manifest and the one of `regsvr32.exe` declared no Windows
+  version, so `GetVersionEx()` returned 6.2.9200 in a Windows 10 prefix. WiX runs .NET custom
+  actions in `rundll32.exe`: `SetCompatibleOSVersion` in the setup of iLok License Support 6.0.3
+  logged `OSVersion=6 >= 10 == False` and the setup ended with 1603 (reported by manub5,
+  giang17/wine issue 56). The manifests now declare Windows 8.1 and 10, and nothing else is
+  added, as measured in 64- and 32-bit code on Windows 10 22H2: no DPI awareness in either program,
+  version 5 of the common controls in `rundll32.exe`. `msiexec.exe` stays as it is, Windows reports 6.0.6000 there.
+  The silent setup completes in 3 of 3 new prefixes and registers `PaceLicenseDServices` with its
+  failure actions, in 0 of 3 before (issue 821)
 - **sc**: `sc.exe` prints its results on the standard output and has the `config` command.
   An error only went to Wine's debug output before, and scripts search for its text: the
   setup of Avid Cloud Client Services 25.12, which Pro Tools asks for, runs `SC QUERY` for five
