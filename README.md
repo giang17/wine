@@ -38,111 +38,26 @@
   <a href="#verifying-this-fork">Verifying this fork</a>
 </p>
 
-**Release builds:** x86_64 Linux, glibc 2.35 or newer, both PE architectures.
-
-## Why this fork exists
+## What this fork makes possible
 
 Current Windows audio software draws its windows with **DirectComposition**, **Direct2D**,
-**DirectWrite** and **DXGI**: JUCE 8 and VSTGUI plugins, WebView2-based editors and the DAWs
-that host them. Stock Wine implements little of that stack, so these windows open black,
-flicker, lose their artwork, or the application stops before its first window. This fork
-implements the stack, fixes the Wine code around it from the X11 driver to the installers,
-and is in daily use for music production.
+**DirectWrite** and **DXGI**. Stock Wine implements little of that stack, so windows open
+black, flicker or lose their artwork, or the application stops before its first window. This
+fork implements the stack, fixes the Wine code around it from the X11 driver to the
+installers, and is in daily use for music production.
 
-The same work carries applications outside audio: vatSys, an air-traffic-control radar
-client drawn with Direct2D; NinjaTrader, a WPF trading platform with a WebView2 chat; and,
-on the rolling branch, Power BI Desktop.
+| | With this fork | Without its fixes |
+|---|---|---|
+| **DAWs** | Cubase and Nuendo 15, Ableton Live 12, FL Studio 2026, Fender Studio Pro 8 and Pro Tools 2026.11 run (Pro Tools on the 11.0 branch with the ICU libraries of a later Wine) | Studio Pro 8 stops with "requires Windows 10 or later"; the main window of Live 12 grows to the maximum height and loses its frame |
+| **Plugin editors** | JUCE 8, VSTGUI and WebView2 editors draw completely: Serum 2, Korg Trinity, EPROM - Memory Rites | Pianoteq 9.1.2 standalone opens no window |
+| **Video** | 10-bit ProRes clips play in Nuendo's video player | The player stays black |
+| **Installers** | Steinberg's installers, Native Access, Kontakt 8, Softube Central and Waves Central finish | Kontakt 8 aborts with "Setup has failed"; the installer of Native Access loops |
+| **Speed** | 974 frames per second with 148 texts; the Serum 2 preset browser scrolls at 60 updates per second | 8 frames per second; 42.8 updates per second (both Wine 11.0) |
+| **Beyond audio** | vatSys, NinjaTrader and, on the rolling branch, Power BI Desktop | The vatSys map has no text and no symbols |
 
-[PATCHES.md](PATCHES.md) documents each change with its reason and measurements.
-
-## What it looks like
-
-<table>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/nuendo15-crone-video.png" width="200" alt="Nuendo 15 with the demo project The Crone and its ProRes clip in the video player">
-</td>
-<td valign="top">
-  <b>Nuendo 15.0.30</b> (DComp + D2D1 + DirectWrite, as Cubase) - the demo project "The Crone" in playback: the video track with its thumbnails, the floating video player with the 10-bit ProRes 422 clip, the loudness curve, Foley tracks with automation lanes and the master meter in the right zone. The video player needs the d2d1 bitmap-format table from this fork; without <code>R10G10B10A2_UNORM</code> in <code>IsDxgiFormatSupported</code> it stays black.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/cubase15-pro-mixconsole.png" width="200" alt="Cubase Pro 15 running on this fork">
-</td>
-<td valign="top">
-  <b>Cubase Pro 15.0.30</b> (DComp + D2D1 + DirectWrite) - the Cubase 14 demo project in playback: the arrangement, the MixConsole in the lower zone with live meters and the MediaBay on the right.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/steinberg-tools-collage.png" width="200" alt="Steinberg Download Assistant, Activation Manager and Library Manager running on this fork">
-</td>
-<td valign="top">
-  <b>Steinberg's own tools</b> - the Download Assistant with Cubase Pro 15.0.30 and its content packages, the Activation Manager 1.9 with activated licences, and the Library Manager with 47 libraries (96.32 GB). Content updates in the Library Manager need the shell32 <code>IFileOperation::DeleteItem</code> implementation from this fork; with the stub a content update never completes.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/protools-demo-session.png" width="200" alt="Avid Pro Tools with a demo session in the Edit window and the Clip Effects panel docked below">
-</td>
-<td valign="top">
-  <b>Avid Pro Tools 2026.11</b> (own D2D1/DXGI interface, Qt 6 with Qt WebEngine for the dashboard) - the "Low Roar Pro Tools Demo" session in playback: the Edit window with folder tracks, markers and the session overview, the clip list on the right and the Clip Effects panel with EQ, filters and dynamics docked below. Its audio engine loads only with the <code>kernelbase</code>, <code>powrprof</code> and <code>concrt140</code> exports added in this fork. On the 11.0 branch it also needs the ICU libraries of a later Wine; the rolling branch builds them. <a href="PATCHES.md#tested-applications">PATCHES.md</a> has the details.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/ableton-live12-intro.png" width="200" alt="Ableton Live 12 Intro with the arrangement, the mixer, a synthesizer device and the Learn View">
-</td>
-<td valign="top">
-  <b>Ableton Live 12 Intro</b> (D3D11 + WebView2) - a set in playback: the browser with the installed VST3 plug-ins, the arrangement above the mixer with live meters, a synthesizer in the device view and, on the right, the Learn View, a WebView2 page. Without the menu bar messages added in this fork, the main window grew to the maximum height and lost its frame (<a href="https://bugs.winehq.org/show_bug.cgi?id=57955">WineHQ bug 57955</a>).
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fl-studio-2026.png" width="200" alt="FL Studio 2026 with the playlist, the mixer and the Sounds tab of the browser">
-</td>
-<td valign="top">
-  <b>FL Studio 2026</b> (own interface + WebView2) - a song in playback: the playlist with pattern, automation and audio clips, the mixer with live meters and, on the left, the Sounds tab of the browser, a WebView2 page. Fixes from this fork remove the black flashes over that embedded page, and with its AF_UNIX sockets FL Cloud installs plugins.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/serum2-fl-studio.png" width="200" alt="Serum 2 in FL Studio">
-</td>
-<td valign="top">
-  <b>Serum 2</b> (VSTGUI + DirectComposition) in FL Studio 2026 - three wavetable oscillators with their wavetable views, the filter response, the envelope, the Rössler chaos LFO and the arpeggiator all render.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/studio-pro-8-video-splice.png" width="200" alt="Fender Studio Pro 8 with the video player and the Splice panel">
-</td>
-<td valign="top">
-  <b>Fender Studio Pro 8</b> (CCL: DXGI + DirectWrite + DComp) - the demo song in playback: arranger sections and the video track in the song view, the floating video player, the console with live meters and the Splice panel docked on the right. Without the <code>UIAnimationManager2</code> implementation from this fork it does not start at all.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/eprom-fl-studio.png" width="200" alt="EPROM Memory Rites in FL Studio">
-</td>
-<td valign="top">
-  <b>EPROM - Memory Rites</b> (JUCE 8.0.13) in FL Studio 2026 - the preset header, the macro knobs, the artwork panel and the pad row render through JUCE; the splash and login screen before them go through WebView2.
-</td>
-</tr>
-<tr>
-<td width="240" align="center" valign="top">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/vatsys-melbourne-tcu.png" width="200" alt="vatSys air-traffic-control radar client with the main map, a Melbourne TCU map window, the ground view of Melbourne Airport and strip bays">
-</td>
-<td valign="top">
-  <b>vatSys 1.4.20</b> (.NET Framework 4.8 + SharpDX Direct2D), an air-traffic-control radar client for VATSIM, in a simulator scenario with about 30 aircraft: the main map, a map window for Melbourne TCU, the ground view of Melbourne Airport and three strip bays. Labels and waypoint symbols of the maps need the <code>FillOpacityMask()</code> implementation from this fork; with the stub the map had no text and no symbols at all. Frame from a screencast by <a href="https://github.com/Sppgd">@Sppgd</a> (<a href="https://github.com/giang17/wine/issues/46">giang17/wine issue 46</a>).
-</td>
-</tr>
-</table>
-
-> [!NOTE]
-> Every application shown runs from a purchased licence, from the vendor's own demo or trial
-> version, or, like vatSys, from a free download; no application software is distributed here.
+[Tested Applications](PATCHES.md#tested-applications) lists every application with its version
+and what it needs, [Graphics performance](#graphics-performance) has the measurements, and
+[PATCHES.md](PATCHES.md) documents each change with its reason.
 
 ## Graphics performance
 
