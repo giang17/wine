@@ -4073,9 +4073,13 @@ This is the recommended branch. What it changes, by subsystem:
   library that copies the first instructions of a function to a trampoline without relocating
   them copies that jump, and the copy jumps through whatever lies at the same distance from the
   trampoline. According to the source of the change the copy protection of the Soundtoys 5
-  plug-ins hooks `CreateThread()` this way and FL Studio crashed loading a project with them;
-  that is not checked here (not installed). A probe that copies the whole instructions covering
-  the first 12 bytes of the entry and calls the copy faults with `c0000005` before and gets a
+  plug-ins hooks `CreateThread()` this way and FL Studio crashed loading a project with them.
+  That crash is not reproduced: manub5 reports for Soundtoys 5.5.5.19885 in FL Studio 26.2.3
+  (giang17/wine issue 55) that Decapitator plays without a crash in 3 of 3 runs with this change
+  and in 3 of 3 on a build of `d2d1-dcomp-11.22` without it, where all 23 plug-ins also loaded in
+  5 of 5 sessions and the entry of `CreateThread()` was not modified at any sample. An older
+  version and a saved project that is opened again are not tested. A probe that copies the
+  whole instructions covering the first 12 bytes of the entry and calls the copy faults with `c0000005` before and gets a
   running thread after; 32-bit code is not affected, before or after. The other 783 `-import`
   exports of kernel32 keep their thunks. Taken from Mosen333/wine (Martin Osenkov, branch `d2d1-dcomp-11.23-plugins`, LGPL).
   `kernel32_test thread`: 927 tests without a failure, before and after (issue 769)
@@ -5219,6 +5223,7 @@ these were developed against, but they are not specific to it.
 | Universal Audio UA Connect 1.11.2 | Electron, with the native helper `uacloudhelper.exe` (C++/WinRT) and PACE/iLok | Installs, signs in, starts plug-in demos and installs them (VST3, AAX and LUNA component), checked with five demos in `~/.wine`. The helper keeps running after an install; its notification ends at the `CreateToastNotification()` stub of wpnapps, which it catches. "Download All" with several products is not checked. The UADx plug-in editors (WebView2) draw and take input in native REAPER through yabridge without WebView2 flags or a `dcomp` override, checked with Cooper Time Cube Delay (issue 724) |
 | FM-Alive DX Manager 5.5.10 | .NET Framework 4.8 (WinForms/WPF), ClickOnce | Installs through `rundll32 dfshim.dll,ShOpenVerbApplication` in a prefix with the native .NET Framework 4.8 (Wine Mono has no ClickOnce, and the application refuses to start outside it), talks SysEx to a Yamaha DX11 and lists all five voice banks in its Patch Viewer. Needs the `winealsa` MIDI input patch from this branch: without it the first bank of a sync arrived short and the Patch Viewer never finished |
 | Softube Central 3.1.0 | Electron, with the Installer Helper service and PACE License Support | Installs, starts, signs in, and installs, activates and uninstalls a plug-in (verified with Marshall Silver Jubilee 2555 2.6.49). Needs the script interpreter of the `powershell` patch from this branch: without it the Installer Helper ends with "The Installer Helper could not be stopped (error 1)" and Softube Central is not installed. The plug-in loads as VST3 in REAPER 7.86 with its iLok activation and its editor works; it is Softube's own code (the VST3 module loads a `.ssx` module without JUCE or VSTGUI strings), and its picture (1160x549) reaches the window through GDI `BitBlt` — neither `wglSwapBuffers` nor a wined3d present in 25 s with the editor open, on llvmpipe and on NVIDIA |
+| Soundtoys 5.5.5.19885 (VST3 in FL Studio 26.2.3) | - | Decapitator opens a preset, shows its editor and plays (reported by manub5 with `build-11.0-1625`, Xwayland; giang17/wine issue 55). The other plug-ins of the bundle were loaded on a build of `d2d1-dcomp-11.22` only |
 
 ## Font Setup
 
