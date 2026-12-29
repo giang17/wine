@@ -5558,6 +5558,16 @@ This is the recommended branch. What it changes, by subsystem:
   quarter of a second each the data segment of the wineserver grew by 13.6 MB, now by 0.3 MB as in
   Wine 11.0; creating, writing, reading and deleting such a file takes 67.9 µs instead of 72.5 µs
   (Wine 11.0: 68.2 µs) (issue 827)
+- **ws2_32 (length of a Unix socket address)**: `bind()` no longer overwrites the stack of the caller when
+  the length of an AF_UNIX address is above the 110 bytes of `sockaddr_un`. A program that passed
+  `sizeof(struct sockaddr_storage)`, 128 bytes, could crash after a successful `bind()`, one that passed 200
+  bytes crashed in it. The code came with the AF_UNIX patch. Windows 10 ignores what is behind
+  `sockaddr_un`, ends the path at its null or with the given length, and accepts a path that fills all 108
+  bytes without a null. `connect()` paid no attention to the length, and such a path failed with `WSAEINVAL`.
+  In 44 cases with lengths from 1 to 60000 bytes `bind()`, `getsockname()` and `connect()` now return
+  what they return on Windows 10, in 64-bit and 32-bit processes; `ConnectEx()` follows the same rule and was
+  not measured there. `test_afunix_length()` in `ws2_32/tests/sock.c` passes on Windows 10 and on both
+  architectures here (issue 828)
 - **WebSocket Protocol Component (websocket)**: `websocket.dll` implements the client and
   server side of the WebSocket Protocol Component API, whose exports upstream are stubs:
   handle creation and property validation, the client and server handshakes (random
