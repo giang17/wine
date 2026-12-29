@@ -4868,6 +4868,16 @@ This is the recommended branch. What it changes, by subsystem:
   seconds keeps the old creation time, is not emulated. `test_file_creation_time` in
   `kernel32/tests/file.c` covers the rest; `ntdll:file` and `kernel32:file` pass on both
   architectures with 0 failures
+- **ntdll (attributes of a file)**: listing a directory takes 0.71 ms for the about 800 entries of
+  `system32` instead of 1.75 ms, less than unmodified Wine 11.0 (1.27 ms) and 12.0-rc3 (1.17 ms).
+  Wine asks for the extended attributes of every file one by one, and the creation time of the
+  entry above had added one attribute and a `statx()`, five system calls for a file where
+  Wine 11.0 makes three. Now one `statx()` returns the birth time together with the
+  other fields, and one `listxattr()` tells which of the three attributes exist, so a file
+  without any takes two calls. A dump of attributes, times, reparse tags and file IDs by listing,
+  by name and by handle is the same before and after, with links, sockets, hidden files and set
+  creation times among the files; `ntdll:file`, `ntdll:directory`, `kernel32:file` and
+  `kernel32:volume` pass (issue 827)
 - **ntdll (exceptions through Unix frames)**: an exception that has to pass a frame of
   Unix code on the Windows stack — the C++ code of a Winelib program such as yabridge's
   `yabridge-host.exe.so` — ended in a stack overflow of that thread instead of reaching a
@@ -5541,6 +5551,13 @@ This is the recommended branch. What it changes, by subsystem:
   FL Cloud Plugins probes its install helper this way and logged error 10022). Needed by applications that talk to a local helper over a Unix socket;
   FL Studio's Cloud plugins install normally instead of spinning on a socket that never
   appears
+- **wineserver (opening files)**: the server no longer loses memory with every file it opens.
+  The AF_UNIX patch resolves the Unix name of a file for sockets as well and had left the
+  older call in place, so `realpath()` ran twice for each regular file or directory and the first
+  result was never freed. In 20 runs of a program that creates and deletes 4 KB files for a
+  quarter of a second each the data segment of the wineserver grew by 13.6 MB, now by 0.3 MB as in
+  Wine 11.0; creating, writing, reading and deleting such a file takes 67.9 µs instead of 72.5 µs
+  (Wine 11.0: 68.2 µs) (issue 827)
 - **WebSocket Protocol Component (websocket)**: `websocket.dll` implements the client and
   server side of the WebSocket Protocol Component API, whose exports upstream are stubs:
   handle creation and property validation, the client and server handshakes (random
