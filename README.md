@@ -122,6 +122,78 @@ Windows one the trial of the same version. Unmodified Wine was not measured, so 
 nothing about the effect of the patches. The scripts and how to repeat the measurement are in
 [scripts/audio-performance](scripts/audio-performance/README.md).
 
+## System performance
+
+What single operations cost outside graphics and audio, on unmodified Wine and on this fork, all
+built with the same compiler and `-O2`:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-system-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-system-light.png" width="800" alt="Bar chart, time of one operation on Wine 11.0, Wine 12.0-rc3 and this fork. Process start: 59.7, 63.8 and 13.2 ms. SendMessage with a hook: 10.4, 10.5 and 0.63 µs. Heap with 8 threads: 7.3, 7.2 and 0.30 µs. Critical section with 16 threads: 0.66, 0.50 and 0.29 µs. Listing a directory: 1.28, 1.27 and 0.70 ms. GetAdaptersAddresses: 555, 564 and 8.7 µs.">
+</picture>
+
+<details>
+<summary>The numbers as a table</summary>
+
+| Operation | Wine 11.0 | Wine 12.0-rc3 | **This fork** |
+|---|---|---|---|
+| Start and end of a process that uses `user32` | 59.7 ms | 63.8 ms | **13.2 ms** |
+| `SendMessage()` with a `WH_CALLWNDPROC` hook | 10.4 µs | 10.5 µs | **0.63 µs** |
+| Heap, blocks of 1 to 16 KB, 8 threads | 7.3 µs | 7.2 µs | **0.30 µs** |
+| Critical section, 16 threads | 0.66 µs | 0.50 µs | **0.29 µs** |
+| Listing `system32`, about 800 entries | 1.28 ms | 1.27 ms | **0.70 ms** |
+| `GetAdaptersAddresses()`, repeated | 555 µs | 564 µs | **8.7 µs** |
+
+</details>
+
+**What this means for a program.** Little, unless it does one of these things very often. KORG
+LegacyCell asks for the network adapters hundreds of times while it starts: its window appears after
+3.8 s on this fork and after 6.5 s with the network cache switched off. Real work with free programs
+takes about the same time on all three builds:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-programs-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/perf-programs-light.png" width="800" alt="Bar chart, seconds on Wine 11.0, Wine 12.0-rc3 and this fork. Installing Surge XT: 11.1, 11.1 and 10.8. Building Lua with one job: 7.4, 6.9 and 7.3, with eight jobs: 1.95, 1.84 and 1.82. Starting Surge XT: no window, 3.7 and 3.6.">
+</picture>
+
+<details>
+<summary>The numbers as a table</summary>
+
+| Program | Wine 11.0 | Wine 12.0-rc3 | This fork |
+|---|---|---|---|
+| Installing Surge XT 1.3.4 | 11.1 s | 11.1 s | 10.8 s |
+| Building Lua 5.4.7 with GCC for Windows, one job | 7.4 s | 6.9 s | 7.3 s |
+| The same with eight jobs | 1.95 s | 1.84 s | 1.82 s |
+| Starting Surge XT until its window appears | no window | 3.7 s | 3.6 s |
+
+</details>
+
+On Wine 11.0 Surge XT 1.3.4 ended with exit code 3 before its window appeared.
+
+<details>
+<summary>Where the differences come from, and what did not change</summary>
+
+- **Process start:** the first process of a session records the font list, the others take it over;
+  without that it takes 36 ms.
+- **Hooks:** a thread keeps its hook chain and asks the wineserver only after a change
+  (from Kuenec, pull request 36).
+- **Heap and locks:** the low-fragmentation heap also serves blocks up to 16 KB, and the spin lock
+  behind the waits of critical sections adapts to contention (from Marc-Aurel Zent). With one
+  thread the heap is not faster.
+- **Network:** `nsi.dll` answers an identical request from a cache for 20 ms. The row repeats the
+  request at once, the best case; without the cache it takes 430 µs.
+- **Files:** two system calls for each entry without special attributes instead of three.
+
+This fork and Wine 11.0 are equal within a few percent for messages without a hook, uncontended
+locks, events, mutexes, TCP on the loopback, the registry, `VirtualAlloc()`, loading a DLL, creating,
+writing, reading and deleting a file, and for plain computing.
+
+</details>
+
+Medians of five alternating runs, three for the installation and the Lua builds, on 29 December
+2026, one new prefix per build, on the eight performance cores of a Core Ultra 7 265. The programs
+and how to repeat the measurement are in [scripts/system-performance](scripts/system-performance/README.md).
+
 ## Install
 
 ### Release builds
