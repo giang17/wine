@@ -2042,15 +2042,6 @@ skip_open_fail:
             goto error;
         }
 
-        if ((path = dup_fd_name( root, name )))
-        {
-            fd->unix_name = realpath( path, NULL );
-            free( path );
-        }
-
-        closed_fd->unix_fd = fd->unix_fd;
-        closed_fd->unix_name = fd->unix_name;
-        closed_fd->disp_flags = 0;
         fd->inode = inode;
         fd->closed = closed_fd;
         fd->cacheable = !inode->device->removable;
