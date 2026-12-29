@@ -120,6 +120,17 @@
 #define WINE_DCOMP_COMP_DC_PROP            L"__wine_dcomp_comp_dc"
 #define WINE_DCOMP_IS_CHILD_PROP           L"__wine_dcomp_is_child"
 
+/* On a composition window that is a leaf of a visual tree: a number that is new
+ * with every finished frame in WINE_DCOMP_COMP_BITS_PROP, set after the pixels.
+ * dcomp's tree timer compares it instead of the pixels. */
+#define WINE_DCOMP_COMP_SEQ_PROP           L"__wine_dcomp_comp_seq"
+
+/* On the same window, set by dcomp: the target window whose tree the leaf is
+ * in.  wined3d posts WM_WINE_DCOMP_LEAF_FRAME there when a frame is finished,
+ * so that it does not have to wait for dcomp's next timer tick. */
+#define WINE_DCOMP_LEAF_TARGET_PROP        L"__wine_dcomp_leaf_target"
+#define WM_WINE_DCOMP_LEAF_FRAME           (WM_USER + 0x104)
+
 /* On a target window, shared by the subclass procedures of dxgi and dcomp, and
  * the back reference from a window to its composition swapchain. */
 #define WINE_DCOMP_ORIG_WNDPROC_PROP       L"__wine_dcomp_orig_wndproc"

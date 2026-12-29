@@ -343,6 +343,7 @@ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
         RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_DC_PROP);
         RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_SIZE_PROP);
         RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_BITS_PROP);
+        RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_SEQ_PROP);
     }
 
     /* The dcomp leaf layer (issue 206): count out of the sink so dcomp stops
@@ -2161,6 +2162,21 @@ static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
         if (!SetPropW(swapchain->win_handle, WINE_DCOMP_COMP_BITS_PROP,
                 (HANDLE)(swapchain->surface_bits ? swapchain->surface_bits : swapchain->comp_bits)))
             WARN("Failed to set __wine_dcomp_comp_bits property.\n");
+        if (is_child)
+        {
+            /* One counter for all swapchains, so that a successor on the same
+             * window cannot repeat a number of its predecessor. */
+            static LONG comp_seq;
+            HWND target;
+            LONG seq;
+
+            if (!(seq = InterlockedIncrement(&comp_seq)))
+                seq = InterlockedIncrement(&comp_seq);
+            if (!SetPropW(swapchain->win_handle, WINE_DCOMP_COMP_SEQ_PROP, (HANDLE)(ULONG_PTR)(ULONG)seq))
+                RemovePropW(swapchain->win_handle, WINE_DCOMP_COMP_SEQ_PROP);
+            else if ((target = GetPropW(swapchain->win_handle, WINE_DCOMP_LEAF_TARGET_PROP)))
+                PostMessageW(target, WM_WINE_DCOMP_LEAF_FRAME, 0, 0);
+        }
 
         swapchain->cs_present_dirty_rect_count = 0;
         swapchain->cs_present_scroll_valid = FALSE;
