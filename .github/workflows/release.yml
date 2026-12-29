@@ -66,10 +66,12 @@ jobs:
           apt-get update -q
           # Unix libraries: the set the development build on the desktop finds (build-host,
           # 14.11.2026), without FFmpeg (see configure). mingw-w64 brings i686 and x86_64.
-          # python3 is for the settings panel of WineASIO in the smoke test.
+          # python3 is for the settings panel of WineASIO in the smoke test, fontconfig and
+          # the font packages for bin/wine-font-setup.sh there.
           apt-get install -y -q --no-install-recommends \
             git ca-certificates curl build-essential flex bison gettext pkg-config \
             gcc-mingw-w64 binutils xz-utils zstd xvfb xauth python3 \
+            fontconfig fonts-dejavu-core fonts-noto-core fonts-liberation \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev \
             libxcomposite-dev libxfixes-dev libxrender-dev libxxf86vm-dev libxdamage-dev \
             libfreetype-dev libfontconfig-dev libgnutls28-dev \
@@ -261,6 +263,8 @@ jobs:
           install -m 755 "$asio-x86_64/bin/wineasio-settings" "dist/$NAME/bin/"
           install -m 644 "$asio-x86_64/share/wineasio/settings.py" "$asio-x86_64/share/wineasio/ui_settings.py" \
                          "$asio-x86_64/COPYING.GUI" "dist/$NAME/share/wineasio/"
+          # Fonts and text settings of a prefix. In bin/ it uses the Wine next to it.
+          install -m 755 scripts/wine-font-setup.sh "dist/$NAME/bin/"
           printf '%s\n' "$SHA" > "dist/$NAME/COMMIT"
           cp COPYING.LIB LICENSE "dist/$NAME/"
           tar -C dist -cJf "$NAME-x86_64.tar.xz" "$NAME"
@@ -311,6 +315,17 @@ jobs:
             timeout 60 "$W" reg query \
               'HKLM\Software\Classes\CLSID\{48D0C522-BFCC-45CC-8B84-17F25F33E6E8}\InprocServer32' "/reg:$v"
           done
+          # The font setup without --wine takes the Wine of the tarball (there is no other here),
+          # finds its own result complete, and leaves a prefix of another Wine alone.
+          timeout 180 "$R/bin/wine-font-setup.sh" --prefix "$WINEPREFIX"
+          "$R/bin/wine-font-setup.sh" --prefix "$WINEPREFIX" --check
+          grep -q '"text_cleartype_blend"=dword:00000001' "$WINEPREFIX/user.reg"
+          timeout 60 "$R/bin/wineserver" -w
+          cp "$WINEPREFIX/.update-timestamp" stamp; echo 1 > "$WINEPREFIX/.update-timestamp"
+          if "$R/bin/wine-font-setup.sh" --prefix "$WINEPREFIX" </dev/null; then
+            echo "::error::wine-font-setup.sh ran in a prefix of another Wine without asking"; exit 1
+          fi
+          cp stamp "$WINEPREFIX/.update-timestamp"
           # The button that opens the settings panel of WineASIO (ControlPanel() of the driver)
           # starts the panel of this tarball. There is no PyQt here, so it only says what is
           # missing; the launcher of the WineASIO package does what the button of a host does.
@@ -362,6 +377,13 @@ jobs:
             echo "prefix that exists already. It serves only programs with ASIO support, connects them to"
             echo "JACK and needs a running JACK server, jackd or PipeWire's JACK. Its settings panel is"
             echo "included and needs Python 3 with PyQt6 or PyQt5. See the README."
+            echo
+            echo "**Fonts and text** (optional, once per Wine prefix)"
+            echo '```'
+            echo "/opt/$NAME/bin/wine-font-setup.sh --prefix ~/.wine-d2d1"
+            echo '```'
+            echo "Copies the fonts plugin GUIs expect from the system into a prefix that exists already and"
+            echo "switches on subpixel text. Needs fontconfig, DejaVu Sans and Noto Sans Symbols2. See the README."
             echo
             echo "**Windows plugins in Linux DAWs:** with [yabridge](https://github.com/giang17/yabridge/releases), set"
             echo "\`WINELOADER=/opt/$NAME/bin/wine\` for the DAW and for yabridgectl. 64-bit plugins only."

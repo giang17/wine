@@ -67,10 +67,11 @@
 # Usage:
 #   wine-font-setup.sh [--prefix DIR] [--wine BINARY] [--check] [--no-mscore]
 #                      [--winetricks] [--no-rendering] [--no-uifont] [--contrast N]
-#                      [--segoe-from DIR]
+#                      [--segoe-from DIR] [--yes]
 #
 #   --prefix DIR    Wine prefix to operate on.  Default: $WINEPREFIX, else ~/.wine
-#   --wine BINARY   wine binary to use.  Default: wine
+#   --wine BINARY   wine binary to use.  Default: in a release build, where this
+#                   script is in bin/, the Wine next to it; else wine from PATH
 #   --check         report only, change nothing
 #   --no-mscore     skip the MS Core Fonts part, Consolas included (step 1)
 #   --winetricks    when the MS Core Fonts are not on the host, install the
@@ -85,6 +86,8 @@
 #                   their Windows file names) from DIR into the prefix and
 #                   register it (step 5), e.g. the Windows/Fonts directory of a
 #                   mounted Windows partition; malgun.ttf too, if DIR has it
+#   --yes           release builds: do not ask when the prefix was last used by
+#                   another Wine and would be updated to this one
 #
 # Exit codes: 0 done / 1 usage or prefix error / 2 required fonts not installed
 #             3 setup incomplete (only with --check)
@@ -92,7 +95,9 @@
 set -u
 
 PREFIX="${WINEPREFIX:-$HOME/.wine}"
-WINE="wine"
+WINE=""
+BUNDLED=0
+YES=0
 CHECK_ONLY=0
 DO_MSCORE=1
 DO_WINETRICKS=0
@@ -173,6 +178,7 @@ while [ $# -gt 0 ]; do
         --prefix)    shift; PREFIX="${1:?--prefix needs a directory}" ;;
         --wine)      shift; WINE="${1:?--wine needs a binary}" ;;
         --check)     CHECK_ONLY=1 ;;
+        --yes)       YES=1 ;;
         --no-mscore) DO_MSCORE=0 ;;
         --winetricks) DO_WINETRICKS=1 ;;
         --no-rendering) DO_RENDERING=0 ;;
@@ -184,6 +190,17 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# A release build has this script in bin/.  The wine of PATH is then the one of
+# the distribution, and running it in a prefix of this build would replace the
+# system files there, so the Wine next to the script is the default.
+if [ -z "$WINE" ]; then
+    WINE=wine
+    here=$(dirname "$(readlink -f "$0")")
+    if [ -x "$here/wine" ] && [ -x "$here/wineserver" ]; then
+        WINE="$here/wine"; BUNDLED=1
+    fi
+fi
 
 FONTDIR="$PREFIX/drive_c/windows/Fonts"
 SYSREG="$PREFIX/system.reg"
@@ -540,6 +557,23 @@ fi
 command -v "$WINE" >/dev/null 2>&1 || {
     echo "ERROR: wine binary not found: $WINE  (use --wine /path/to/wine)" >&2
     exit 1; }
+
+# Wine updates a prefix whose .update-timestamp is not the date of its wine.inf,
+# and the default prefix ~/.wine usually belongs to the Wine of the distribution.
+# Nobody named a Wine here, so ask first.
+if [ "$BUNDLED" -eq 1 ] && [ "$YES" -eq 0 ]; then
+    inf="$here/../share/wine/wine.inf"
+    used=$(tr -d '\r\n' < "$PREFIX/.update-timestamp" 2>/dev/null)     # Wine ends it with CR LF
+    if [ -f "$inf" ] && [ "$used" != disable ] && [ "$used" != "$(stat -L -c %Y "$inf")" ]; then
+        echo
+        echo "$PREFIX was last used with another Wine than $WINE."
+        echo "The setup runs this Wine there, which updates the prefix to it."
+        [ -t 0 ] || {
+            echo "Nothing changed. Name the right Wine with --wine, or confirm with --yes." >&2; exit 1; }
+        read -r -p "Continue? [y/N] " answer
+        case $answer in [yY]*) ;; *) echo "Nothing changed."; exit 1 ;; esac
+    fi
+fi
 
 # The backup comes before the first write, not before the registry section:
 # --winetricks writes to the registry itself, from inside the copy step.
