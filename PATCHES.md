@@ -2680,6 +2680,21 @@ This is the recommended branch. What it changes, by subsystem:
   font fallback and locale list (dwrite); time source and scrubbing in the audio renderer and
   the state of the session clock (mf); a division by zero (winealsa). In the devel branch they
   are part of the base
+- **dcomp, wined3d**: a WebView2 view at rest no longer keeps the CPU busy. Chromium does not
+  commit when a view has a new frame, so dcomp looks for one every 16 ms (at the earlier 100 ms
+  every view ran at 10 frames per second, issue 164). Each of these ticks read the window back,
+  hashed it and composed all leaves, only to find out that nothing had changed, and did so for
+  completely covered views as well; a visible view with a hole in its clip was copied to the
+  window every time. wined3d now numbers the finished frames of a swapchain leaf and announces
+  each to the target window, which composes it at once. A tick compares the numbers, the placement
+  and the clip first and ends there if they are the same. A visible view is still composed
+  completely every 100 ms, to notice when the window has lost its content (issue 107). Power BI
+  Desktop 2.158, five large views over each other, with the sample report at rest on 12.0-rc3, in percent
+  of a core: the thread of the window 71 before and 9 now, Xorg 37 and 10, KWin 54 and 11, and
+  the window is pixel-identical. In a WebView2 test window an animation of 3 s left out 4 or 5
+  frames on 12.0-rc3 and 7 on 11.0 before and none now, and 30 of 30 single changes show the right
+  picture as before. Trees with surfaces or composition textures are composed on every tick as before.
+  `WINE_DCOMP_IDLE_GATE=0` turns the check off (issue 830)
 
 ### Windows, surfaces and input (winex11, win32u, wineserver)
 
