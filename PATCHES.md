@@ -2449,7 +2449,11 @@ This is the recommended branch. What it changes, by subsystem:
   3 times before with the timer alone and 90 times with 161 repaints a second, for 6 ms on average,
   and not once now. The additional copy takes 0.15 ms per present at 940x520 (1.26 ms before, 1.41
   now, llvmpipe). The two-target test agrees with Windows 10 in the same 39 of 52 lines as before,
-  the dxgi tests end with the same 66 failures (issue 820)
+  the dxgi tests end with the same 66 failures (issue 820). soothe3 1.1.1 itself, filmed at 60
+  frames per second for 38 s per session without a compositor, has no black frame with build 1664
+  in nine sessions with REAPER for Linux and yabridge (six on Intel, three on NVIDIA with PRIME
+  render offload) and three with REAPER for Windows; build 1625 had 3 to 7 per session with
+  yabridge on the same evening (tested by manub5)
 - **wined3d**: a present of part of a child window with a copy swap effect reaches the screen.
   A Direct3D 9 swapchain with `D3DSWAPEFFECT_COPY` may present a rectangle and leave the rest of
   the window as it is. Wine sends such a present through the GDI blit, because a GL drawable
@@ -5326,7 +5330,10 @@ This is the recommended branch. What it changes, by subsystem:
   added, as measured in 64- and 32-bit code on Windows 10 22H2: no DPI awareness in either program,
   version 5 of the common controls in `rundll32.exe`. `msiexec.exe` stays as it is, Windows reports 6.0.6000 there.
   The silent setup completes in 3 of 3 new prefixes and registers `PaceLicenseDServices` with its
-  failure actions, in 0 of 3 before (issue 821)
+  failure actions, in 0 of 3 before (issue 821). The silent upgrade from 5.7.1 to 6.0.3 completes
+  in 3 of 3 prefixes as well, but waits for a click on a message box that a script of the 5.7.1
+  package opens while it is removed; Wine 12.0-rc3 shows it too when 5.7.1 is removed, Windows was
+  not measured (tested by manub5 with build 1664). An activation made on that build is not tested
 - **sc**: `sc.exe` prints its results on the standard output and has the `config` command.
   An error only went to Wine's debug output before, and scripts search for its text: the
   setup of Avid Cloud Client Services 25.12, which Pro Tools asks for, runs `SC QUERY` for five
