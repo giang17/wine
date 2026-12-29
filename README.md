@@ -34,6 +34,7 @@ driver to the installers, and is in daily use for music production.
 |---|---|---|
 | **DAWs** | Cubase and Nuendo 15, Ableton Live 12, FL Studio 2026, Fender Studio Pro 8 and Pro Tools 2026.11 run (Pro Tools on the 11.0 branch with the ICU libraries of a later Wine) | Cubase 15 stops behind its licence splash; Studio Pro 8 stops with "requires Windows 10 or later"; the main window of Live 12 grows to the maximum height and loses its frame |
 | **Plugin editors** | JUCE 8, VSTGUI and WebView2 editors draw completely: Serum 2, Korg Trinity, EPROM - Memory Rites | Korg Trinity 1.1.4 in REAPER draws its start screen but does not react to clicks; the standalone version of Pianoteq 9.1.2 opens no window |
+| **Web views** | The Sounds browser of FL Studio 2026, a WebView2 page, shows its content | It stays black (unmodified Wine 12.0-rc3, 5 of 5 starts) |
 | **Video** | The video players of Cubase 15, Nuendo 15 (also with 10-bit ProRes) and Fender Studio Pro 8 show their picture | The players of Cubase and Nuendo stay black; the one of Studio Pro turns black when it is closed and opened again |
 | **Installers** | Steinberg's installers, Native Access, Kontakt 8, Softube Central and Waves Central finish | Kontakt 8 aborts with "Setup has failed"; the installer of Native Access loops |
 | **Speed** | A list with icons and texts draws at 278 frames per second; the Serum 2 preset browser scrolls at 60 updates per second | 12 frames per second; 42.8 updates per second (both Wine 11.0) |
