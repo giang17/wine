@@ -2858,9 +2858,13 @@ This is the recommended branch. What it changes, by subsystem:
   now 180 of 180; with the child in a second process 0 of 180 while the host repainted,
   0 of 180 while the top-level moved and 0 of 120 afterwards, now 180, 180 and 120 (Xvfb
   with llvmpipe; on the devel branch with NVIDIA 13 of 180 and 180 of 180 for the first
-  case, 0 and 180, 180, 120 for the second). The pull request names FabFilter Pro-DS in
-  FL Studio, an OpenGL editor in FL Studio's plug-in bridge and the WebView2 panel of
-  iZotope Nectar 4 Voices; these are not installed here and not measured. The opengl32
+  case, 0 and 180, 180, 120 for the second). FabFilter Pro-DS 1.32 in FL Studio 26.2.3 follows
+  its window: after each of ten moves the picture is identical to the one before the first, in
+  three runs each on Intel UHD (Mesa 26.2.4) and on an RTX 3060 with PRIME render offload, with
+  build 1664; `d2d1-dcomp-11.22` without the four commits had 4 of 10 on Intel, and on NVIDIA
+  10 of 10 with the picture behind the window during the move (tested by manub5, giang17/wine
+  issue 58). The pull request also names an OpenGL editor in FL Studio's plug-in bridge and the
+  WebView2 panel of iZotope Nectar 4 Voices; these are not measured. The opengl32
   test of rendering into a window of another process, the time until the GDI output of a
   child of another process shows (0.0 to 0.1 s) and `user32:msg` (28 lines) are the same
   before and after; `user32:win` reports no line it did not report before
