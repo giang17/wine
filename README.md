@@ -43,6 +43,41 @@ driver to the installers, and is in daily use for music production.
 and what it needs, [Graphics performance](#graphics-performance) has the measurements, and
 [PATCHES.md](PATCHES.md) documents each change with its reason.
 
+## Rendering quality
+
+One program draws the same picture with the default settings of Direct2D on each system:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/rendering-shapes-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/rendering-shapes-light.png" width="864" alt="Knobs, an envelope, a filter curve and two bars drawn on Wine 11.0, on this fork and on Windows 10. On Wine 11.0 the edges are jagged, the rings of the knobs and the dashes are missing, the translucent gradient is opaque and the stripes appear once. This fork and Windows 10 look the same.">
+</picture>
+
+Wine 11.0 draws the edges without antialiasing, leaves out the rings of the knobs and the dashes, fills
+the filter curve without its transparency and does not repeat the stripes. Wine 12.0-rc3 draws the
+rings; the rest of its picture is the same as on 11.0. Of the 67,200 pixels, those that differ clearly from
+Windows 10, by more than 64 of 255 in one channel:
+
+| Wine 11.0 | Wine 12.0-rc3 | **This fork** |
+|---|---|---|
+| 6,597 | 5,595 | **243** |
+
+**Text** looks the same as on unmodified Wine in a new prefix. This fork can draw it closer to Windows, with
+subpixel (ClearType) antialiasing and the contrast of DirectWrite, after
+[`wine-font-setup.sh`](scripts/wine-font-setup.sh) has switched that on for the prefix:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/rendering-text-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/rendering-text-light.png" width="864" alt="The same lines of text in Open Sans, light on dark and dark on light, with a magnified part. Wine 11.0 and this fork in a new prefix: identical, greyscale. This fork after wine-font-setup.sh: subpixel antialiasing and heavier light text. Windows 10: the same kind of text with slightly different letter spacing.">
+</picture>
+
+Light text on a dark background then has 98 % of the weight it has on Windows 10 instead of 83 %. Dark
+text gets a little lighter, from 96 % to 93 %, and the spacing of the letters still differs. The script is
+in the source tree, not in the release builds; the
+[font setup guide](documentation/wine-font-setup-guide.md) explains what it changes.
+
+Measured on 29 December 2026 on an NVIDIA RTX 2000 Ada, Windows 10 22H2 with its software renderer. The
+program and all numbers are in [scripts/rendering-quality](scripts/rendering-quality/README.md).
+
 ## Graphics performance
 
 A test program draws the same picture with Direct2D on each build, only with what Wine 11.0 draws
