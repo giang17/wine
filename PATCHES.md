@@ -298,6 +298,10 @@ scripts/wine-font-setup.sh --prefix ~/.wine
 scripts/wine-font-setup.sh --prefix ~/.wine --check   # report only
 ```
 
+Release builds newer than `build-11.0-1693-g68fff8c164` have it as `bin/wine-font-setup.sh`; there it
+uses the Wine next to it instead of the one in `PATH`, and asks before it runs in a prefix that
+another Wine used last.
+
 It locates the fonts through fontconfig (so distribution paths do not matter),
 copies them into the prefix, registers the copies under the Fonts key, writes the
 `FontLink` fallback chain and switches on this branch's text rendering. It is
