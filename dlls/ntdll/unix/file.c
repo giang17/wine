@@ -1734,27 +1734,84 @@ static BOOL is_unix_dir_symlink( const char *unix_name )
 }
 
 
-/* the creation time of a file (by path, or by fd if path is NULL), 0 if unknown: a time
- * set through NtSetInformationFile, else the birth time where the file system records
- * one. struct stat has no birth time on Linux, statx() reports it; without either the
- * creation time falls back to the modification time (see get_file_times), which moves
- * whenever an entry is added to a directory -- unlike on Windows */
-static ULONGLONG get_creation_time( int fd, const char *path, BOOL follow )
-{
-    ULONGLONG time = 0;
-#if defined(__linux__) && defined(STATX_BTIME)
-    struct statx stx;
-#endif
+/* the extended attributes of a file that Wine uses */
+#define FILE_XATTR_REPARSE        0x1
+#define FILE_XATTR_DOS_ATTRIB     0x2
+#define FILE_XATTR_CREATION_TIME  0x4
+#define FILE_XATTR_ALL            0x7
 
-    if ((path ? xattr_get( path, XATTR_CREATION_TIME, &time, sizeof(time) )
-              : xattr_fget( fd, XATTR_CREATION_TIME, &time, sizeof(time) )) == sizeof(time) && time)
-        return time;
-#if defined(__linux__) && defined(STATX_BTIME)
-    if (!(path ? statx( AT_FDCWD, path, follow ? 0 : AT_SYMLINK_NOFOLLOW, STATX_BTIME, &stx )
-               : statx( fd, "", AT_EMPTY_PATH, STATX_BTIME, &stx )) && (stx.stx_mask & STATX_BTIME))
-        return ticks_from_time_t( stx.stx_btime.tv_sec ) + stx.stx_btime.tv_nsec / 100;
+/* which of them a file may have (by path, or by fd if path is NULL). Most files have none,
+ * and a single listxattr() costs less than one attempt to read each of them. */
+static unsigned int get_file_xattrs( int fd, const char *path )
+{
+#if defined(__linux__) && defined(HAVE_SYS_XATTR_H)
+    char names[1024];
+    unsigned int ret = 0;
+    ssize_t size, pos;
+
+    size = path ? listxattr( path, names, sizeof(names) ) : flistxattr( fd, names, sizeof(names) );
+    if (size == -1) return FILE_XATTR_ALL;
+    for (pos = 0; pos < size; pos += strlen( names + pos ) + 1)
+    {
+        if (!strcmp( names + pos, XATTR_REPARSE )) ret |= FILE_XATTR_REPARSE;
+        else if (!strcmp( names + pos, SAMBA_XATTR_DOS_ATTRIB )) ret |= FILE_XATTR_DOS_ATTRIB;
+        else if (!strcmp( names + pos, XATTR_CREATION_TIME )) ret |= FILE_XATTR_CREATION_TIME;
+    }
+    return ret;
+#else
+    return FILE_XATTR_ALL;
 #endif
-    return 0;
+}
+
+
+/* stat() a file by path, or by fd if path is NULL. birth (optional) receives the birth time,
+ * 0 if unknown. struct stat has none on Linux, statx() reports it where the file system
+ * records one; without it the creation time falls back to the modification time (see
+ * get_file_times), which moves whenever an entry is added to a directory -- unlike on Windows */
+static int stat_file( int fd, const char *path, BOOL follow, struct stat *st, ULONGLONG *birth )
+{
+    if (birth) *birth = 0;
+#if defined(__linux__) && defined(STATX_BTIME)
+    if (birth)
+    {
+        int flags = AT_NO_AUTOMOUNT;  /* like stat() */
+        struct statx stx;
+
+        if (!path) flags |= AT_EMPTY_PATH;
+        else if (!follow) flags |= AT_SYMLINK_NOFOLLOW;
+
+        if (!statx( path ? AT_FDCWD : fd, path ? path : "", flags, STATX_BASIC_STATS | STATX_BTIME, &stx ))
+        {
+            if (stx.stx_mask & STATX_BTIME)
+                *birth = ticks_from_time_t( stx.stx_btime.tv_sec ) + stx.stx_btime.tv_nsec / 100;
+            if ((stx.stx_mask & STATX_BASIC_STATS) == STATX_BASIC_STATS)
+            {
+                memset( st, 0, sizeof(*st) );
+                st->st_dev          = makedev( stx.stx_dev_major, stx.stx_dev_minor );
+                st->st_ino          = stx.stx_ino;
+                st->st_mode         = stx.stx_mode;
+                st->st_nlink        = stx.stx_nlink;
+                st->st_uid          = stx.stx_uid;
+                st->st_gid          = stx.stx_gid;
+                st->st_rdev         = makedev( stx.stx_rdev_major, stx.stx_rdev_minor );
+                st->st_size         = stx.stx_size;
+                st->st_blksize      = stx.stx_blksize;
+                st->st_blocks       = stx.stx_blocks;
+                st->st_atim.tv_sec  = stx.stx_atime.tv_sec;
+                st->st_atim.tv_nsec = stx.stx_atime.tv_nsec;
+                st->st_mtim.tv_sec  = stx.stx_mtime.tv_sec;
+                st->st_mtim.tv_nsec = stx.stx_mtime.tv_nsec;
+                st->st_ctim.tv_sec  = stx.stx_ctime.tv_sec;
+                st->st_ctim.tv_nsec = stx.stx_ctime.tv_nsec;
+                return 0;
+            }
+        }
+        /* an old kernel or a sandbox may refuse statx() itself */
+        else if (errno != ENOSYS && errno != EPERM && errno != EINVAL) return -1;
+    }
+#endif
+    if (!path) return fstat( fd, st );
+    return follow ? stat( path, st ) : lstat( path, st );
 }
 
 
@@ -1765,12 +1822,13 @@ static int fd_get_file_info( HANDLE handle, int fd, unsigned int options,
 {
     char buffer[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
     char attr_data[65];
+    unsigned int xattrs;
+    ULONGLONG time;
     int attr_len, ret;
 
     *attr = 0;
-    ret = fstat( fd, st );
+    ret = stat_file( fd, NULL, FALSE, st, birth );
     if (ret == -1) return ret;
-    if (birth) *birth = get_creation_time( fd, NULL, FALSE );
     *attr |= get_file_attributes( st );
     if (reparse_tag) *reparse_tag = 0;
     /* a bound AF_UNIX socket is a reparse point on Windows */
@@ -1800,13 +1858,21 @@ static int fd_get_file_info( HANDLE handle, int fd, unsigned int options,
         free( unix_name );
     }
 
-    attr_len = xattr_fget( fd, XATTR_REPARSE, buffer, sizeof(buffer) );
+    xattrs = get_file_xattrs( fd, NULL );
+
+    /* a creation time set through NtSetInformationFile */
+    if (birth && (xattrs & FILE_XATTR_CREATION_TIME)
+        && xattr_fget( fd, XATTR_CREATION_TIME, &time, sizeof(time) ) == sizeof(time) && time)
+        *birth = time;
+
+    attr_len = (xattrs & FILE_XATTR_REPARSE) ? xattr_fget( fd, XATTR_REPARSE, buffer, sizeof(buffer) ) : -1;
     if (attr_len >= 0 && attr_len >= sizeof(ULONG))
     {
         *attr |= FILE_ATTRIBUTE_REPARSE_POINT;
         if (reparse_tag) memcpy( reparse_tag, buffer, sizeof(ULONG) );
     }
 
+    if (!(xattrs & FILE_XATTR_DOS_ATTRIB)) return ret;
     attr_len = xattr_fget( fd, SAMBA_XATTR_DOS_ATTRIB, attr_data, sizeof(attr_data)-1 );
     if (attr_len != -1)
         *attr |= parse_samba_dos_attrib_data( attr_data, attr_len );
@@ -1907,16 +1973,17 @@ static int get_file_info( const char *path, struct stat *st, ULONG *attr, ULONG 
     size_t len = strlen( path );
     char *parent_path;
     char attr_data[65];
+    unsigned int xattrs;
+    ULONGLONG time;
     int attr_len, ret;
 
     *attr = 0;
-    ret = lstat( path, st );
+    ret = stat_file( -1, path, FALSE, st, birth );
     if (ret == -1) return ret;
-    /* the times are those of the link target when the link is followed below */
-    if (birth) *birth = get_creation_time( -1, path, S_ISLNK( st->st_mode ) );
     if (S_ISLNK( st->st_mode ))
     {
-        ret = stat( path, st );
+        /* all times are those of the link target */
+        ret = stat_file( -1, path, TRUE, st, birth );
         if (ret == -1) return ret;
         /* is a symbolic link and a directory, consider these "reparse points";
          * reported as a Windows symlink, whose reparse data FSCTL_GET_REPARSE_POINT
@@ -1952,20 +2019,29 @@ static int get_file_info( const char *path, struct stat *st, ULONG *attr, ULONG 
     }
     *attr |= get_file_attributes( st );
 
-    attr_len = xattr_get( path, XATTR_REPARSE, buffer, sizeof(buffer) );
+    xattrs = get_file_xattrs( -1, path );
+
+    /* a creation time set through NtSetInformationFile */
+    if (birth && (xattrs & FILE_XATTR_CREATION_TIME)
+        && xattr_get( path, XATTR_CREATION_TIME, &time, sizeof(time) ) == sizeof(time) && time)
+        *birth = time;
+
+    attr_len = (xattrs & FILE_XATTR_REPARSE) ? xattr_get( path, XATTR_REPARSE, buffer, sizeof(buffer) ) : -1;
     if (attr_len >= 0 && attr_len >= sizeof(ULONG))
     {
         *attr |= FILE_ATTRIBUTE_REPARSE_POINT;
         if (reparse_tag) memcpy( reparse_tag, buffer, sizeof(ULONG) );
     }
 
-    attr_len = xattr_get( path, SAMBA_XATTR_DOS_ATTRIB, attr_data, sizeof(attr_data)-1 );
+    attr_len = (xattrs & FILE_XATTR_DOS_ATTRIB) ?
+        xattr_get( path, SAMBA_XATTR_DOS_ATTRIB, attr_data, sizeof(attr_data)-1 ) : -1;
     if (attr_len != -1)
         *attr |= parse_samba_dos_attrib_data( attr_data, attr_len );
     else
     {
         if (is_hidden_file( path ))
             *attr |= FILE_ATTRIBUTE_HIDDEN;
+        if (!(xattrs & FILE_XATTR_DOS_ATTRIB)) return ret;
         if (errno == ENOTSUP) return ret;
 #ifdef ENODATA
         if (errno == ENODATA) return ret;
