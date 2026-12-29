@@ -14828,6 +14828,86 @@ static void test_afunix_path( const char *path )
     winetest_pop_context();
 }
 
+/* Everything behind sockaddr_un is ignored, and the path ends at its null or with the address. */
+static void test_afunix_length(void)
+{
+    static const int lengths[] = { 9, 10, 109, 110, 111, 128, 200, 1000 };
+    struct sockaddr_un addr = { AF_UNIX, "wl.sock" }, name;
+    SOCKET listener, client;
+    char *buffer;
+    int ret, len, i;
+
+    buffer = malloc( 1024 );
+    for (i = 0; i < ARRAY_SIZE(lengths); i++)
+    {
+        winetest_push_context( "len %d", lengths[i] );
+        memset( buffer, 0x41, 1024 );
+        memcpy( buffer, &addr, sizeof(addr) );
+        DeleteFileA( addr.sun_path );
+
+        listener = socket( AF_UNIX, SOCK_STREAM, 0 );
+        ok( listener != INVALID_SOCKET, "socket failed: %u\n", WSAGetLastError() );
+        ret = bind( listener, (struct sockaddr *)buffer, lengths[i] );
+        ok( !ret, "bind failed: %u\n", WSAGetLastError() );
+        memset( &name, 0xcc, sizeof(name) );
+        len = sizeof(name);
+        ret = getsockname( listener, (struct sockaddr *)&name, &len );
+        ok( !ret, "getsockname failed: %u\n", WSAGetLastError() );
+        ok( len == offsetof( struct sockaddr_un, sun_path[8] ), "got length %d\n", len );
+        ok( !strcmp( name.sun_path, addr.sun_path ), "got path %s\n", debugstr_a(name.sun_path) );
+        ret = listen( listener, 1 );
+        ok( !ret, "listen failed: %u\n", WSAGetLastError() );
+
+        client = socket( AF_UNIX, SOCK_STREAM, 0 );
+        ok( client != INVALID_SOCKET, "socket failed: %u\n", WSAGetLastError() );
+        ret = connect( client, (struct sockaddr *)buffer, lengths[i] );
+        ok( !ret, "connect failed: %u\n", WSAGetLastError() );
+        closesocket( client );
+
+        closesocket( listener );
+        DeleteFileA( addr.sun_path );
+        winetest_pop_context();
+    }
+
+    /* a shorter length cuts the path */
+    listener = socket( AF_UNIX, SOCK_STREAM, 0 );
+    ret = bind( listener, (struct sockaddr *)&addr, sizeof(addr) );
+    ok( !ret, "bind failed: %u\n", WSAGetLastError() );
+    ret = listen( listener, 1 );
+    ok( !ret, "listen failed: %u\n", WSAGetLastError() );
+    client = socket( AF_UNIX, SOCK_STREAM, 0 );
+    ret = connect( client, (struct sockaddr *)&addr, 8 );
+    ok( ret == -1 && WSAGetLastError() == WSAECONNREFUSED, "got %d, error %u\n", ret, WSAGetLastError() );
+    closesocket( client );
+    client = socket( AF_UNIX, SOCK_STREAM, 0 );
+    ret = connect( client, (struct sockaddr *)&addr, 2 );
+    ok( ret == -1 && WSAGetLastError() == WSAEINVAL, "got %d, error %u\n", ret, WSAGetLastError() );
+    closesocket( client );
+    client = socket( AF_UNIX, SOCK_STREAM, 0 );
+    ret = connect( client, (struct sockaddr *)&addr, 1 );
+    ok( ret == -1 && WSAGetLastError() == WSAEFAULT, "got %d, error %u\n", ret, WSAGetLastError() );
+    closesocket( client );
+    closesocket( listener );
+    DeleteFileA( addr.sun_path );
+
+    /* a path that fills sun_path needs no null */
+    memset( buffer, 'p', 1024 );
+    ((struct sockaddr_un *)buffer)->sun_family = AF_UNIX;
+    listener = socket( AF_UNIX, SOCK_STREAM, 0 );
+    ret = bind( listener, (struct sockaddr *)buffer, 200 );
+    ok( !ret, "bind failed: %u\n", WSAGetLastError() );
+    len = sizeof(name);
+    ret = getsockname( listener, (struct sockaddr *)&name, &len );
+    ok( !ret, "getsockname failed: %u\n", WSAGetLastError() );
+    ok( len == sizeof(name), "got length %d\n", len );
+    ok( !memcmp( &name, buffer, sizeof(name) ), "got another address\n" );
+    closesocket( listener );
+    buffer[sizeof(name)] = 0;
+    ret = DeleteFileA( buffer + offsetof( struct sockaddr_un, sun_path ));
+    ok( ret, "DeleteFileA failed: %lu\n", GetLastError() );
+    free( buffer );
+}
+
 static void test_afunix(void)
 {
     SOCKET listener, client, server = 0;
@@ -15092,6 +15172,7 @@ START_TEST( sock )
     test_send_buffering();
     test_valid_handle();
     test_afunix();
+    test_afunix_length();
 
     /* There is apparently an obscure interaction between this test and
      * test_WSAGetOverlappedResult().

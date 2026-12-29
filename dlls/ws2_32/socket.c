@@ -267,7 +267,7 @@ const char *debugstr_sockaddr( const struct sockaddr *a )
     }
     case AF_UNIX:
     {
-        return wine_dbg_sprintf("{ family AF_UNIX, path %s }",
+        return wine_dbg_sprintf("{ family AF_UNIX, path %.108s }",
                                 ((const SOCKADDR_UN *)a)->sun_path);
     }
     default:
@@ -1158,6 +1158,30 @@ static int WINAPI WS2_WSARecvMsg( SOCKET s, LPWSAMSG msg, LPDWORD lpNumberOfByte
 }
 
 
+/* Copy an AF_UNIX address the way Windows reads it: whatever is behind sockaddr_un is ignored,
+ * and the path ends at its null or, without one, at the end of the address. */
+static void copy_unix_sockaddr( struct sockaddr_un *sun, const struct sockaddr *addr, int len )
+{
+    memset( sun, 0, sizeof(*sun) );
+    memcpy( sun, addr, min( len, (int)sizeof(*sun) ));
+}
+
+/* Unix file name for the path of an AF_UNIX address, to be freed by the caller */
+static char *get_sockaddr_unix_path( const struct sockaddr_un *sun )
+{
+    char path[sizeof(sun->sun_path) + 1];
+    WCHAR *pathW;
+    char *ret;
+
+    memcpy( path, sun->sun_path, sizeof(sun->sun_path) );
+    path[sizeof(sun->sun_path)] = 0;
+    if (!(pathW = strdupAtoW( path ))) return NULL;
+    ret = wine_get_unix_file_name( pathW );
+    free( pathW );
+    return ret;
+}
+
+
 /***********************************************************************
  *      bind   (ws2_32.2)
  */
@@ -1168,8 +1192,7 @@ int WINAPI bind( SOCKET s, const struct sockaddr *addr, int len )
     IO_STATUS_BLOCK io;
     HANDLE sync_event;
     NTSTATUS status;
-
-    const int bind_len = len;
+    struct sockaddr_un sun;
     char *unix_path = NULL;
     int unix_varargs_size = 0;
 
@@ -1239,26 +1262,17 @@ int WINAPI bind( SOCKET s, const struct sockaddr *addr, int len )
 
     if (!(sync_event = get_sync_event())) return -1;
 
-    if (addr->sa_family == AF_UNIX && *addr->sa_data)
+    if (addr->sa_family == AF_UNIX)
     {
-        struct sockaddr_un sun = { 0 };
-        WCHAR *sun_pathW;
-        memcpy(&sun, addr, len);
-        if (strlen( sun.sun_path ))
+        copy_unix_sockaddr( &sun, addr, len );
+        len = min( len, (int)sizeof(sun) );
+        addr = (const struct sockaddr *)&sun;
+        if (sun.sun_path[0])
         {
-            sun_pathW = strdupAtoW( sun.sun_path );
-            unix_path = wine_get_unix_file_name( sun_pathW );
-            free( sun_pathW );
-            if (!unix_path)
-                return SOCKET_ERROR;
+            if (!(unix_path = get_sockaddr_unix_path( &sun ))) return SOCKET_ERROR;
+            unix_varargs_size = strlen( unix_path );
+            len = sizeof(sun);
         }
-        else
-        {
-            unix_path = malloc(1);
-            *unix_path = '\0';
-        }
-        len = sizeof(sun);
-        unix_varargs_size = strlen( unix_path );
     }
 
     params = malloc( sizeof(int) + len + unix_varargs_size );
@@ -1267,13 +1281,12 @@ int WINAPI bind( SOCKET s, const struct sockaddr *addr, int len )
     {
         free( params );
         free( ret_addr );
+        free( unix_path );
         SetLastError( WSAENOBUFS );
         return -1;
     }
     params->unknown = 0;
-    if (addr->sa_family == AF_UNIX)
-        memset( &params->addr, 0, len );
-    memcpy( &params->addr, addr, bind_len );
+    memcpy( &params->addr, addr, len );
     if (unix_path)
         memcpy( (char *)&params->addr + len, unix_path, unix_varargs_size );
 
@@ -1331,7 +1344,7 @@ int WINAPI connect( SOCKET s, const struct sockaddr *addr, int len )
     IO_STATUS_BLOCK io;
     HANDLE sync_event;
     NTSTATUS status;
-
+    struct sockaddr_un sun;
     char *unix_path = NULL;
     int unix_varargs_size = 0;
 
@@ -1339,22 +1352,31 @@ int WINAPI connect( SOCKET s, const struct sockaddr *addr, int len )
 
     if (!(sync_event = get_sync_event())) return -1;
 
-    if (addr->sa_family == AF_UNIX && *addr->sa_data)
+    if (addr->sa_family == AF_UNIX)
     {
-        WCHAR *sun_pathW = strdupAtoW(addr->sa_data);
-        unix_path = wine_get_unix_file_name(sun_pathW);
-        free(sun_pathW);
-        if (!unix_path)
+        if (len < offsetof(struct sockaddr_un, sun_path))
         {
-            /* the directory of the path does not exist; Windows fails with WSAENETDOWN */
-            SetLastError(WSAENETDOWN);
-            return SOCKET_ERROR;
+            SetLastError( WSAEFAULT );
+            return -1;
         }
-        unix_varargs_size = strlen(unix_path);
+        copy_unix_sockaddr( &sun, addr, len );
+        len = sizeof(sun);
+        addr = (const struct sockaddr *)&sun;
+        if (sun.sun_path[0])
+        {
+            if (!(unix_path = get_sockaddr_unix_path( &sun )))
+            {
+                /* the directory of the path does not exist; Windows fails with WSAENETDOWN */
+                SetLastError( WSAENETDOWN );
+                return SOCKET_ERROR;
+            }
+            unix_varargs_size = strlen( unix_path );
+        }
     }
 
     if (!(params = malloc( sizeof(*params) + len + unix_varargs_size )))
     {
+        free( unix_path );
         SetLastError( ERROR_NOT_ENOUGH_MEMORY );
         return -1;
     }
@@ -1401,6 +1423,7 @@ static BOOL WINAPI WS2_ConnectEx( SOCKET s, const struct sockaddr *name, int nam
                                   void *send_buffer, DWORD send_len, DWORD *ret_len, OVERLAPPED *overlapped )
 {
     struct afd_connect_params *params;
+    struct sockaddr_un sun;
     void *cvalue = NULL;
     char *unix_path = NULL;
     int unix_varargs_size = 0;
@@ -1415,24 +1438,28 @@ static BOOL WINAPI WS2_ConnectEx( SOCKET s, const struct sockaddr *name, int nam
         return FALSE;
     }
 
-    if (name->sa_family == AF_UNIX && *name->sa_data)
+    if (name->sa_family == AF_UNIX)
     {
-        WCHAR *sun_pathW;
-
-        /* The server expects the translated Unix path appended to the address,
-         * which leaves no room for connect data on AF_UNIX sockets. */
-        if (send_len)
+        if (namelen < offsetof(struct sockaddr_un, sun_path))
         {
-            SetLastError( WSAEOPNOTSUPP );
+            SetLastError( WSAEFAULT );
             return FALSE;
         }
-
-        sun_pathW = strdupAtoW( name->sa_data );
-        unix_path = wine_get_unix_file_name( sun_pathW );
-        free( sun_pathW );
-        if (!unix_path)
-            return FALSE;
-        unix_varargs_size = strlen( unix_path );
+        copy_unix_sockaddr( &sun, name, namelen );
+        namelen = sizeof(sun);
+        name = (const struct sockaddr *)&sun;
+        if (sun.sun_path[0])
+        {
+            /* The server expects the translated Unix path appended to the address,
+             * which leaves no room for connect data on AF_UNIX sockets. */
+            if (send_len)
+            {
+                SetLastError( WSAEOPNOTSUPP );
+                return FALSE;
+            }
+            if (!(unix_path = get_sockaddr_unix_path( &sun ))) return FALSE;
+            unix_varargs_size = strlen( unix_path );
+        }
     }
 
     if (!((ULONG_PTR)overlapped->hEvent & 1)) cvalue = overlapped;
