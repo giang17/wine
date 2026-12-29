@@ -78,19 +78,6 @@ under [Fonts and text](#fonts-and-text).
 Measured on 29 December 2026 on an NVIDIA RTX 2000 Ada, Windows 10 22H2 with its software renderer. The
 program and all numbers are in [scripts/rendering-quality](scripts/rendering-quality/README.md).
 
-**In a program:** the fruit on the About page of FL Studio 2026 is a translucent window of its own that FL Studio
-redraws about 60 times a second. While the settings window is dragged:
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/rendering-flstudio-dark.png">
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/rendering-flstudio-light.png" width="864" alt="The orange fruit of FL Studio's About page while its window is dragged. Unmodified Wine 12.0-rc3: the left leaf and the stem are cut off along a jagged edge, and pieces of an earlier picture stand beside the fruit. This fork: the whole fruit with its soft shadow.">
-</picture>
-
-Unmodified Wine 12.0-rc3 shows rests of earlier pictures beside the fruit in 79 and 50 of 720 frames (two runs of
-12 seconds), this fork in 0 of 1,416 on the 11.0 branch and in 1, 2 and 1 of 720 on the rolling branch. At rest there is
-no difference. FL Studio 2026 does not start on unmodified Wine 11.0. Measured with software rendering and KWin on
-X11; FL Studio is Image-Line's trial version, the fruit is Image-Line's artwork.
-
 ## Graphics performance
 
 A test program draws the same picture with Direct2D on each build, only with what Wine 11.0 draws
