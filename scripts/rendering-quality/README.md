@@ -44,3 +44,21 @@ Weight of the text, that is the sum of the differences in brightness to the back
 | Windows 10 | 100 % | 100 % | 6,219 |
 
 On Wine 11.0 and 12.0-rc3 `FontSmoothingType` 2 does not change the picture.
+
+## The fruit of FL Studio
+
+FL Studio 2026 (26.1.4, trial) with Settings > About open, in copies of one prefix, on Xvfb (llvmpipe) with `kwin_x11`. The
+settings window is dragged by its title bar, six times 400 pixels to the right and back, and the screen is captured 60 times a
+second for 12 seconds. Left of the settings window lies the main window, which stands still. There each frame is
+compared with the still picture: the fruit and its shadow are one connected patch of changed pixels, and a patch of 30 pixels
+or more that is not connected with it counts as a rest of an earlier picture. Rests over the settings window are not counted.
+
+| | frames with rests |
+|---|---|
+| Wine 12.0-rc3 | 79 of 720, 50 of 720 |
+| this fork, `d2d1-dcomp-11.0` | 0 of 720, 0 of 696 |
+| this fork, `d2d1-dcomp-12.0-rc3` | 1 of 720, 2 of 720, 1 of 720 |
+
+At rest, at rest while another window draws 60 times a second, and in ten changes between two tabs, no frame showed an
+incomplete fruit on Wine 12.0-rc3 and on `d2d1-dcomp-12.0-rc3`. The fruit swings while the window is dragged; that is FL
+Studio's own animation. FL Studio 2026 stops on unmodified Wine 11.0 at its signature check, which Wine 11.21 corrected.
