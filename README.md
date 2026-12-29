@@ -1,6 +1,6 @@
-<p>
+<h1>
   <a href="#graphics-performance"><img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/wine-overview.png" width="100%" alt="Wine with DirectComposition and Direct2D. Windows DAWs and plugins on Linux. Compared with unmodified Wine 11.0: Direct2D draws a list with icons and texts at 278 instead of 12 frames per second, scrolling in Serum 2 takes 77% less CPU time per update, a process with user32 starts and exits in 13 instead of 60 ms."></a>
-</p>
+</h1>
 
 <p>
   <a href="#which-branch"><img alt="Base: Wine 11.0 stable" src="https://img.shields.io/badge/base-Wine%2011.0%20stable-blue"></a>
@@ -13,6 +13,7 @@
 </p>
 
 <p>
+  <a href="#install">Install</a> |
   <a href="https://github.com/giang17/wine/releases">Releases</a> |
   <a href="PATCHES.md">PATCHES.md</a> |
   <a href="UPSTREAM.md">UPSTREAM.md</a> |
@@ -23,10 +24,11 @@
 ## What this fork makes possible
 
 Current Windows audio software draws its windows with **DirectComposition**, **Direct2D**,
-**DirectWrite** and **DXGI**. Stock Wine implements little of that stack, so windows open
-black, flicker or lose their artwork, or the application stops before its first window. This
-fork implements the stack, fixes the Wine code around it from the X11 driver to the
-installers, and is in daily use for music production.
+**DirectWrite** and **DXGI**. Unmodified Wine does not implement DirectComposition, and its
+Direct2D lacks functions this software calls, so windows open black, flicker or lose their
+artwork, or the application stops before its first window. This fork implements
+DirectComposition, fills gaps in the other three, fixes the Wine code around them from the X11
+driver to the installers, and is in daily use for music production.
 
 | | With this fork | Without its fixes |
 |---|---|---|
@@ -34,7 +36,7 @@ installers, and is in daily use for music production.
 | **Plugin editors** | JUCE 8, VSTGUI and WebView2 editors draw completely: Serum 2, Korg Trinity, EPROM - Memory Rites | Korg Trinity 1.1.4 in REAPER draws its start screen but does not react to clicks; the standalone version of Pianoteq 9.1.2 opens no window |
 | **Video** | The video players of Cubase 15, Nuendo 15 (also with 10-bit ProRes) and Fender Studio Pro 8 show their picture | The players of Cubase and Nuendo stay black; the one of Studio Pro turns black when it is closed and opened again |
 | **Installers** | Steinberg's installers, Native Access, Kontakt 8, Softube Central and Waves Central finish | Kontakt 8 aborts with "Setup has failed"; the installer of Native Access loops |
-| **Speed** | 974 frames per second with 148 texts; the Serum 2 preset browser scrolls at 60 updates per second | 8 frames per second; 42.8 updates per second (both Wine 11.0) |
+| **Speed** | A list with icons and texts draws at 278 frames per second; the Serum 2 preset browser scrolls at 60 updates per second | 12 frames per second; 42.8 updates per second (both Wine 11.0) |
 | **Beyond audio** | vatSys, NinjaTrader 8 with live charts and chat and, on the rolling branch, Power BI Desktop from importing data to publishing a report | The vatSys map has no text and no symbols; NinjaTrader cannot log on to its data servers and its chat stays grey; Power BI Desktop stops at start-up |
 
 [Tested Applications](PATCHES.md#tested-applications) lists every application with its version
@@ -63,6 +65,11 @@ software rendering). The window is 1190x740.
 
 </details>
 
+These numbers are for an `ID2D1DeviceContext` on a flip-model swap chain. With an
+`ID2D1HwndRenderTarget` this fork draws the four scenes at 132 to 445 frames per second, Wine
+11.0 at 8 to 50. The texts repeat, as in a list that is scrolled back and forth, so this fork
+gains from the text layouts it keeps.
+
 **Where the difference comes from.** For every shape and every run of text, Wine 11.0 creates new
 buffers and swaps the whole Direct3D state in and out, for text it creates a texture as well; the
 code of 12.0-rc3 still does. This fork swaps the state once per frame, writes into mapped buffers
@@ -89,6 +96,11 @@ The preset browser of Serum 2 (demo 2.1.4, VST3 in REAPER 7.86), scrolled with t
 | **This fork** | **30.0** | **60.0** | **64.0** | **11 ms** |
 
 </details>
+
+On Wine 11.0 Serum 2 switches DirectComposition off in its own settings, on this fork it does not;
+the table uses these defaults. With the setting switched on, Wine 11.0 reaches 49.0 updates per
+second at 60 notches and needs 38 ms for each. The CPU time is that of REAPER, without the
+wineserver and the X server.
 
 Here Wine 11.0 does less work: it leaves out arcs and stroke styles. The April build draws them but
 predates the performance fixes. DirectComposition in this fork presents at most about 66 times a
@@ -225,11 +237,9 @@ check a download is described under [Verifying this fork](#verifying-this-fork).
 
 ### ASIO driver (WineASIO)
 
-Release builds newer than `build-11.0-1595-gfeb8e00d20` include
-[WineASIO](https://github.com/giang17/wineasio), an ASIO driver that connects Windows audio
-programs to JACK; those newer than `build-11.0-1610-gab789f48aa` have version 1.6.7 with its
-settings panel. One command registers the driver in a Wine prefix that exists already, for 64-bit
-and 32-bit programs:
+The current release builds include [WineASIO](https://github.com/giang17/wineasio) 1.6.7, an ASIO
+driver that connects Windows audio programs to JACK, with its settings panel. One command
+registers the driver in a Wine prefix that exists already, for 64-bit and 32-bit programs:
 
 ```bash
 /opt/wine-d2d1-dcomp-<version>/bin/wineasio-register --prefix ~/.wine-d2d1
@@ -302,14 +312,15 @@ compilers: 32-bit hosts and plugins load `d2d1`, `dcomp` and `dxgi` directly.
 ## Before the first run
 
 - **`wine.inf` belongs to the install.** It carries the fork's registry defaults, among them
-  the `HideWineVersion` entries that keep JUCE 8.0.13+ plugins on Direct2D instead of their
-  GDI fallback. `make install` and the release builds include it; DLLs copied by hand
+  the [`HideWineVersion` entries](PATCHES.md#note-juce-8013-and-the-hidden-wine_get_version-export)
+  that keep JUCE 8.0.13+ plugins on Direct2D instead of their GDI fallback. `make install` and the release builds include it; DLLs copied by hand
   without it fail silently.
 - **Leave DXVK out of the prefix.** It replaces `dxgi.dll` and `d3d11.dll`, where the fork's
-  composition swapchains live. [PATCHES.md](PATCHES.md) describes the per-application switch
-  for a machine that needs DXVK elsewhere.
-- **On Wayland, keep Wine on Xwayland,** the default while `DISPLAY` is set. The fork's
-  display-driver changes are in `winex11.drv`; `winewayland.drv` is unmodified.
+  composition swapchains live. [PATCHES.md, DXVK](PATCHES.md#dxvk) describes the
+  per-application switch for a machine that needs DXVK elsewhere.
+- **On Wayland, keep Wine on Xwayland,** the default while `DISPLAY` is set. Most of the
+  fork's display-driver changes are in `winex11.drv` and have no effect with `winewayland.drv`,
+  which has a few of its own, among them for minimized and owned windows and fractional scaling.
 
 Step-by-step setups: [Steinberg Cubase 15, Nuendo 15 and Dorico 6](documentation/steinberg-setup-guide.md)
 and the [fonts a prefix needs for plugin GUIs](documentation/wine-font-setup-guide.md).
@@ -368,7 +379,8 @@ The applications tested on this fork, with what each one needs:
 Open an [issue](https://github.com/giang17/wine/issues) with the application and plugin
 framework, the output of `wine --version`, and whether Wine came from a release build, a
 package or an own build. A plugin GUI that stays black or looks like GDI is most often a
-host without its `HideWineVersion` entry; [PATCHES.md](PATCHES.md) explains the switch.
+host without its `HideWineVersion` entry; [PATCHES.md](PATCHES.md#note-juce-8013-and-the-hidden-wine_get_version-export)
+explains the switch.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says which problems belong here and which to WineHQ,
 what a useful report contains, and what a pull request needs. Security issues are reported
@@ -377,8 +389,8 @@ privately, as described in [SECURITY.md](SECURITY.md).
 ## Supporting this fork
 
 This is a single-maintainer project, maintained alongside other work. Since March 2026 it
-has grown to more than 1,200 commits of its own on top of Wine 11.0, each change documented
-with its reason and measurements in [PATCHES.md](PATCHES.md), and the whole stack is rebased
+has grown to more than 1,600 commits on top of Wine 11.0, backports included. The changes are
+documented with their reasons in [PATCHES.md](PATCHES.md), and the whole stack is rebased
 onto every WineHQ devel tag. Issues are answered as time allows.
 
 If the fork works for you, a star on this repository helps: it shows how many people use the
@@ -402,6 +414,11 @@ fixes and their state upstream. Upstream's own README is kept as [README.wine](R
 
 - Subpixel text rendering: Cade ([@shibco](https://github.com/shibco)),
   `shibco/ableton-linux` pull request 155, reviewed there by @ClickSentinel
+- Layered child windows, windows of other processes that move with their parent, and the cache
+  for hook chains: [@Kuenec](https://github.com/Kuenec),
+  [pull request 36](https://github.com/giang17/wine/pull/36)
+- Adaptive spin lock and more wait queues in `ntdll`: Marc-Aurel Zent, upstream
+  [merge request 10829](https://gitlab.winehq.org/wine/wine/-/merge_requests/10829)
 - `--enable-archs` packaging form for Bottles: @jibeape
 
 ## License
