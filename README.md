@@ -71,9 +71,8 @@ subpixel (ClearType) antialiasing and the contrast of DirectWrite, after
 </picture>
 
 Light text on a dark background then has 98 % of the weight it has on Windows 10 instead of 83 %. Dark
-text gets a little lighter, from 96 % to 93 %, and the spacing of the letters still differs. The script is
-in the source tree, not in the release builds; the
-[font setup guide](documentation/wine-font-setup-guide.md) explains what it changes.
+text gets a little lighter, from 96 % to 93 %, and the spacing of the letters still differs. How to run it is
+under [Fonts and text](#fonts-and-text).
 
 Measured on 29 December 2026 on an NVIDIA RTX 2000 Ada, Windows 10 22H2 with its software renderer. The
 program and all numbers are in [scripts/rendering-quality](scripts/rendering-quality/README.md).
@@ -267,8 +266,25 @@ sudo pacman -S --needed wine alsa-lib libpulse gst-plugins-base-libs \
 ```
 
 Release builds have no FFmpeg support, so media decoding goes through GStreamer. They
-contain Wine and WineASIO only: no applications, plugins or installers. How to
+contain Wine, WineASIO and the font setup script: no applications, plugins or installers. How to
 check a download is described under [Verifying this fork](#verifying-this-fork).
+
+### Fonts and text
+
+`wine-font-setup.sh` copies the fonts plugin GUIs expect from the system into a Wine prefix that
+exists already, and switches on the text settings shown under [Rendering quality](#rendering-quality):
+
+```bash
+/opt/wine-d2d1-dcomp-<version>/bin/wine-font-setup.sh --prefix ~/.wine-d2d1
+```
+
+- Release builds newer than `build-11.0-1693-g68fff8c164` have it in `bin/`. With an older one, or a
+  build from source, run [`scripts/wine-font-setup.sh`](scripts/wine-font-setup.sh) and name the Wine
+  of the prefix: `--wine <directory>/bin/wine`.
+- It needs fontconfig, DejaVu Sans and Noto Sans Symbols2; without them it stops and names the packages.
+- Run it once per prefix, without `sudo`. `--check` only reports. It saves the registry files first.
+- Programs that need Segoe UI, such as Cubase 15, need `--segoe-from` with a directory of Windows
+  fonts. The [font setup guide](documentation/wine-font-setup-guide.md) explains each step.
 
 ### ASIO driver (WineASIO)
 

@@ -15,6 +15,9 @@ scripts/wine-font-setup.sh --prefix ~/.wine --check
 scripts/wine-font-setup.sh --prefix ~/.wine --segoe-from /path/to/Windows/Fonts
 ```
 
+Release builds newer than `build-11.0-1693-g68fff8c164` have the script in `bin/`, where it uses the
+Wine next to it. In the source tree it uses the `wine` of `PATH`; name another one with `--wine`.
+
 The last form also installs Segoe UI, and Malgun Gothic for FL Studio's flat sign,
 from a copy you provide (section 2b).
 
