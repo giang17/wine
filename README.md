@@ -35,7 +35,7 @@ installers, and is in daily use for music production.
 | **Video** | The video players of Cubase 15, Nuendo 15 (also with 10-bit ProRes) and Fender Studio Pro 8 show their picture | The players of Cubase and Nuendo stay black; the one of Studio Pro turns black when it is closed and opened again |
 | **Installers** | Steinberg's installers, Native Access, Kontakt 8, Softube Central and Waves Central finish | Kontakt 8 aborts with "Setup has failed"; the installer of Native Access loops |
 | **Speed** | 974 frames per second with 148 texts; the Serum 2 preset browser scrolls at 60 updates per second | 8 frames per second; 42.8 updates per second (both Wine 11.0) |
-| **Beyond audio** | vatSys, NinjaTrader and, on the rolling branch, Power BI Desktop | The vatSys map has no text and no symbols |
+| **Beyond audio** | vatSys, NinjaTrader 8 with live charts and chat and, on the rolling branch, Power BI Desktop from importing data to publishing a report | The vatSys map has no text and no symbols; NinjaTrader cannot log on to its data servers and its chat stays grey; Power BI Desktop stops at start-up |
 
 [Tested Applications](PATCHES.md#tested-applications) lists every application with its version
 and what it needs, [Graphics performance](#graphics-performance) has the measurements, and
