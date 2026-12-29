@@ -1,6 +1,8 @@
-<h1 align="center">Wine with DirectComposition and Direct2D</h1>
+<p>
+  <a href="#graphics-performance"><img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/wine-overview.png" width="100%" alt="Wine with DirectComposition and Direct2D. Windows DAWs and plugins on Linux. Compared with unmodified Wine 11.0: Direct2D draws a list with icons and texts at 278 instead of 12 frames per second, scrolling in Serum 2 takes 77% less CPU time per update, a process with user32 starts and exits in 13 instead of 60 ms."></a>
+</p>
 
-<p align="center">
+<p>
   <a href="#which-branch"><img alt="Base: Wine 11.0 stable" src="https://img.shields.io/badge/base-Wine%2011.0%20stable-blue"></a>
   <a href="#which-branch"><img alt="Rolling: newest devel tag" src="https://img.shields.io/badge/rolling-newest%20devel%20tag-blue"></a>
   <a href="PATCHES.md"><img alt="Modified modules: 100+" src="https://img.shields.io/badge/modified%20modules-100%2B-informational"></a>
@@ -10,7 +12,7 @@
   <a href="https://github.com/giang17/wine/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/giang17/wine?style=flat&label=stars"></a>
 </p>
 
-<p align="center">
+<p>
   <a href="https://github.com/giang17/wine/releases">Releases</a> |
   <a href="PATCHES.md">PATCHES.md</a> |
   <a href="UPSTREAM.md">UPSTREAM.md</a> |
