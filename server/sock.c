@@ -2830,7 +2830,7 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
                 else
                     base_name = unix_path;
 
-                if (strlen( base_name ) >= sizeof(unix_addr.un.sun_path))
+                if (strlen( base_name ) > sizeof(unix_addr.un.sun_path))
                 {
                     free( unix_path );
                     set_win32_error( WSAEINVAL );
@@ -3233,7 +3233,7 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
                 else
                     base_name = unix_path;
 
-                if (strlen( base_name ) >= sizeof(unix_addr.un.sun_path))
+                if (strlen( base_name ) > sizeof(unix_addr.un.sun_path))
                 {
                     free( unix_path );
                     set_win32_error( WSAEINVAL );
@@ -3395,8 +3395,10 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
 
         if (sock->family == WS_AF_UNIX)
         {
+            /* a path that fills sun_path has no terminating null */
             if (*sock->addr.un.sun_path)
-                set_reply_data( &sock->addr, sizeof(sock->addr.un.sun_family) + strlen(sock->addr.un.sun_path) + 1 );
+                set_reply_data( &sock->addr, min( sizeof(sock->addr.un), sizeof(sock->addr.un.sun_family) +
+                                strnlen( sock->addr.un.sun_path, sizeof(sock->addr.un.sun_path) ) + 1 ));
             else
                 set_reply_data( &sock->addr, sizeof(sock->addr.un) );
         }
