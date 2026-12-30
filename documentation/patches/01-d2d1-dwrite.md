@@ -1354,3 +1354,12 @@ each. *Above* and *below* refer to this file.
   (`WINE_D2D_FILL_GROUPS=0` and `WINE_D2D_FILL_FAN=0`; which shortcut a path takes depends on
   its number of figures). wine-stable 11.0 has the error too. No application is known that shows
   it. New test `test_fill_hollow_figures()`, which passes on Windows 10 (issue 837)
+- **d2d1**: a figure of two curves that stands apart no longer spoils the curves of the whole
+  path. Such a figure has two vertices, and the triangulation stored none for fewer than three.
+  In a path of 16 or more figures, which is closed by the groups of figures that lie apart, the
+  corners of its curve triangles were then missing, and the antialiasing gave up the seams
+  between curves and faces for every figure of the path. Of 100 random paths of up to 36 figures
+  with curves, 16 had more than 20 pixels off by more than 64 of 255 from the computed coverage;
+  now 1 has, as with `WINE_D2D_FILL_GROUPS=0`. The error came with the closing by groups on
+  16.11.2026. No application is known that shows it. New test `test_fill_two_curve_figure()`,
+  which passes on Windows 10 (issue 840)
