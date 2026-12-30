@@ -20465,6 +20465,177 @@ static void test_geometry_realization_transforms(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static LONG fill_symbol_run;
+
+static void build_fill_symbol(ID2D1Factory *factory, float apex, ID2D1PathGeometry **path)
+{
+    ID2D1GeometrySink *sink;
+    D2D1_POINT_2F point;
+    /* A unique offset per test run: the content cache is shared process-wide, so
+     * a shape no other run has used keeps its first draw a miss and its second the
+     * first store, whatever earlier tests left in the cache. Within a run the same
+     * apex rebuilds the identical shape. */
+    const float uniq = fill_symbol_run * 0.001f;
+    HRESULT hr;
+
+    hr = ID2D1Factory_CreatePathGeometry(factory, path);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(*path, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    /* A small symbol with a straight edge and a curve and a sliver thinner than a
+     * pixel: the antialiasing of a part that thin is placed on the pixel grid, so
+     * the mesh changes with a translation by a fraction of a pixel. apex moves the
+     * triangle to make a second, different shape. */
+    set_point(&point, 0.0f, -12.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    line_to(sink, apex + uniq, 7.0f);
+    quadratic_to(sink, 0.0f, 2.0f, -9.0f, 7.0f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    set_point(&point, 20.0f, -12.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    line_to(sink, 20.6f, 8.0f);
+    line_to(sink, 19.8f, 8.0f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+}
+
+static void draw_fill_wic(ID2D1RenderTarget *rt, IWICBitmap *bmp, ID2D1Geometry *g,
+        ID2D1Brush *brush, const D2D1_MATRIX_3X2_F *m, DWORD *out)
+{
+    WICRect rc = {0, 0, 256, 256};
+    IWICBitmapLock *lock;
+    UINT size = 0, stride = 0;
+    BYTE *data = NULL;
+    int y;
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    ID2D1RenderTarget_Clear(rt, NULL);
+    ID2D1RenderTarget_SetTransform(rt, m);
+    ID2D1RenderTarget_FillGeometry(rt, g, brush, NULL);
+    ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    IWICBitmap_Lock(bmp, &rc, WICBitmapLockRead, &lock);
+    IWICBitmapLock_GetDataPointer(lock, &size, &data);
+    IWICBitmapLock_GetStride(lock, &stride);
+    for (y = 0; y < 256; ++y) memcpy(out + y * 256, data + y * stride, 256 * sizeof(DWORD));
+    IWICBitmapLock_Release(lock);
+}
+
+/* Ordinary fills keep their meshes by content. A cache hit must draw exactly
+ * what a draw without a hit draws. The reference images are taken on the first
+ * draw of each shape and place, while the cache is still empty and cannot hit
+ * (a fresh context would not help: the content cache is shared process-wide).
+ * After warming, a hit that reuses the mesh of another place or another shape
+ * differs from its reference. A freed geometry's address is reused by the next
+ * one, so an address key would also draw the wrong shape. */
+static void test_fill_mesh_cache(BOOL d3d11)
+{
+    static const D2D1_COLOR_F black = {0.0f, 0.0f, 0.0f, 1.0f};
+    static const size_t data_size = 256 * 256 * sizeof(DWORD);
+    DWORD *ref_a1, *ref_a2, *ref_b1, *hit_a1, *hit_a2, *hit_b1, *c1;
+    ID2D1PathGeometry *a, *b, *a2;
+    IWICImagingFactory *wic;
+    IWICBitmap *bmp;
+    ID2D1Factory *factory;
+    ID2D1RenderTarget *rt;
+    ID2D1SolidColorBrush *brush;
+    D2D1_RENDER_TARGET_PROPERTIES desc;
+    D2D1_MATRIX_3X2_F t1, t2;
+    int w;
+
+    /* A WIC target of its own size: the content key includes the target size,
+     * so these draws cannot hit a mesh another test left in the shared cache,
+     * and the first draw of each shape builds the reference without a hit. */
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    InterlockedIncrement(&fill_symbol_run);
+    CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IWICImagingFactory, (void **)&wic);
+    IWICImagingFactory_CreateBitmap(wic, 256, 256, &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapCacheOnLoad, &bmp);
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL, (void **)&factory);
+    memset(&desc, 0, sizeof(desc));
+    desc.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    desc.dpiX = desc.dpiY = 96.0f;
+    ID2D1Factory_CreateWicBitmapRenderTarget(factory, bmp, &desc, &rt);
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &black, NULL, &brush);
+
+    ref_a1 = malloc(data_size);
+    ref_a2 = malloc(data_size);
+    ref_b1 = malloc(data_size);
+    hit_a1 = malloc(data_size);
+    hit_a2 = malloc(data_size);
+    hit_b1 = malloc(data_size);
+    c1 = malloc(data_size);
+
+    set_matrix_identity(&t1);
+    t1._31 = 100.3f;
+    t1._32 = 80.6f;
+    t2 = t1;
+    t2._31 += 0.5f; /* a fraction of a pixel places the sliver differently */
+
+    build_fill_symbol(factory, 9.0f, &a);
+    build_fill_symbol(factory, 14.0f, &b);
+
+    /* References: first draws of these shapes at this size, so each builds. */
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a, (ID2D1Brush *)brush, &t1, ref_a1);
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a, (ID2D1Brush *)brush, &t2, ref_a2);
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)b, (ID2D1Brush *)brush, &t1, ref_b1);
+    ok(memcmp(ref_a1, ref_a2, data_size), "The translation has no effect.\n");
+    ok(memcmp(ref_a1, ref_b1, data_size), "The two shapes do not differ.\n");
+
+    /* Warm the cache until a mesh is kept: repeat each draw so the second
+     * occurrence lands even while other threads churn the shared seen table.
+     * t2 is warmed first so a key without the translation keeps the mesh of t2
+     * and then reuses it at t1. */
+    for (w = 0; w < 24; ++w)
+        draw_fill_wic(rt, bmp, (ID2D1Geometry *)a, (ID2D1Brush *)brush, &t2, hit_a2);
+    for (w = 0; w < 24; ++w)
+        draw_fill_wic(rt, bmp, (ID2D1Geometry *)a, (ID2D1Brush *)brush, &t1, hit_a1);
+    for (w = 0; w < 24; ++w)
+        draw_fill_wic(rt, bmp, (ID2D1Geometry *)b, (ID2D1Brush *)brush, &t1, hit_b1);
+
+    /* A hit must equal the reference built without a hit. A key without the
+     * translation reuses the mesh of one place at the other; a key without the
+     * content reuses the mesh of a for b. */
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a, (ID2D1Brush *)brush, &t1, hit_a1);
+    ok(!memcmp(ref_a1, hit_a1, data_size), "The hit at the first place differs.\n");
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a, (ID2D1Brush *)brush, &t2, hit_a2);
+    ok(!memcmp(ref_a2, hit_a2, data_size), "The hit reuses the mesh of another place.\n");
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)b, (ID2D1Brush *)brush, &t1, hit_b1);
+    ok(!memcmp(ref_b1, hit_b1, data_size), "The hit reuses the mesh of another shape.\n");
+    ID2D1PathGeometry_Release(b);
+
+    /* A different shape at the address of the freed one must not find its mesh. */
+    ID2D1PathGeometry_Release(a);
+    build_fill_symbol(factory, 20.0f, &a2);
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a2, (ID2D1Brush *)brush, &t1, c1);
+    ok(memcmp(ref_a1, c1, data_size), "A different shape matches the freed one.\n");
+
+    /* The first shape rebuilt as a new object: the content key finds it. */
+    ID2D1PathGeometry_Release(a2);
+    build_fill_symbol(factory, 9.0f, &a2);
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a2, (ID2D1Brush *)brush, &t1, c1);
+    draw_fill_wic(rt, bmp, (ID2D1Geometry *)a2, (ID2D1Brush *)brush, &t1, c1);
+    ok(!memcmp(ref_a1, c1, data_size), "The rebuilt identical shape does not match.\n");
+    ID2D1PathGeometry_Release(a2);
+
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1RenderTarget_Release(rt);
+    IWICBitmap_Release(bmp);
+    IWICImagingFactory_Release(wic);
+    ID2D1Factory_Release(factory);
+    free(ref_a1);
+    free(ref_a2);
+    free(ref_b1);
+    free(hit_a1);
+    free(hit_a2);
+    free(hit_b1);
+    free(c1);
+    CoUninitialize();
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -21616,6 +21787,7 @@ START_TEST(d2d1)
     queue_test(test_mesh);
     queue_test(test_geometry_realization);
     queue_test(test_geometry_realization_transforms);
+    queue_test(test_fill_mesh_cache);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
