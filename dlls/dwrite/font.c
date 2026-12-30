@@ -55,6 +55,10 @@ struct cache_key
     unsigned short no_bitmap;
     /* An aliased bitmap has 1 bit per pixel and another pitch. */
     unsigned short aliased;
+    /* Compared bit by bit: the rasteriser hints and picks strikes for the exact
+     * identity only, so a matrix with a negative zero is a different case.
+     * Advances do not depend on the transform and use the identity. */
+    MATRIX_2X2 m;
 };
 
 struct cache_entry
@@ -88,60 +92,145 @@ static void fontface_release_cache_entry(struct cache_entry *entry)
     free(entry);
 }
 
-static struct cache_entry * fontface_get_cache_entry(struct dwrite_fontface *fontface, size_t size,
-        const struct cache_key *key)
+/* Upper bound for the glyph cache of one fontface, in bytes. The glyphs an
+ * application draws in one frame have to fit, in all their sizes: otherwise
+ * they evict each other and every frame rasterises all of them again, which
+ * takes 5 us to 130 us per glyph, depending on the hinting of the font. 2000
+ * ClearType glyphs in five sizes from 11 to 19 pixels need between 4 and 8 MiB.
+ * An animated transform adds entries with every step, so there has to be a
+ * bound. 32-bit processes get half of it.
+ *
+ * WINE_DWRITE_GLYPH_CACHE sets another bound in KiB; with 0 every bounding box
+ * and bitmap comes from the rasteriser. */
+static size_t get_glyph_cache_max_size(void)
 {
-    struct cache_entry *entry, *old_entry;
-    struct wine_rb_entry *e;
+    static int max_size = -1;
 
-    if (!(e = wine_rb_get(&fontface->cache.tree, key)))
+    if (max_size < 0)
     {
-        if (!(entry = calloc(1, sizeof(*entry)))) return NULL;
-        entry->key = *key;
-        list_init(&entry->mru);
+        unsigned int value = sizeof(void *) * 1024;
+        char buf[16];
+        DWORD len;
 
-        size += sizeof(*entry);
-
-        if ((fontface->cache.size + size > fontface->cache.max_size) && !list_empty(&fontface->cache.mru))
-        {
-            old_entry = LIST_ENTRY(list_tail(&fontface->cache.mru), struct cache_entry, mru);
-            fontface->cache.size -= (old_entry->bitmap_size + sizeof(*old_entry));
-            fontface->cache.entries--;
-            wine_rb_remove(&fontface->cache.tree, &old_entry->entry);
-            list_remove(&old_entry->mru);
-            fontface_release_cache_entry(old_entry);
-        }
-
-        if (wine_rb_put(&fontface->cache.tree, key, &entry->entry) == -1)
-        {
-            WARN("Failed to add cache entry.\n");
-            free(entry);
-            return NULL;
-        }
-
-        fontface->cache.size += size;
-        fontface->cache.entries++;
+        len = GetEnvironmentVariableA("WINE_DWRITE_GLYPH_CACHE", buf, sizeof(buf));
+        if (len && len < sizeof(buf))
+            value = min(strtoul(buf, NULL, 10), 0x100000);
+        max_size = value * 1024;
     }
-    else
+
+    return max_size;
+}
+
+static size_t cache_entry_get_size(const struct cache_entry *entry)
+{
+    return sizeof(*entry) + entry->bitmap_size;
+}
+
+/* Drop the entries that were not used for the longest time. The first entry is
+ * the one the caller is working with, it always stays. */
+static void fontface_glyph_cache_trim(struct fontface_glyph_cache *cache)
+{
+    struct cache_entry *entry;
+
+    while (cache->size > cache->max_size && cache->entries > 1)
+    {
+        entry = LIST_ENTRY(list_tail(&cache->mru), struct cache_entry, mru);
+        cache->size -= cache_entry_get_size(entry);
+        cache->entries--;
+        wine_rb_remove(&cache->tree, &entry->entry);
+        list_remove(&entry->mru);
+        fontface_release_cache_entry(entry);
+    }
+}
+
+static inline int cache_key_compare(const struct cache_key *key, const struct cache_key *key2)
+{
+    const UINT32 *m = (const UINT32 *)&key->m, *m2 = (const UINT32 *)&key2->m;
+    unsigned int i;
+
+    if (key->size != key2->size) return key->size < key2->size ? -1 : 1;
+    if (key->glyph != key2->glyph) return (int)key->glyph - (int)key2->glyph;
+    if (key->mode != key2->mode) return (int)key->mode - (int)key2->mode;
+    if (key->lcd != key2->lcd) return (int)key->lcd - (int)key2->lcd;
+    if (key->no_bitmap != key2->no_bitmap) return (int)key->no_bitmap - (int)key2->no_bitmap;
+    if (key->aliased != key2->aliased) return (int)key->aliased - (int)key2->aliased;
+    for (i = 0; i < sizeof(key->m) / sizeof(*m); ++i)
+        if (m[i] != m2[i]) return m[i] < m2[i] ? -1 : 1;
+    return 0;
+}
+
+static struct cache_entry * fontface_get_cache_entry(struct dwrite_fontface *fontface, const struct cache_key *key)
+{
+    struct fontface_glyph_cache *cache = &fontface->cache;
+    struct cache_entry *entry = NULL;
+    struct wine_rb_entry *e;
+    struct list *ptr;
+    unsigned int i;
+
+    /* The box and the bitmap of a glyph are asked for one after the other, with
+     * its advance in between for ClearType. */
+    for (i = 0, ptr = list_head(&cache->mru); i < 2 && ptr; ++i, ptr = list_next(&cache->mru, ptr))
+    {
+        entry = LIST_ENTRY(ptr, struct cache_entry, mru);
+        if (!cache_key_compare(key, &entry->key)) break;
+        entry = NULL;
+    }
+
+    if (!entry && (e = wine_rb_get(&cache->tree, key)))
         entry = WINE_RB_ENTRY_VALUE(e, struct cache_entry, entry);
 
-    list_remove(&entry->mru);
-    list_add_head(&fontface->cache.mru, &entry->mru);
+    if (entry)
+    {
+        list_remove(&entry->mru);
+        list_add_head(&cache->mru, &entry->mru);
+        return entry;
+    }
+
+    if (!(entry = calloc(1, sizeof(*entry)))) return NULL;
+    entry->key = *key;
+
+    if (wine_rb_put(&cache->tree, key, &entry->entry) == -1)
+    {
+        WARN("Failed to add cache entry.\n");
+        free(entry);
+        return NULL;
+    }
+
+    list_add_head(&cache->mru, &entry->mru);
+    cache->size += cache_entry_get_size(entry);
+    cache->entries++;
+    fontface_glyph_cache_trim(cache);
 
     return entry;
+}
+
+/* The entry has to be the one fontface_get_cache_entry() returned last. */
+static void fontface_cache_glyph_bitmap(struct dwrite_fontface *fontface, struct cache_entry *entry,
+        const BYTE *bitmap, unsigned int size, BOOL is_1bpp)
+{
+    /* A few huge glyphs must not push everything else out. */
+    if (size > fontface->cache.max_size / 8 || !(entry->bitmap = malloc(size)))
+        return;
+
+    memcpy(entry->bitmap, bitmap, size);
+    entry->bitmap_size = size;
+    entry->is_1bpp = !!is_1bpp;
+    entry->has_bitmap = 1;
+    fontface->cache.size += size;
+    fontface_glyph_cache_trim(&fontface->cache);
 }
 
 static int fontface_get_glyph_advance(struct dwrite_fontface *fontface, float fontsize, unsigned short glyph,
         unsigned short mode, BOOL *has_contours)
 {
-    struct cache_key key = { .size = fontsize, .glyph = glyph, .mode = mode };
+    struct cache_key key = { .size = fontsize, .glyph = glyph, .mode = mode, .m = identity_2x2 };
     struct get_glyph_advance_params params;
     struct cache_entry *entry;
     unsigned int value;
 
     *has_contours = FALSE;
 
-    if (!(entry = fontface_get_cache_entry(fontface, 0, &key)))
+    if (!(entry = fontface_get_cache_entry(fontface, &key)))
         return 0;
 
     if (!entry->has_advance)
@@ -174,32 +263,35 @@ void dwrite_fontface_get_glyph_bbox(IDWriteFontFace *iface, BOOL lcd, BOOL no_bi
             .lcd = !!lcd, .no_bitmap = !!no_bitmap };
     struct dwrite_fontface *fontface = unsafe_impl_from_IDWriteFontFace(iface);
     struct get_glyph_bbox_params params;
-    struct cache_entry *entry;
+    struct cache_entry *entry = NULL;
 
-    params.object = fontface->get_font_object(fontface);
-    params.simulations = bitmap->simulations;
-    params.glyph = bitmap->glyph;
-    params.lcd = !!lcd;
-    params.no_bitmap = !!no_bitmap;
-    params.emsize = bitmap->emsize;
-    matrix_2x2_from_dwrite_matrix(&params.m, bitmap->m ? bitmap->m : &identity);
+    matrix_2x2_from_dwrite_matrix(&key.m, bitmap->m ? bitmap->m : &identity);
 
     EnterCriticalSection(&fontface->cs);
-    /* For now bypass cache for transformed cases. */
-    if (bitmap->m && memcmp(&params.m, &identity_2x2, sizeof(params.m)))
+    if (fontface->cache.max_size)
+        entry = fontface_get_cache_entry(fontface, &key);
+
+    if (entry && entry->has_bbox)
     {
+        bitmap->bbox = entry->bbox;
+    }
+    else
+    {
+        params.object = fontface->get_font_object(fontface);
+        params.simulations = bitmap->simulations;
+        params.glyph = bitmap->glyph;
+        params.lcd = !!lcd;
+        params.no_bitmap = !!no_bitmap;
+        params.emsize = bitmap->emsize;
+        params.m = key.m;
         params.bbox = &bitmap->bbox;
         UNIX_CALL(get_glyph_bbox, &params);
-    }
-    else if ((entry = fontface_get_cache_entry(fontface, 0, &key)))
-    {
-        if (!entry->has_bbox)
+
+        if (entry)
         {
-            params.bbox = &entry->bbox;
-            UNIX_CALL(get_glyph_bbox, &params);
+            entry->bbox = bitmap->bbox;
             entry->has_bbox = 1;
         }
-        bitmap->bbox = entry->bbox;
     }
     LeaveCriticalSection(&fontface->cs);
 }
@@ -253,77 +345,56 @@ static unsigned int get_glyph_bitmap_pitch(DWRITE_RENDERING_MODE1 rendering_mode
     return (width + 3) / 4 * 4;
 }
 
-static HRESULT dwrite_fontface_get_glyph_bitmap(struct dwrite_fontface *fontface, DWRITE_RENDERING_MODE1 rendering_mode,
+static void dwrite_fontface_get_glyph_bitmap(struct dwrite_fontface *fontface, DWRITE_RENDERING_MODE1 rendering_mode,
         BOOL lcd, BOOL no_bitmap, unsigned int *is_1bpp, struct dwrite_glyphbitmap *bitmap)
 {
     struct cache_key key = { .size = bitmap->emsize, .glyph = bitmap->glyph, .mode = DWRITE_MEASURING_MODE_NATURAL,
             .lcd = !!lcd, .no_bitmap = !!no_bitmap, .aliased = rendering_mode == DWRITE_RENDERING_MODE1_ALIASED };
     struct get_glyph_bitmap_params params;
     const RECT *bbox = &bitmap->bbox;
-    unsigned int bitmap_size, _1bpp;
-    struct cache_entry *entry;
-    HRESULT hr = S_OK;
+    struct cache_entry *entry = NULL;
+    unsigned int bitmap_size;
 
-    bitmap_size = get_glyph_bitmap_pitch(rendering_mode, bbox->right - bbox->left, lcd) *
-            (bbox->bottom - bbox->top);
-
-    params.object = fontface->get_font_object(fontface);
-    params.simulations = fontface->simulations;
-    params.glyph = bitmap->glyph;
-    params.mode = rendering_mode;
-    params.lcd = !!lcd;
-    params.no_bitmap = !!no_bitmap;
-    params.emsize = bitmap->emsize;
-    params.bbox = bitmap->bbox;
-    params.pitch = bitmap->pitch;
-    params.bitmap = bitmap->buf;
-    params.is_1bpp = is_1bpp;
-    matrix_2x2_from_dwrite_matrix(&params.m, bitmap->m ? bitmap->m : &identity);
+    matrix_2x2_from_dwrite_matrix(&key.m, bitmap->m ? bitmap->m : &identity);
 
     EnterCriticalSection(&fontface->cs);
-    /* For now bypass cache for transformed cases. */
-    if (bitmap->m && memcmp(&params.m, &identity_2x2, sizeof(params.m)))
-    {
-        UNIX_CALL(get_glyph_bitmap, &params);
-    }
-    else if ((entry = fontface_get_cache_entry(fontface, bitmap_size, &key)))
-    {
-        if (entry->has_bitmap)
-        {
-            memcpy(bitmap->buf, entry->bitmap, entry->bitmap_size);
-        }
-        else
-        {
-            params.is_1bpp = &_1bpp;
-            UNIX_CALL(get_glyph_bitmap, &params);
+    if (fontface->cache.max_size)
+        entry = fontface_get_cache_entry(fontface, &key);
 
-            entry->bitmap_size = bitmap_size;
-            if ((entry->bitmap = malloc(entry->bitmap_size)))
-                memcpy(entry->bitmap, bitmap->buf, entry->bitmap_size);
-            entry->is_1bpp = !!_1bpp;
-            entry->has_bitmap = 1;
-        }
+    if (entry && entry->has_bitmap)
+    {
+        memcpy(bitmap->buf, entry->bitmap, entry->bitmap_size);
         *is_1bpp = entry->is_1bpp;
     }
     else
-        hr = E_FAIL;
-    LeaveCriticalSection(&fontface->cs);
+    {
+        params.object = fontface->get_font_object(fontface);
+        params.simulations = fontface->simulations;
+        params.glyph = bitmap->glyph;
+        params.mode = rendering_mode;
+        params.lcd = !!lcd;
+        params.no_bitmap = !!no_bitmap;
+        params.emsize = bitmap->emsize;
+        params.m = key.m;
+        params.bbox = bitmap->bbox;
+        params.pitch = bitmap->pitch;
+        params.bitmap = bitmap->buf;
+        params.is_1bpp = is_1bpp;
+        UNIX_CALL(get_glyph_bitmap, &params);
 
-    return hr;
+        if (entry)
+        {
+            bitmap_size = get_glyph_bitmap_pitch(rendering_mode, bbox->right - bbox->left, lcd) *
+                    (bbox->bottom - bbox->top);
+            fontface_cache_glyph_bitmap(fontface, entry, bitmap->buf, bitmap_size, *is_1bpp);
+        }
+    }
+    LeaveCriticalSection(&fontface->cs);
 }
 
 static int fontface_cache_compare(const void *k, const struct wine_rb_entry *e)
 {
-    const struct cache_entry *entry = WINE_RB_ENTRY_VALUE(e, const struct cache_entry, entry);
-    const struct cache_key *key = k, *key2 = &entry->key;
-
-    if (key->size != key2->size) return key->size < key2->size ? -1 : 1;
-    if (key->glyph != key2->glyph) return (int)key->glyph - (int)key2->glyph;
-    if (key->mode != key2->mode) return (int)key->mode - (int)key2->mode;
-    if (key->lcd != key2->lcd) return (int)key->lcd - (int)key2->lcd;
-    if (key->no_bitmap != key2->no_bitmap) return (int)key->no_bitmap - (int)key2->no_bitmap;
-    if (key->aliased != key2->aliased) return (int)key->aliased - (int)key2->aliased;
-    return 0;
+    return cache_key_compare(k, &WINE_RB_ENTRY_VALUE(e, const struct cache_entry, entry)->key);
 }
 
 /* Leave an empty but usable cache behind: callers keep walking the MRU list
@@ -334,7 +405,7 @@ void fontface_glyph_cache_reset(struct fontface_glyph_cache *cache)
     memset(cache, 0, sizeof(*cache));
     wine_rb_init(&cache->tree, fontface_cache_compare);
     list_init(&cache->mru);
-    cache->max_size = 0x8000;
+    cache->max_size = get_glyph_cache_max_size();
 }
 
 void fontface_glyph_cache_release(struct fontface_glyph_cache *cache)
@@ -6226,12 +6297,8 @@ static HRESULT glyphrunanalysis_render(struct dwrite_glyphrunanalysis *analysis)
         glyph_bitmap.pitch = get_glyph_bitmap_pitch(analysis->rendering_mode, width, is_cleartype);
         memset(src, 0, height * glyph_bitmap.pitch);
 
-        if (FAILED(dwrite_fontface_get_glyph_bitmap(fontface, analysis->rendering_mode, is_cleartype,
-                want_outline, &is_1bpp, &glyph_bitmap)))
-        {
-            WARN("Failed to render glyph[%u] = %#x.\n", i, glyph_bitmap.glyph);
-            continue;
-        }
+        dwrite_fontface_get_glyph_bitmap(fontface, analysis->rendering_mode, is_cleartype,
+                want_outline, &is_1bpp, &glyph_bitmap);
 
         OffsetRect(bbox, analysis->origins[i].x, analysis->origins[i].y);
 
