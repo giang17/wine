@@ -264,8 +264,8 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
         IWineDXGIDevice *device = swapchain->device;
         if (swapchain->flip_hwnd)
             NtUserAddFlipContent(swapchain->flip_hwnd, -1);
-        if (swapchain->frame_latency_event)
-            CloseHandle(swapchain->frame_latency_event);
+        if (swapchain->frame_latency_object)
+            CloseHandle(swapchain->frame_latency_object);
         if (swapchain->target)
         {
             WARN("Releasing fullscreen swapchain.\n");
@@ -391,6 +391,57 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDevice(IDXGISwapChain4 *ifac
 
 /* IDXGISwapChain1 methods */
 
+static BOOL composition_pacing_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_DXGI_COMPOSITION_PACING", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
+/* Windows signals the frame latency object when a frame has been shown, with a
+ * sync interval on a vertical blank, also for a composition swapchain that no
+ * visual shows.  Nothing paces the frames of a composition swapchain here: they
+ * go to a window that is not shown or through GDI, and a program that draws
+ * one frame per signal was not held back at all (3000 frames per second on a
+ * child window, issue 836; JUCE 8 up to 8.0.12 waits for the object).  Signal
+ * the object on the next refresh period boundary instead, the ones
+ * IDXGIOutput::WaitForVBlank() uses.  The object is a waitable timer for that;
+ * the boundaries are fixed points in time, so presents in between move no
+ * signal further away. */
+static void d3d11_swapchain_signal_frame_latency(struct d3d11_swapchain *swapchain, unsigned int sync_interval)
+{
+    unsigned int refresh_rate = 60;
+    LARGE_INTEGER freq, now, due;
+    struct wined3d_display_mode mode;
+    LONGLONG period;
+
+    if (!swapchain->comp_wnd)
+    {
+        SetEvent(swapchain->frame_latency_object);
+        return;
+    }
+
+    due.QuadPart = 0;
+    if (sync_interval && composition_pacing_enabled())
+    {
+        wined3d_mutex_lock();
+        if (SUCCEEDED(wined3d_swapchain_get_display_mode(swapchain->wined3d_swapchain, &mode, NULL))
+                && mode.refresh_rate)
+            refresh_rate = mode.refresh_rate;
+        wined3d_mutex_unlock();
+
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&now);
+        period = freq.QuadPart * sync_interval / refresh_rate;
+        due.QuadPart = -((period - now.QuadPart % period) * 10000000 / freq.QuadPart + 1);
+    }
+    if (!SetWaitableTimer(swapchain->frame_latency_object, &due, 0, NULL, NULL, FALSE))
+        ERR("Failed to set the frame latency timer, error %lu.\n", GetLastError());
+}
+
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         unsigned int sync_interval, unsigned int flags)
 {
@@ -419,13 +470,13 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
     {
         /* Back-buffer copy for FLIP_SEQUENTIAL/FLIP_DISCARD is now handled
          * inside the wined3d CS present handler (wined3d_cs_exec_present)
-         * to avoid a race with frame_latency_event. */
+         * to avoid a race with frame_latency_object. */
 
         InterlockedIncrement(&swapchain->present_count);
         d3d11_swapchain_mark_flip_content(swapchain);
 
-        if (swapchain->frame_latency_event)
-            SetEvent(swapchain->frame_latency_event);
+        if (swapchain->frame_latency_object)
+            d3d11_swapchain_signal_frame_latency(swapchain, sync_interval);
     }
     return hr;
 }
@@ -912,24 +963,43 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMaximumFrameLatency(IDXGISwa
 static HANDLE STDMETHODCALLTYPE d3d11_swapchain_GetFrameLatencyWaitableObject(IDXGISwapChain4 *iface)
 {
     struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    HANDLE handle;
 
     TRACE("iface %p.\n", iface);
 
-    if (!swapchain->frame_latency_event)
+    if (!swapchain->frame_latency_object)
     {
-        HANDLE event = CreateEventW(NULL, FALSE, TRUE, NULL);
+        LARGE_INTEGER due = {{0}};
+        HANDLE object;
 
-        /* Install atomically: concurrent callers must not each create an event
+        if (!swapchain->comp_wnd)
+            object = CreateEventW(NULL, FALSE, TRUE, NULL);
+        else if ((object = CreateWaitableTimerW(NULL, FALSE, NULL)))
+            SetWaitableTimer(object, &due, 0, NULL, NULL, FALSE);
+        if (!object)
+        {
+            ERR("Failed to create the frame latency object, error %lu.\n", GetLastError());
+            return NULL;
+        }
+
+        /* Install atomically: concurrent callers must not each create an object
          * and race storing it (handle leak + inconsistent returned object).  If
          * another thread won, keep theirs and close ours. */
-        if (InterlockedCompareExchangePointer((void * volatile *)&swapchain->frame_latency_event,
-                event, NULL))
-            CloseHandle(event);
+        if (InterlockedCompareExchangePointer((void * volatile *)&swapchain->frame_latency_object,
+                object, NULL))
+            CloseHandle(object);
         else
-            FIXME("Created frame latency event %p for swapchain %p.\n", event, swapchain);
+            TRACE("Created frame latency object %p for swapchain %p.\n", object, swapchain);
     }
 
-    return swapchain->frame_latency_event;
+    /* The application closes the handle it gets. */
+    if (!DuplicateHandle(GetCurrentProcess(), swapchain->frame_latency_object, GetCurrentProcess(),
+            &handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        ERR("Failed to duplicate the frame latency object, error %lu.\n", GetLastError());
+        return NULL;
+    }
+    return handle;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMatrixTransform(IDXGISwapChain4 *iface,

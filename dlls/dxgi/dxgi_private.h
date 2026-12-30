@@ -195,7 +195,9 @@ struct d3d11_swapchain
     IDXGIOutput *target;
     LONG present_count;
     LONG in_set_fullscreen_state;
-    HANDLE frame_latency_event;
+    /* An event, or for a composition swapchain a waitable timer, see
+     * d3d11_swapchain_signal_frame_latency(). */
+    HANDLE frame_latency_object;
     DXGI_ALPHA_MODE alpha_mode;
     /* Thread of the most recent Present().  The DComp reblit timer runs on the
      * target window's thread and only presents when that is the same thread. */
