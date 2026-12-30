@@ -1340,3 +1340,15 @@ each. *Above* and *below* refer to this file.
   Audio Current, Serum 2 and EPROM - Memory Rites take the same as before. 600 random pictures are
   byte-identical with and without the cache in both architectures (all measured on llvmpipe).
   `WINE_D2D_FILL_MESH_CACHE=0` switches it off. New test `test_fill_mesh_cache()` (issue 836)
+- **d2d1**: hollow figures are left out of the fill. A figure that begins with
+  `D2D1_FIGURE_BEGIN_HOLLOW` is not part of the filled area, but the test whether a triangle or a
+  point lies inside the path counted it: fills lost triangles or got some in empty places, and
+  `FillContainsPoint()` and `ComputeArea()` were wrong. Filled figures were also cut where a
+  hollow one crosses them, which changed their antialiasing. Windows 10 draws 400 random paths
+  with hollow figures, with and without curves, exactly like the same paths without them; here
+  353 of the pictures differed, 399 paths in `FillContainsPoint()` and 320 in `ComputeArea()`
+  (64-bit). Now `ComputeArea()` agrees for all of them, and so do the pictures and
+  `FillContainsPoint()` in both architectures when both paths are closed the same way
+  (`WINE_D2D_FILL_GROUPS=0` and `WINE_D2D_FILL_FAN=0`; which shortcut a path takes depends on
+  its number of figures). wine-stable 11.0 has the error too. No application is known that shows
+  it. New test `test_fill_hollow_figures()`, which passes on Windows 10 (issue 837)
