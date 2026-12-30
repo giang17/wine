@@ -1324,3 +1324,19 @@ each. *Above* and *below* refer to this file.
   1.0, sRGB and scRGB before and after the interpolation, wrap and mirror are honoured, and
   stops are used in the order of their position. Of 48 strips measured against Windows 10, 37
   differed by more than 1 of 255, up to 255; now none does (issue 826)
+- **d2d1**: ordinary fills keep the antialiased meshes they were drawn with. Every fill built the
+  mesh of its shape again, also when the same shape was drawn at the same place in every
+  picture; that was 77 to 88 % of the time of a solid fill. The cache of the geometry
+  realizations now takes them as well, and finds them by their content: the vertices, faces and
+  curves of the fill, both transforms, the DPI and the size of the target. An application that
+  makes its paths again for every picture profits too. A mesh is kept the second time it comes
+  up, so shapes that move or change cost a hash only. The process has one such cache; when the
+  budget it shares with the realizations is used up (64 MiB, 16 MiB in a 32-bit process), the
+  meshes not used for the longest time go, of whichever window. A path of 64 Bézier pieces takes
+  17 us instead of 124 in a 64-bit and 31 instead of 214 us in a 32-bit process, small circles and
+  rounded rectangles 1.4 instead of 3.9 and 1.7 instead of 6.0 us; fills that never repeat take
+  0 to 3 % longer, very small ones in a 32-bit process 5 %. Cymatics Hotline in REAPER takes 79
+  to 82 % of a core instead of 92 to 93 % with a pixel-identical picture; Korg Trinity, Minimal
+  Audio Current, Serum 2 and EPROM - Memory Rites take the same as before. 600 random pictures are
+  byte-identical with and without the cache in both architectures (all measured on llvmpipe).
+  `WINE_D2D_FILL_MESH_CACHE=0` switches it off. New test `test_fill_mesh_cache()` (issue 836)
