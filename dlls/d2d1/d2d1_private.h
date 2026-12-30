@@ -512,6 +512,9 @@ struct d2d_device_context
     /* The meshes of the geometry realization being drawn, set for the duration
      * of DrawGeometryRealization(); see d2d_device_context_fill_aa_expand(). */
     struct d2d_fill_aa_mesh_cache *fill_aa_mesh_cache;
+    /* The meshes of ordinary fills, keyed by their content: a reference to the
+     * one cache of the process, taken on the first fill. */
+    struct d2d_fill_aa_mesh_cache *fill_aa_content_cache;
     struct d2d_line_batch line_batch;
     struct d2d_fill_batch fill_batch;
     struct d2d_glyph_batch glyph_batch;
