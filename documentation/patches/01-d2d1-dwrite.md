@@ -284,6 +284,19 @@ each. *Above* and *below* refer to this file.
   wrong for Arial and Tahoma, as on Windows 10; before, the program had 11 wrong pairs with Arial and then
   crashed at size 16. ClearType text was kept apart already. No affected application is known. `dwrite_test font`
   and `analyzer`: 0 failures, `layout` 1 as before (issue 810, WineHQ bug 60985)
+- **dwrite**: scaled, rotated and mirrored text comes from the glyph cache. Any transform but the identity went past
+  it, and Direct2D passes the scale of the DPI as a transform, so on a target above 96 dpi all text drawn from
+  glyph bitmaps was rasterised again on every frame. A page of text on a 144 dpi target (Arial, 13 DIP, llvmpipe)
+  took 215 ms per frame and takes 5.5 ms now (5.0 ms at 96 dpi); with Tahoma, whose hinting is cheaper, 16.4 ms
+  and 4.7 ms. The cache has a limit that works: bitmaps were not counted, so 987 glyphs in 40 sizes left 92 MB in
+  the process, 35 MB now. The limit is 8 MiB per font face, 4 MiB in 32-bit processes, because text that does not
+  fit rasterises its glyphs on every frame, at 5 to 130 µs each depending on the font: 2000 ClearType glyphs in
+  five sizes fit into 8 MiB, not into 4. Up to that size plain text takes the same time as before. An animated
+  scale fills the cache with steps that may never return; the heap of the process then keeps up to about 90 MB (59 MB
+  in 32-bit processes), measured with 3000 steps from 18 to 72 px. The pictures are the same as before in 1683
+  cases per font (Tahoma, Arial, Noto Sans; ClearType, greyscale and aliased, bold and oblique, 17 matrices), 64
+  and 32 bit. `WINE_DWRITE_GLYPH_CACHE` sets the limit in KiB, `0` turns the cache off. Measured with
+  `projects/glyph-cache-836` (issue 836, 782acfcc1dc)
 - **dwrite**: every font GDI offers is a font of the DirectWrite system collection. The
   collection is built from the `Fonts` key, and two kinds of GDI fonts were missing there.
   win32u writes one value per host font, named after the full name of the face; faces of
