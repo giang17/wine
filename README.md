@@ -416,6 +416,16 @@ the release builds. A rolling branch is checked the same way against its own bas
 
 ## What the fork changes
 
+Compared with Wine 11.0, as of 30 December 2026:
+
+- **More than 90 functions** that are stubs in Wine 11.0 are implemented, about half of them
+  in Direct2D.
+- **DirectComposition**, three functions there that return `E_NOTIMPL`, is about 10,000 lines
+  of code here.
+- **More than 180 commits** from later Wine versions are backported.
+
+[PATCHES.md](PATCHES.md) describes the changes in more than 340 entries. By area:
+
 - **Direct2D:** geometry, clipping, layers, effects and the bitmap paths plugin GUIs use.
 - **DirectComposition:** devices, visual trees, surfaces and composition swapchains,
   composited inside the process.
