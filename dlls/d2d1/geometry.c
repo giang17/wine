@@ -2307,16 +2307,18 @@ static int __cdecl d2d_cdt_compare_vertices(const void *a, const void *b)
     return d2d_compare_float(p0->y, p1->y);
 }
 
-/* Determine whether a given point is inside the geometry, using the current
- * fill mode rule. */
 /* The crossings of a ray from the probe with the edges of one figure, added
- * to the score of d2d_path_geometry_point_inside(). */
+ * to the score of d2d_path_geometry_point_inside(). A hollow figure is not
+ * part of the filled area, and does not cut a hole into it either. */
 static void d2d_figure_point_inside_score(const struct d2d_geometry *geometry, const struct d2d_figure *figure,
         const D2D1_POINT_2F *probe, BOOL triangles_only, unsigned int *score)
 {
     const D2D1_POINT_2F *p0, *p1;
     D2D1_POINT_2F v_p, v_probe;
     size_t j, last;
+
+    if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+        return;
 
     if (probe->x < figure->bounds.left || probe->x > figure->bounds.right
             || probe->y < figure->bounds.top || probe->y > figure->bounds.bottom)
@@ -2350,6 +2352,8 @@ static void d2d_figure_point_inside_score(const struct d2d_geometry *geometry, c
     }
 }
 
+/* Determine whether a given point is inside the geometry, using the current
+ * fill mode rule. */
 static BOOL d2d_path_geometry_point_inside(const struct d2d_geometry *geometry,
         const D2D1_POINT_2F *probe, BOOL triangles_only)
 {
@@ -2557,6 +2561,8 @@ static BOOL d2d_fill_edge_rows_init(struct d2d_fill_edge_rows *rows, const struc
     for (i = 0; i < geometry->u.path.figure_count; ++i)
     {
         figure = &geometry->u.path.figures[i];
+        if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+            continue;
         for (j = 0; j < figure->vertex_count; ++j)
         {
             float y = figure->vertices[j].y;
@@ -2584,6 +2590,8 @@ static BOOL d2d_fill_edge_rows_init(struct d2d_fill_edge_rows *rows, const struc
         for (i = 0; i < geometry->u.path.figure_count; ++i)
         {
             figure = &geometry->u.path.figures[i];
+            if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+                continue;
             for (j = 0; j < figure->vertex_count; ++j)
             {
                 d2d_fill_edge_rows_range(rows, &figure->vertices[j ? j - 1 : figure->vertex_count - 1],
@@ -2626,6 +2634,8 @@ static BOOL d2d_fill_edge_rows_init(struct d2d_fill_edge_rows *rows, const struc
     for (i = 0; i < geometry->u.path.figure_count; ++i)
     {
         figure = &geometry->u.path.figures[i];
+        if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+            continue;
         for (j = 0; j < figure->vertex_count; ++j)
         {
             const D2D1_POINT_2F *p0 = &figure->vertices[j ? j - 1 : figure->vertex_count - 1];
@@ -3959,7 +3969,11 @@ static BOOL d2d_geometry_intersect_segment_descs(struct d2d_geometry *geometry,
  * adjacent pair of curves can come out of that test with a crossing next to
  * the shared vertex. "part" asks for the pairs of the grid whatever the
  * size: the geometry is a group of figures of a path that goes by the grid
- * as a whole, see d2d_path_geometry_close_groups(). */
+ * as a whole, see d2d_path_geometry_close_groups().
+ *
+ * Only the fill needs the crossings, and hollow figures are not part of it.
+ * A filled figure that was cut where a hollow one crosses it got vertices
+ * that Windows does not have, and its edges looked different there. */
 static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry, BOOL part)
 {
     struct d2d_geometry_intersections intersections = {0};
@@ -3985,6 +3999,9 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry, BOOL part
         for (fi = 0; fi < geometry->u.path.figure_count; ++fi)
         {
             const struct d2d_figure *fig = &geometry->u.path.figures[fi];
+
+            if (fig->flags & D2D_FIGURE_FLAG_HOLLOW)
+                continue;
             for (vi = 0; vi < fig->vertex_count; ++vi)
             {
                 if (fig->vertex_types[vi] != D2D_VERTEX_TYPE_END)
@@ -4009,6 +4026,9 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry, BOOL part
             for (fi = 0; fi < geometry->u.path.figure_count; ++fi)
             {
                 const struct d2d_figure *fig = &geometry->u.path.figures[fi];
+
+                if (fig->flags & D2D_FIGURE_FLAG_HOLLOW)
+                    continue;
                 ci = 0;
                 for (vi = 0; vi < fig->vertex_count; ++vi)
                 {
@@ -4166,6 +4186,8 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry, BOOL part
                 ++idx_p.figure_idx)
         {
             figure_p = &geometry->u.path.figures[idx_p.figure_idx];
+            if (figure_p->flags & D2D_FIGURE_FLAG_HOLLOW)
+                continue;
             idx_p.control_idx = 0;
             for (idx_p.vertex_idx = 0; idx_p.vertex_idx < figure_p->vertex_count;
                     ++idx_p.vertex_idx)
@@ -4177,6 +4199,8 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry, BOOL part
                         ++idx_q.figure_idx)
                 {
                     figure_q = &geometry->u.path.figures[idx_q.figure_idx];
+                    if (figure_q->flags & D2D_FIGURE_FLAG_HOLLOW)
+                        continue;
                     if (idx_q.figure_idx != idx_p.figure_idx)
                     {
                         if (!d2d_rect_check_overlap(&figure_p->bounds, &figure_q->bounds))
