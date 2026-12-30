@@ -424,7 +424,28 @@ Compared with Wine 11.0, as of 30 December 2026:
   of code here.
 - **More than 180 commits** from later Wine versions are backported.
 
-[PATCHES.md](PATCHES.md) describes the changes in more than 340 entries. By area:
+[PATCHES.md](PATCHES.md) describes the changes in more than 340 entries. By kind of change,
+approximately:
+
+| Area | Fixes in existing Wine code | Missing functions added | The fork's own code | Backports | Speed and memory | Other | Total |
+|---|---|---|---|---|---|---|---|
+| Direct2D, DirectWrite | 20 | 8 | 23 | 2 | 14 | 3 | 70 |
+| DirectComposition, DXGI, Direct3D 11, WineD3D | 11 | 6 | 14 | 6 | 8 | 2 | 47 |
+| Windows and input | 79 | 8 | 13 | 11 | 4 | 2 | 117 |
+| Runtime and system libraries | 42 | 35 | 2 | 14 | 5 | 0 | 98 |
+| Video | 4 | 1 | 0 | 0 | 0 | 1 | 6 |
+| WinRT and prefix defaults | 1 | 4 | 0 | 2 | 1 | 2 | 10 |
+| **Total** | **157** | **62** | **52** | **35** | **32** | **10** | **348** |
+| Share | 45 % | 18 % | 15 % | 10 % | 9 % | 3 % | |
+
+These figures are approximate. Each entry is counted once, under its main kind, and the kind is
+a judgement based on the entry's description. Of the 157 fixes in existing Wine code, 49 name
+unmodified Wine, the same code upstream or a WineHQ bug report with the same defect; for the
+others it follows from the description and was not checked one by one.
+[UPSTREAM.md](UPSTREAM.md) lists defects that were checked against upstream. An entry can
+contain several fixes, and an added function is not necessarily complete.
+
+By area:
 
 - **Direct2D:** geometry, clipping, layers, effects and the bitmap paths plugin GUIs use.
 - **DirectComposition:** devices, visual trees, surfaces and composition swapchains,
