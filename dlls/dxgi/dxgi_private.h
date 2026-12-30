@@ -215,6 +215,8 @@ struct d3d11_swapchain
     BOOL flip_checked;
 };
 
+void d3d11_swapchain_repeat_present(struct d3d11_swapchain *swapchain);
+
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
         struct wined3d_swapchain_desc *desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreen_desc);
 

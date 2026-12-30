@@ -411,9 +411,20 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDevice(IDXGISwapChain4 *ifac
 
 /* IDXGISwapChain1 methods */
 
+static BOOL composition_pacing_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_DXGI_COMPOSITION_PACING", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         unsigned int sync_interval, unsigned int flags)
 {
+    unsigned int wined3d_flags = 0;
     HRESULT hr;
 
     if (sync_interval > 4)
@@ -434,7 +445,9 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
 
     swapchain->present_thread_id = GetCurrentThreadId();
 
-    hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, NULL, sync_interval, 0);
+    if (swapchain->comp_wnd && composition_pacing_enabled())
+        wined3d_flags |= WINED3D_PRESENT_PACE_FRAME_LATENCY;
+    hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, NULL, sync_interval, wined3d_flags);
     if (hr == WINED3DOK_PRESENT_OCCLUDED)
         return DXGI_STATUS_OCCLUDED;
     if (SUCCEEDED(hr))
@@ -447,6 +460,15 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         d3d11_swapchain_mark_flip_content(swapchain);
     }
     return hr;
+}
+
+/* Presents the current contents again without a frame of the application.  The
+ * frame latency object is a semaphore: a signal for a frame that nobody waited
+ * for would stay in it and let the application run a frame ahead for good. */
+void d3d11_swapchain_repeat_present(struct d3d11_swapchain *swapchain)
+{
+    wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, NULL, 0,
+            composition_pacing_enabled() ? WINED3D_PRESENT_NO_FRAME_LATENCY : 0);
 }
 
 static HRESULT STDMETHODCALLTYPE DECLSPEC_HOTPATCH d3d11_swapchain_Present(IDXGISwapChain4 *iface, UINT sync_interval, UINT flags)

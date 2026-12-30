@@ -568,6 +568,15 @@ ULONG CDECL wined3d_swapchain_decref(struct wined3d_swapchain *swapchain)
         if (swapchain->dc)
             wined3d_release_dc(swapchain->win_handle, swapchain->dc);
 
+        if (swapchain->frame_latency_timer)
+        {
+            /* A running callback sets the timer again only for a pending frame. */
+            InterlockedExchange(&swapchain->frame_latency_pending, 0);
+            WaitForThreadpoolTimerCallbacks(swapchain->frame_latency_timer, FALSE);
+            SetThreadpoolTimer(swapchain->frame_latency_timer, NULL, 0, 0);
+            WaitForThreadpoolTimerCallbacks(swapchain->frame_latency_timer, TRUE);
+            CloseThreadpoolTimer(swapchain->frame_latency_timer);
+        }
         CloseHandle(swapchain->frame_latency_semaphore);
 
         swapchain->parent_ops->wined3d_object_destroyed(swapchain->parent);
@@ -733,11 +742,13 @@ HRESULT CDECL wined3d_swapchain_present(struct wined3d_swapchain *swapchain,
             swapchain, wine_dbgstr_rect(src_rect), wine_dbgstr_rect(dst_rect),
             dst_window_override, swap_interval, flags);
 
-    if (flags)
+    if (flags & ~(WINED3D_PRESENT_PACE_FRAME_LATENCY | WINED3D_PRESENT_NO_FRAME_LATENCY))
         FIXME("Ignoring flags %#x.\n", flags);
 
     if (!(swapchain->state.desc.flags & WINED3D_SWAPCHAIN_FRAME_LATENCY_WAITABLE_OBJECT))
     {
+        flags &= ~(WINED3D_PRESENT_PACE_FRAME_LATENCY | WINED3D_PRESENT_NO_FRAME_LATENCY);
+
         /* Limit input latency by limiting the number of presents that we can
          * get ahead of the worker thread. Avoid holding the D3D mutex across
          * to not block other threads. */
@@ -3697,6 +3708,85 @@ static void wined3d_swapchain_apply_sample_count_override(const struct wined3d_s
     TRACE("Using sample count %u.\n", t);
     *type = t;
     *quality = 0;
+}
+
+/* Windows signals the frame latency object when a frame has been shown, with a
+ * sync interval on a vertical blank, also for a composition swapchain that no
+ * visual shows.  Nothing paces the frames of a composition swapchain here: they
+ * go to a window that is not shown or through GDI, and a program that draws
+ * one frame per signal was not held back at all (3000 frames per second on a
+ * child window, issue 836; JUCE 8 up to 8.0.12 waits for the object).  Signal
+ * the object on the refresh period boundary that follows the present, the ones
+ * IDXGIOutput::WaitForVBlank() uses. */
+static LONGLONG frame_latency_boundary(const struct wined3d_swapchain *swapchain, LONGLONG *now, LONGLONG *freq)
+{
+    LARGE_INTEGER counter, frequency;
+    LONGLONG period;
+
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&counter);
+    period = frequency.QuadPart * swapchain->frame_latency_interval / swapchain->frame_latency_refresh_rate;
+    *now = counter.QuadPart;
+    *freq = frequency.QuadPart;
+    return (counter.QuadPart / period + 1) * period;
+}
+
+/* Called with the wined3d mutex held. */
+LONGLONG wined3d_swapchain_get_frame_latency_time(struct wined3d_swapchain *swapchain, unsigned int swap_interval)
+{
+    struct wined3d_display_mode mode;
+    LONGLONG now, freq;
+    LONG rate = 60;
+
+    if (SUCCEEDED(wined3d_swapchain_get_display_mode(swapchain, &mode, NULL)) && mode.refresh_rate)
+        rate = mode.refresh_rate;
+    InterlockedExchange(&swapchain->frame_latency_refresh_rate, rate);
+    InterlockedExchange(&swapchain->frame_latency_interval, swap_interval);
+    return frame_latency_boundary(swapchain, &now, &freq);
+}
+
+static void frame_latency_set_timer(struct wined3d_swapchain *swapchain)
+{
+    LONGLONG boundary, now, freq;
+    ULARGE_INTEGER due;
+    FILETIME time;
+
+    boundary = frame_latency_boundary(swapchain, &now, &freq);
+    due.QuadPart = -((boundary - now) * 10000000 / freq + 1);
+    time.dwLowDateTime = due.LowPart;
+    time.dwHighDateTime = due.HighPart;
+    SetThreadpoolTimer(swapchain->frame_latency_timer, &time, 0, 0);
+}
+
+static void CALLBACK frame_latency_timer_proc(TP_CALLBACK_INSTANCE *instance, void *context, TP_TIMER *timer)
+{
+    struct wined3d_swapchain *swapchain = context;
+
+    ReleaseSemaphore(swapchain->frame_latency_semaphore, 1, NULL);
+    if (InterlockedDecrement(&swapchain->frame_latency_pending) > 0)
+        frame_latency_set_timer(swapchain);
+}
+
+/* Called from the CS thread when a frame has been presented.  A present that
+ * took until after release_time, for instance because it waited for a vertical
+ * blank, is not delayed any further. */
+void wined3d_swapchain_release_frame_latency(struct wined3d_swapchain *swapchain, LONGLONG release_time)
+{
+    LARGE_INTEGER now;
+
+    if (release_time)
+    {
+        QueryPerformanceCounter(&now);
+        if (now.QuadPart < release_time && !swapchain->frame_latency_timer)
+            swapchain->frame_latency_timer = CreateThreadpoolTimer(frame_latency_timer_proc, swapchain, NULL);
+        if (now.QuadPart < release_time && swapchain->frame_latency_timer)
+        {
+            if (InterlockedIncrement(&swapchain->frame_latency_pending) == 1)
+                frame_latency_set_timer(swapchain);
+            return;
+        }
+    }
+    ReleaseSemaphore(swapchain->frame_latency_semaphore, 1, NULL);
 }
 
 HRESULT CDECL wined3d_swapchain_set_max_frame_latency(struct wined3d_swapchain *swapchain, unsigned int latency)

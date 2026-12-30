@@ -754,14 +754,11 @@ static LRESULT CALLBACK dcomp_target_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                  * depend on this timer for its frame-ready signal either. */
                 if (sc && (!present_thread_id || present_thread_id == GetCurrentThreadId()))
                 {
-                    /* Present(0,0) without dirty rects.  The expensive GPU
+                    /* A present without dirty rects.  The expensive GPU
                      * readback + StretchBlt is skipped in swapchain_blit_gdi
                      * when the composition buffer is already up-to-date
-                     * (no new rendering since the last Present1).  We still
-                     * call Present so JUCE's SwapChain event loop gets its
-                     * frame-ready signal — without it, input events stall. */
-                    IDXGISwapChain4_Present(sc, 0, 0);
-
+                     * (no new rendering since the last Present1). */
+                    d3d11_swapchain_repeat_present(d3d11_swapchain_from_IDXGISwapChain4(sc));
                 }
                 else
                 {

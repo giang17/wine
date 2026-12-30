@@ -1350,6 +1350,14 @@ enum wined3d_memory_segment_group
 #define WINED3DDEVCAPS_RTPATCHHANDLEZERO                        0x00800000
 #define WINED3DDEVCAPS_NPATCHES                                 0x01000000
 
+/* wined3d_swapchain_present() */
+/* The frames of the swapchain are not shown on a vertical blank: signal the
+ * frame latency object on a refresh period boundary (composition swapchains). */
+#define WINED3D_PRESENT_PACE_FRAME_LATENCY                      0x01000000
+/* Not a frame of the application, which did not wait for this one: leave the
+ * frame latency object alone. Only for swapchains with a waitable object. */
+#define WINED3D_PRESENT_NO_FRAME_LATENCY                        0x02000000
+
 #define WINED3D_LEGACY_DEPTH_BIAS                               0x00000001
 #define WINED3D_NO3D                                            0x00000002
 #define WINED3D_PRESENT_CONVERSION                              0x00000008

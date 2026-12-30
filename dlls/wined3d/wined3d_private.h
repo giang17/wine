@@ -4133,6 +4133,10 @@ struct wined3d_swapchain
     unsigned int swap_interval;
     unsigned int max_frame_latency;
     HANDLE frame_latency_semaphore;
+    /* See wined3d_swapchain_release_frame_latency(). */
+    PTP_TIMER frame_latency_timer;
+    LONG frame_latency_pending;
+    LONG frame_latency_refresh_rate, frame_latency_interval;
     unsigned int current_buffer_index;
 
     /* Performance tracking */
@@ -4253,6 +4257,8 @@ struct wined3d_swapchain
 
 void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
 void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
+LONGLONG wined3d_swapchain_get_frame_latency_time(struct wined3d_swapchain *swapchain, unsigned int swap_interval);
+void wined3d_swapchain_release_frame_latency(struct wined3d_swapchain *swapchain, LONGLONG release_time);
 struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
 bool wined3d_swapchain_keeps_back_buffers(const struct wined3d_swapchain *swapchain);
 bool wined3d_swapchain_gdi_present_forced(const struct wined3d_swapchain *swapchain);

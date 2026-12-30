@@ -172,6 +172,8 @@ struct wined3d_cs_present
     RECT dst_rect;
     unsigned int swap_interval;
     uint32_t flags;
+    /* When to signal the frame latency object, 0 for at once. */
+    LONGLONG frame_latency_time;
     /* Snapshot of the composition dirty rects at emit time, handed off to the
      * CS thread so the present path does not read the live client-side buffer
      * (which the app may concurrently overwrite for the next frame). */
@@ -827,7 +829,8 @@ static void wined3d_cs_exec_present(struct wined3d_cs *cs, const void *data)
         }
     }
 
-    ReleaseSemaphore(swapchain->frame_latency_semaphore, 1, NULL);
+    if (!(op->flags & WINED3D_PRESENT_NO_FRAME_LATENCY))
+        wined3d_swapchain_release_frame_latency(swapchain, op->frame_latency_time);
 }
 
 static void wined3d_cs_release_frame_latency(void *object)
@@ -861,6 +864,9 @@ HRESULT wined3d_cs_emit_present(struct wined3d_cs *cs, struct wined3d_swapchain 
     op->dst_rect = *dst_rect;
     op->swap_interval = swap_interval;
     op->flags = flags;
+    op->frame_latency_time = 0;
+    if ((flags & WINED3D_PRESENT_PACE_FRAME_LATENCY) && swap_interval)
+        op->frame_latency_time = wined3d_swapchain_get_frame_latency_time(swapchain, swap_interval);
 
     /* Snapshot the client-side dirty rects into the op.  This runs on the app
      * thread under wined3d_mutex (held by wined3d_swapchain_present), in program
