@@ -20852,6 +20852,105 @@ static void test_fill_hollow_figures(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static void add_curve_circle(ID2D1GeometrySink *sink, float x, float y, float r)
+{
+    const float c = 0.41421356f * r, d = 0.70710678f * r;
+    D2D1_POINT_2F point;
+
+    set_point(&point, x + r, y);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    quadratic_to(sink, x + r, y + c, x + d, y + d);
+    quadratic_to(sink, x + c, y + r, x, y + r);
+    quadratic_to(sink, x - c, y + r, x - d, y + d);
+    quadratic_to(sink, x - r, y + c, x - r, y);
+    quadratic_to(sink, x - r, y - c, x - d, y - d);
+    quadratic_to(sink, x - c, y - r, x, y - r);
+    quadratic_to(sink, x + c, y - r, x + d, y - d);
+    quadratic_to(sink, x + r, y - c, x + r, y);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+}
+
+/* A figure of two curves has only two vertices. Standing apart from the other
+ * figures of a path, it does not change how these are drawn. */
+static void test_fill_two_curve_figure(BOOL d3d11)
+{
+    unsigned int i, x, y, count, lens_count;
+    struct d2d1_test_context ctx;
+    struct resource_readback rb;
+    ID2D1SolidColorBrush *brush;
+    ID2D1PathGeometry *path;
+    ID2D1GeometrySink *sink;
+    D2D1_POINT_2F point;
+    D2D1_COLOR_F color;
+    DWORD *pixels;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    ID2D1RenderTarget_SetDpi(ctx.rt, 96.0f, 96.0f);
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(ctx.rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+    pixels = malloc(640 * 480 * sizeof(*pixels));
+
+    for (i = 0, count = lens_count = 0; i < 2; ++i)
+    {
+        hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        hr = ID2D1PathGeometry_Open(path, &sink);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        for (y = 0; y < 4; ++y)
+        {
+            for (x = 0; x < 5; ++x)
+                add_curve_circle(sink, 60.3f + 70.0f * x, 60.7f + 90.0f * y, 24.6f + x + y);
+        }
+        if (i)
+        {
+            set_point(&point, 500.2f, 200.4f);
+            ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+            quadratic_to(sink, 550.0f, 140.0f, 600.6f, 210.3f);
+            quadratic_to(sink, 550.0f, 270.0f, 500.2f, 200.4f);
+            ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+        }
+        hr = ID2D1GeometrySink_Close(sink);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID2D1GeometrySink_Release(sink);
+
+        ID2D1RenderTarget_BeginDraw(ctx.rt);
+        ID2D1RenderTarget_Clear(ctx.rt, &color);
+        ID2D1RenderTarget_FillGeometry(ctx.rt, (ID2D1Geometry *)path, (ID2D1Brush *)brush, NULL);
+        hr = ID2D1RenderTarget_EndDraw(ctx.rt, NULL, NULL);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID2D1PathGeometry_Release(path);
+
+        get_surface_readback(&ctx, &rb);
+        for (y = 0; y < 480; ++y)
+        {
+            for (x = 0; x < 640; ++x)
+            {
+                DWORD colour = get_readback_colour(&rb, x, y);
+
+                if (!i)
+                    pixels[y * 640 + x] = colour;
+                else if (x >= 480)
+                    lens_count += colour == 0xffffffff;
+                else if (pixels[y * 640 + x] != colour)
+                    ++count;
+            }
+        }
+        release_resource_readback(&rb);
+    }
+    ok(!count, "%u pixels differ.\n", count);
+    /* The two parabola segments cover 4351 square pixels. */
+    ok(lens_count > 4000 && lens_count < 4351, "Got %u pixels.\n", lens_count);
+
+    free(pixels);
+    ID2D1SolidColorBrush_Release(brush);
+    release_test_context(&ctx);
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -22005,6 +22104,7 @@ START_TEST(d2d1)
     queue_test(test_geometry_realization_transforms);
     queue_test(test_fill_mesh_cache);
     queue_test(test_fill_hollow_figures);
+    queue_test(test_fill_two_curve_figure);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
