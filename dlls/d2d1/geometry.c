@@ -4287,7 +4287,7 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
         vertex_count += geometry->u.path.figures[i].vertex_count;
     }
 
-    if (vertex_count < 3)
+    if (!vertex_count || (vertex_count < 3 && !geometry->fill.bezier_vertex_count))
     {
         WARN("Geometry has %lu vertices.\n", (long)vertex_count);
         return S_OK;
@@ -4319,7 +4319,20 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
     if (vertex_count < 3)
     {
         WARN("Geometry has %lu vertices after eliminating duplicates.\n", (long)vertex_count);
-        free(vertices);
+        /* A figure of two curves has two vertices and is filled by its curve
+         * triangles alone. Their corners have to be found among the vertices
+         * of the fill nevertheless: when the figure is a group of a larger
+         * path, a missing corner made the antialiasing give up the seams
+         * between curves and faces for the whole path. */
+        if (geometry->fill.bezier_vertex_count)
+        {
+            geometry->fill.vertices = vertices;
+            geometry->fill.vertex_count = vertex_count;
+        }
+        else
+        {
+            free(vertices);
+        }
         return S_OK;
     }
 
