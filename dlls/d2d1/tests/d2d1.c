@@ -20228,6 +20228,222 @@ static void test_fill_mesh_cache(BOOL d3d11)
     CoUninitialize();
 }
 
+static void add_hollow_test_square(ID2D1GeometrySink *sink, float a, float b, BOOL reverse, D2D1_FIGURE_BEGIN begin)
+{
+    D2D1_POINT_2F p[4];
+    unsigned int i;
+
+    set_point(&p[0], a, a);
+    set_point(&p[1], b, a);
+    set_point(&p[2], b, b);
+    set_point(&p[3], a, b);
+    ID2D1GeometrySink_BeginFigure(sink, p[0], begin);
+    for (i = 1; i < 4; ++i)
+        ID2D1GeometrySink_AddLine(sink, p[reverse ? 4 - i : i]);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+}
+
+/* Two filled figures, one with curves, and with "hollow" a polygon and a
+ * figure with curves that cross them. */
+static ID2D1PathGeometry *create_hollow_test_path(ID2D1Factory *factory, D2D1_FILL_MODE mode, BOOL hollow)
+{
+    ID2D1PathGeometry *path;
+    ID2D1GeometrySink *sink;
+    D2D1_POINT_2F point;
+    HRESULT hr;
+
+    hr = ID2D1Factory_CreatePathGeometry(factory, &path);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(path, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_SetFillMode(sink, mode);
+    if (hollow)
+    {
+        set_point(&point, 150.3f, 90.2f);
+        ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
+        line_to(sink, 330.8f, 171.4f);
+        line_to(sink, 201.1f, 402.7f);
+        line_to(sink, 118.6f, 255.9f);
+        ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    }
+    set_point(&point, 80.4f, 121.7f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    line_to(sink, 290.9f, 140.2f);
+    line_to(sink, 260.5f, 350.6f);
+    line_to(sink, 101.2f, 310.3f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    if (hollow)
+    {
+        set_point(&point, 180.7f, 160.9f);
+        ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
+        quadratic_to(sink, 420.2f, 180.3f, 440.6f, 300.8f);
+        quadratic_to(sink, 300.4f, 420.5f, 180.7f, 160.9f);
+        ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    }
+    set_point(&point, 240.6f, 200.1f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    quadratic_to(sink, 480.3f, 160.7f, 460.9f, 330.2f);
+    quadratic_to(sink, 340.8f, 460.4f, 240.6f, 200.1f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    return path;
+}
+
+/* Hollow figures are not part of the filled area: they neither add to it nor
+ * cut holes into it, and they leave the edges of the filled figures alone. */
+static void test_fill_hollow_figures(BOOL d3d11)
+{
+    static const struct
+    {
+        BOOL outer, inner;
+        D2D1_FIGURE_BEGIN outer_begin, inner_begin;
+        BOOL reverse;
+        BOOL ring_filled, inner_filled;
+    }
+    tests[] =
+    {
+        {TRUE, TRUE,  D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, FALSE, TRUE,  TRUE},
+        {TRUE, TRUE,  D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, TRUE,  TRUE,  TRUE},
+        {TRUE, TRUE,  D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_BEGIN_FILLED, FALSE, FALSE, TRUE},
+        {TRUE, TRUE,  D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_BEGIN_FILLED, TRUE,  FALSE, TRUE},
+        {TRUE, TRUE,  D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_BEGIN_HOLLOW, FALSE, FALSE, FALSE},
+        {TRUE, FALSE, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_BEGIN_HOLLOW, FALSE, FALSE, FALSE},
+        {TRUE, FALSE, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, FALSE, TRUE,  TRUE},
+    };
+    /* The ring between the squares, then the inner square. */
+    static const D2D1_POINT_2F points[] =
+    {
+        {181.0f, 181.0f}, {331.0f, 181.0f}, {181.0f, 331.0f}, {331.0f, 331.0f},
+        {221.0f, 236.0f}, {291.0f, 236.0f}, {256.0f, 296.0f},
+    };
+    static const D2D1_FILL_MODE modes[] = {D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING};
+    ID2D1PathGeometry *path, *reference;
+    unsigned int i, j, k, x, y, count;
+    struct d2d1_test_context ctx;
+    struct resource_readback rb;
+    ID2D1SolidColorBrush *brush;
+    float area, expected_area;
+    ID2D1GeometrySink *sink;
+    BOOL contains, expected;
+    D2D1_COLOR_F color;
+    DWORD *pixels;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    ID2D1RenderTarget_SetDpi(ctx.rt, 96.0f, 96.0f);
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(ctx.rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+
+    for (j = 0; j < ARRAY_SIZE(modes); ++j)
+    {
+        for (i = 0; i < ARRAY_SIZE(tests); ++i)
+        {
+            winetest_push_context("Mode %u, test %u", modes[j], i);
+
+            hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            hr = ID2D1PathGeometry_Open(path, &sink);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ID2D1GeometrySink_SetFillMode(sink, modes[j]);
+            if (tests[i].outer)
+                add_hollow_test_square(sink, 156.0f, 356.0f, FALSE, tests[i].outer_begin);
+            if (tests[i].inner)
+                add_hollow_test_square(sink, 206.0f, 306.0f, tests[i].reverse, tests[i].inner_begin);
+            hr = ID2D1GeometrySink_Close(sink);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ID2D1GeometrySink_Release(sink);
+
+            ID2D1RenderTarget_BeginDraw(ctx.rt);
+            ID2D1RenderTarget_Clear(ctx.rt, &color);
+            ID2D1RenderTarget_FillGeometry(ctx.rt, (ID2D1Geometry *)path, (ID2D1Brush *)brush, NULL);
+            hr = ID2D1RenderTarget_EndDraw(ctx.rt, NULL, NULL);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+            get_surface_readback(&ctx, &rb);
+            for (k = 0; k < ARRAY_SIZE(points); ++k)
+            {
+                DWORD colour = get_readback_colour(&rb, points[k].x, points[k].y);
+
+                expected = k < 4 ? tests[i].ring_filled : tests[i].inner_filled;
+                ok(colour == (expected ? 0xffffffff : 0xff000000), "Point %u: got colour 0x%08lx.\n", k, colour);
+                contains = !expected;
+                hr = ID2D1PathGeometry_FillContainsPoint(path, points[k], NULL, 0.0f, &contains);
+                ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+                ok(contains == expected, "Point %u: got contains %d.\n", k, contains);
+            }
+            release_resource_readback(&rb);
+
+            expected_area = (tests[i].ring_filled ? 30000.0f : 0.0f) + (tests[i].inner_filled ? 10000.0f : 0.0f);
+            hr = ID2D1PathGeometry_ComputeArea(path, NULL, 0.0f, &area);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ok(compare_float(area, expected_area, 1), "Got area %.8e, expected %.8e.\n", area, expected_area);
+
+            ID2D1PathGeometry_Release(path);
+            winetest_pop_context();
+        }
+
+        /* Hollow figures that cross the filled ones change no pixel. */
+        winetest_push_context("Mode %u", modes[j]);
+        path = create_hollow_test_path(ctx.factory, modes[j], TRUE);
+        reference = create_hollow_test_path(ctx.factory, modes[j], FALSE);
+
+        pixels = malloc(640 * 480 * sizeof(*pixels));
+        for (i = 0, count = 0; i < 2; ++i)
+        {
+            ID2D1RenderTarget_BeginDraw(ctx.rt);
+            ID2D1RenderTarget_Clear(ctx.rt, &color);
+            ID2D1RenderTarget_FillGeometry(ctx.rt, (ID2D1Geometry *)(i ? path : reference), (ID2D1Brush *)brush, NULL);
+            hr = ID2D1RenderTarget_EndDraw(ctx.rt, NULL, NULL);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            get_surface_readback(&ctx, &rb);
+            for (y = 0; y < 480; ++y)
+            {
+                for (x = 0; x < 640; ++x)
+                {
+                    if (!i)
+                        pixels[y * 640 + x] = get_readback_colour(&rb, x, y);
+                    else if (pixels[y * 640 + x] != get_readback_colour(&rb, x, y))
+                        ++count;
+                }
+            }
+            release_resource_readback(&rb);
+        }
+        ok(!count, "%u pixels differ.\n", count);
+        ok(pixels[230 * 640 + 180] == 0xffffffff, "Got unexpected colour 0x%08lx.\n", pixels[230 * 640 + 180]);
+        free(pixels);
+
+        for (y = 0, count = 0; y < 480; y += 5)
+        {
+            for (x = 0; x < 640; x += 5)
+            {
+                D2D1_POINT_2F point;
+
+                set_point(&point, x + 0.4f, y + 0.6f);
+                hr = ID2D1PathGeometry_FillContainsPoint(reference, point, NULL, 0.0f, &expected);
+                ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+                hr = ID2D1PathGeometry_FillContainsPoint(path, point, NULL, 0.0f, &contains);
+                ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+                if (contains != expected)
+                    ++count;
+            }
+        }
+        ok(!count, "%u points differ.\n", count);
+        ID2D1PathGeometry_Release(reference);
+        ID2D1PathGeometry_Release(path);
+        winetest_pop_context();
+    }
+
+    ID2D1SolidColorBrush_Release(brush);
+    release_test_context(&ctx);
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -20653,6 +20869,7 @@ START_TEST(d2d1)
     queue_test(test_geometry_realization);
     queue_test(test_geometry_realization_transforms);
     queue_test(test_fill_mesh_cache);
+    queue_test(test_fill_hollow_figures);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
