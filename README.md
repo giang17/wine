@@ -10,6 +10,7 @@
   <a href="https://github.com/giang17/wine/commits/d2d1-dcomp-11.0"><img alt="Last commit" src="https://img.shields.io/github/last-commit/giang17/wine/d2d1-dcomp-11.0?label=last%20commit"></a>
   <a href="LICENSE"><img alt="License: LGPL-2.1-or-later" src="https://img.shields.io/badge/license-LGPL--2.1--or--later-green"></a>
   <a href="https://github.com/giang17/wine/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/giang17/wine?style=flat&label=stars"></a>
+  <a href="https://github.com/sponsors/giang17"><img alt="Sponsor" src="https://img.shields.io/badge/sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white"></a>
 </p>
 
 <p>
@@ -28,11 +29,23 @@
 ## What this fork makes possible
 
 Current Windows audio software draws its windows with **DirectComposition**, **Direct2D**,
-**DirectWrite** and **DXGI**. Unmodified Wine does not implement DirectComposition, and its
+**DirectWrite** and **DXGI**. **Unmodified Wine does not implement DirectComposition**, and its
 Direct2D lacks functions this software calls, so windows open black, flicker or lose their
 artwork, or the application stops before its first window. This fork implements
 DirectComposition, fills gaps in the other three, fixes the Wine code around them from the X11
 driver to the installers, and is in daily use for music production.
+
+DirectComposition in unmodified Wine, as of 30 December 2026:
+
+- **Code:** in Wine 11.0, 12.0-rc3 and the development branch, the three functions that create a
+  DirectComposition device only return `E_NOTIMPL`
+  ([`dlls/dcomp/device.c`](https://github.com/wine-mirror/wine/blob/4b6832c74120862389b8a273a68a00efd1fbc288/dlls/dcomp/device.c)).
+- **Changes since 11.0:** two commits to `dlls/dcomp`, one about version resources, one about no
+  longer preferring a native DLL. Neither adds a function.
+- **Merge requests:** a search of the open ones at WineHQ for "DirectComposition" finds none.
+
+Here is a selection of the fixes in this fork, with examples from each area; the complete lists
+are linked below the table.
 
 | | With this fork | Without its fixes |
 |---|---|---|
