@@ -21,12 +21,10 @@
   <a href="#verifying-this-fork">Verifying this fork</a>
 </p>
 
-<p>
-  <a href="#what-the-fork-changes"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fork-changes-dark.png">
-    <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fork-changes-light.png" width="800" alt="Compared with Wine 11.0, as of 30 December 2026: more than 90 functions that are stubs there are implemented, about half of them in Direct2D. DirectComposition, three stubs there, is more than 10,000 lines of code. More than 180 commits from later Wine versions are backported.">
-  </picture></a>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fork-changes-dark.png">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fork-changes-light.png" width="800" alt="Compared with Wine 11.0, as of 30 December 2026: more than 90 functions that are stubs there are implemented, about half of them in Direct2D. DirectComposition, three stubs there, is more than 10,000 lines of code. More than 180 commits from later Wine versions are backported.">
+</picture>
 
 ## What this fork makes possible
 
