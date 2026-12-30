@@ -731,3 +731,19 @@ each. *Above* and *below* refer to this file.
   frames on 12.0-rc3 and 7 on 11.0 before and none now, and 30 of 30 single changes show the right
   picture as before. Trees with surfaces or composition textures are composed on every tick as before.
   `WINE_DCOMP_IDLE_GATE=0` turns the check off (issue 830)
+- **dxgi**: the frame latency object of a composition swapchain follows the refresh rate. It was
+  signalled as soon as `Present()` returned, whatever the sync interval, so a program that draws
+  one frame per signal was not held back at all, while dcomp shows at most one frame per 15 ms.
+  With a sync interval it is now signalled on the next refresh period boundary, the same one
+  `IDXGIOutput::WaitForVBlank()` waits for; without one, at once as before. Windows 10 does the same,
+  also for a swapchain that no visual shows (measured in a virtual machine). A test program on a
+  child window, the way a plugin editor sits in its host, on NVIDIA at 60 Hz: 3017 frames per second
+  and 109 % of a core before, 60 and 4 % now; on 12.0-rc3 2888 frames and 108 % before. The plugins
+  tried in REAPER (Korg Trinity and Prophecy, Cymatics Hotline, OB-Xd) stay below that rate by
+  themselves and draw as many frames as before. Reported and first fixed by Mark12870 for the
+  Flatpak app Cabinet, where several JUCE 8 editors saturated the thread of one plugin host
+  (Cabinet issue 55); the code here is separate. `GetFrameLatencyWaitableObject()` returns a new
+  handle on each call, as on Windows: on 11.0 the object no longer worked once the application had
+  closed its handle. On 12.0-rc3 the signal comes from the semaphore in wined3d, and the presents
+  with which the fork repeats a picture no longer add a signal to it.
+  `WINE_DXGI_COMPOSITION_PACING=0` turns the pacing off (issue 836)
