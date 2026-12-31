@@ -20770,6 +20770,151 @@ static void test_fill_contains_point(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+/* Vertices that lie on a line do not change the fill, and only such vertices
+ * may be left out, whatever the unit of the path is. */
+static void test_fill_collinear_vertices(BOOL d3d11)
+{
+    static const float sides[] = {100.0f, 1.0f, 0.002f, 0.0009f, 0.0001f};
+    struct d2d1_test_context ctx;
+    struct resource_readback rb;
+    ID2D1SolidColorBrush *brush;
+    D2D1_MATRIX_3X2_F matrix;
+    ID2D1PathGeometry *path;
+    ID2D1GeometrySink *sink;
+    unsigned int i, x, y;
+    D2D1_POINT_2F point;
+    D2D1_COLOR_F color;
+    DWORD colour;
+    float area;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    ID2D1RenderTarget_SetDpi(ctx.rt, 96.0f, 96.0f);
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(ctx.rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+
+    /* A square that is always drawn 100 pixels wide, with a point on one side. */
+    for (i = 0; i < ARRAY_SIZE(sides); ++i)
+    {
+        const float a = sides[i];
+        unsigned int count = 0;
+
+        winetest_push_context("Side %.8e", a);
+
+        hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        hr = ID2D1PathGeometry_Open(path, &sink);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        set_point(&point, 0.0f, 0.0f);
+        ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+        line_to(sink, a, 0.0f);
+        line_to(sink, a, a / 2.0f);
+        line_to(sink, a, a);
+        line_to(sink, 0.0f, a);
+        ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+        hr = ID2D1GeometrySink_Close(sink);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID2D1GeometrySink_Release(sink);
+
+        set_matrix_identity(&matrix);
+        matrix._11 = matrix._22 = 100.0f / a;
+        matrix._31 = matrix._32 = 200.0f;
+        hr = ID2D1PathGeometry_ComputeArea(path, &matrix, 0.0f, &area);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ok(fabsf(area - 10000.0f) < 1.0f, "Got area %.8e.\n", area);
+
+        ID2D1RenderTarget_BeginDraw(ctx.rt);
+        ID2D1RenderTarget_Clear(ctx.rt, &color);
+        ID2D1RenderTarget_SetTransform(ctx.rt, &matrix);
+        ID2D1RenderTarget_FillGeometry(ctx.rt, (ID2D1Geometry *)path, (ID2D1Brush *)brush, NULL);
+        hr = ID2D1RenderTarget_EndDraw(ctx.rt, NULL, NULL);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID2D1PathGeometry_Release(path);
+
+        get_surface_readback(&ctx, &rb);
+        for (y = 0; y < 480; ++y)
+        {
+            for (x = 0; x < 640; ++x)
+            {
+                /* The pixels at the edges depend on the rounding. */
+                if ((x >= 199 && x <= 200) || (x >= 299 && x <= 300) || (y >= 199 && y <= 200) || (y >= 299 && y <= 300))
+                    continue;
+                colour = get_readback_colour(&rb, x, y);
+                if (colour != (x > 200 && x < 299 && y > 200 && y < 299 ? 0xffffffff : 0xff000000))
+                    ++count;
+            }
+        }
+        release_resource_readback(&rb);
+        ok(!count, "%u pixels differ.\n", count);
+
+        winetest_pop_context();
+    }
+
+    /* A line that goes on in the direction of the chord of the curve before it. */
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(path, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 100.0f, 100.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    quadratic_to(sink, 150.0f, 200.0f, 200.0f, 100.0f);
+    line_to(sink, 300.0f, 100.0f);
+    line_to(sink, 300.0f, 50.0f);
+    line_to(sink, 100.0f, 50.0f);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    /* The rectangle and a parabola segment. */
+    hr = ID2D1PathGeometry_ComputeArea(path, NULL, 0.01f, &area);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ok(fabsf(area - 13333.3f) < 5.0f, "Got area %.8e.\n", area);
+
+    ID2D1RenderTarget_BeginDraw(ctx.rt);
+    ID2D1RenderTarget_Clear(ctx.rt, &color);
+    set_matrix_identity(&matrix);
+    ID2D1RenderTarget_SetTransform(ctx.rt, &matrix);
+    ID2D1RenderTarget_FillGeometry(ctx.rt, (ID2D1Geometry *)path, (ID2D1Brush *)brush, NULL);
+    hr = ID2D1RenderTarget_EndDraw(ctx.rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1PathGeometry_Release(path);
+    get_surface_readback(&ctx, &rb);
+    colour = get_readback_colour(&rb, 150, 140);
+    ok(colour == 0xffffffff, "Got unexpected colour 0x%08lx.\n", colour);
+    colour = get_readback_colour(&rb, 240, 120);
+    ok(colour == 0xff000000, "Got unexpected colour 0x%08lx.\n", colour);
+    colour = get_readback_colour(&rb, 250, 90);
+    ok(colour == 0xffffffff, "Got unexpected colour 0x%08lx.\n", colour);
+    release_resource_readback(&rb);
+
+    /* A half circle of steps so short that every vertex lies nearly on the
+     * line between its neighbours. */
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(path, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 300.0f, 200.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    for (i = 1; i <= 15000; ++i)
+        line_to(sink, 200.0f + 100.0f * cosf(i * (float)M_PI / 15000.0f), 200.0f + 100.0f * sinf(i * (float)M_PI / 15000.0f));
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+    hr = ID2D1PathGeometry_ComputeArea(path, NULL, 0.0f, &area);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ok(fabsf(area - 15707.96f) < 1.0f, "Got area %.8e.\n", area);
+    ID2D1PathGeometry_Release(path);
+
+    ID2D1SolidColorBrush_Release(brush);
+    release_test_context(&ctx);
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -21198,6 +21343,7 @@ START_TEST(d2d1)
     queue_test(test_fill_hollow_figures);
     queue_test(test_fill_two_curve_figure);
     queue_test(test_fill_contains_point);
+    queue_test(test_fill_collinear_vertices);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
