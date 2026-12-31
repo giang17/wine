@@ -6293,13 +6293,75 @@ static void d2d_fill_cache_insert(const struct d2d_blob *key, uint32_t hash, con
     LeaveCriticalSection(&d2d_fill_cache_cs);
 }
 
-/* Remove collinear LINE vertices from figures to reduce CDT complexity. This is
- * safe because the outline data is already computed in EndFigure, and removing
- * collinear points does not change the filled area. One pass moves the vertices
+/* The directions, seen from the vertex before them, of the lines that pass all
+ * the vertices left out so far within the tolerance. */
+struct d2d_line_cone
+{
+    BOOL limited;
+    double lo_x, lo_y, hi_x, hi_y;
+};
+
+/* Whether the line from a to c passes b and the vertices left out before it
+ * within the tolerance; the cone is narrowed by b then. The line may end on
+ * the way back: what runs out and back along a line encloses no area. */
+static BOOL d2d_line_cone_add(struct d2d_line_cone *cone, const D2D1_POINT_2F *a,
+        const D2D1_POINT_2F *b, const D2D1_POINT_2F *c, double tolerance)
+{
+    double x = (double)b->x - a->x, y = (double)b->y - a->y, length = sqrt(x * x + y * y);
+    struct d2d_line_cone n = *cone;
+
+    if (length > tolerance)
+    {
+        double nx = -y / length * tolerance, ny = x / length * tolerance;
+
+        if (n.limited && x * (n.lo_x + n.hi_x) + y * (n.lo_y + n.hi_y) < 0.0)
+        {
+            x = -x;
+            y = -y;
+            nx = -nx;
+            ny = -ny;
+        }
+        if (!n.limited || n.lo_x * (y - ny) - n.lo_y * (x - nx) > 0.0)
+        {
+            n.lo_x = x - nx;
+            n.lo_y = y - ny;
+        }
+        if (!n.limited || n.hi_x * (y + ny) - n.hi_y * (x + nx) < 0.0)
+        {
+            n.hi_x = x + nx;
+            n.hi_y = y + ny;
+        }
+        n.limited = TRUE;
+    }
+
+    x = (double)c->x - a->x;
+    y = (double)c->y - a->y;
+    if (n.limited && sqrt(x * x + y * y) > tolerance)
+    {
+        if (x * (n.lo_x + n.hi_x) + y * (n.lo_y + n.hi_y) < 0.0)
+        {
+            x = -x;
+            y = -y;
+        }
+        /* Written so that a NaN keeps the vertex. */
+        if (!(n.lo_x * y - n.lo_y * x >= 0.0 && n.hi_x * y - n.hi_y * x <= 0.0))
+            return FALSE;
+    }
+    *cone = n;
+    return TRUE;
+}
+
+/* Remove vertices between two lines that lie on the line between their
+ * neighbours, to reduce the complexity of the triangulation. This is safe
+ * because the outline data is already computed in EndFigure(), and removing
+ * such points does not change the filled area. One pass moves the vertices
  * that stay down behind the last one kept; removing them one at a time moved
  * the rest of the figure each time, quadratic in the vertex count (wine-dev
- * issue 572: Serum 2's zoomed oscillator view froze in this loop). Each vertex
- * is tested against the last one kept and the next one, as before. */
+ * issue 572: Serum 2's zoomed oscillator view froze in this loop).
+ *
+ * A vertex counts as lying on the line within the precision its coordinates
+ * have. An absolute limit took every corner of a path in very small units for
+ * a straight line. The end of a curve stays, whatever follows it (issue 842). */
 static void d2d_path_geometry_remove_collinear_vertices(struct d2d_geometry *geometry)
 {
     size_t i;
@@ -6309,22 +6371,24 @@ static void d2d_path_geometry_remove_collinear_vertices(struct d2d_geometry *geo
         struct d2d_figure *figure = &geometry->u.path.figures[i];
         size_t k, kept, count = figure->vertex_count;
         D2D1_POINT_2F *v = figure->vertices;
+        struct d2d_line_cone cone = {0};
+        float extent = 0.0f;
+        double tolerance;
 
         if (count < 3)
             continue;
 
+        for (k = 0; k < count; ++k)
+            extent = max(extent, max(fabsf(v[k].x), fabsf(v[k].y)));
+        tolerance = 2.0 * FLT_EPSILON * extent;
+
         for (k = kept = 1; k + 1 < count; ++k)
         {
-            if (figure->vertex_types[k] == D2D_VERTEX_TYPE_LINE)
-            {
-                /* Check if vertex k is collinear with the last kept vertex and k+1
-                 * using cross product. */
-                float cross = (v[k].x - v[kept - 1].x) * (v[k + 1].y - v[kept - 1].y)
-                        - (v[k].y - v[kept - 1].y) * (v[k + 1].x - v[kept - 1].x);
-
-                if (cross >= -1e-6f && cross <= 1e-6f)
-                    continue;
-            }
+            if (figure->vertex_types[kept - 1] == D2D_VERTEX_TYPE_LINE
+                    && figure->vertex_types[k] == D2D_VERTEX_TYPE_LINE
+                    && d2d_line_cone_add(&cone, &v[kept - 1], &v[k], &v[k + 1], tolerance))
+                continue;
+            cone.limited = FALSE;
             v[kept] = v[k];
             figure->vertex_types[kept] = figure->vertex_types[k];
             ++kept;
