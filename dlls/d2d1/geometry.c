@@ -7695,27 +7695,277 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_StrokeContainsPoint(ID2D1Path
     return S_OK;
 }
 
+/* FillContainsPoint() for the geometries that Simplify() gives the outline of.
+ *
+ * Windows takes a point as inside when it lies in the filled area, or when it
+ * is less than the tolerance away from the outline of a filled figure, on
+ * either side of it. Both hold after the transform, a tolerance that is not
+ * positive means the default, and the open end of a figure is closed. An
+ * outline without area counts too: a line, or a figure that cancels another.
+ *
+ * The outline is not flattened as a whole. A curve is only split where the
+ * point is within the tolerance of the bounds of its control points. Anywhere
+ * else a ray from the point to the right crosses the curve as often as its
+ * chord, counted with the direction. */
+#define D2D_CONTAINS_MAX_DEPTH 16
+
+struct d2d_contains_sink
+{
+    ID2D1SimplifiedGeometrySink ID2D1SimplifiedGeometrySink_iface;
+    D2D1_FILL_MODE fill_mode;
+    /* The points of the figure are kept relative to the point tested. */
+    D2D1_POINT_2F point, first, last;
+    float tolerance;
+    BOOL filled, on_outline;
+    int crossings, winding;
+};
+
+static inline struct d2d_contains_sink *contains_sink_from_ID2D1SimplifiedGeometrySink(
+        ID2D1SimplifiedGeometrySink *iface)
+{
+    return CONTAINING_RECORD(iface, struct d2d_contains_sink, ID2D1SimplifiedGeometrySink_iface);
+}
+
+static void d2d_contains_sink_line(struct d2d_contains_sink *sink, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *p1)
+{
+    D2D1_POINT_2F v, q = *p0;
+    float l, t;
+
+    /* Neither crossed by the ray, which runs to the right, nor near. */
+    if ((p0->y > sink->tolerance && p1->y > sink->tolerance)
+            || (p0->y < -sink->tolerance && p1->y < -sink->tolerance)
+            || (p0->x < -sink->tolerance && p1->x < -sink->tolerance))
+        return;
+
+    d2d_point_subtract(&v, p1, p0);
+
+    if ((0.0f < p0->y) != (0.0f < p1->y) && -p0->x < v.x * (-p0->y / v.y))
+    {
+        ++sink->crossings;
+        sink->winding += 0.0f < p0->y ? 1 : -1;
+    }
+
+    /* The point of the line closest to the point tested. */
+    if ((l = d2d_point_dot(&v, &v)) > 0.0f)
+    {
+        t = min(max(-d2d_point_dot(p0, &v) / l, 0.0f), 1.0f);
+        q.x += t * v.x;
+        q.y += t * v.y;
+    }
+    if (d2d_point_dot(&q, &q) < sink->tolerance * sink->tolerance)
+        sink->on_outline = TRUE;
+}
+
+static void d2d_contains_sink_cubic(struct d2d_contains_sink *sink, const D2D1_POINT_2F *p0,
+        const D2D1_BEZIER_SEGMENT *b, unsigned int depth)
+{
+    D2D1_BEZIER_SEGMENT b0, b1;
+    D2D1_RECT_F bounds;
+    D2D1_POINT_2F q;
+    float d, limit;
+
+    if (sink->on_outline)
+        return;
+
+    bounds.left = bounds.right = p0->x;
+    bounds.top = bounds.bottom = p0->y;
+    d2d_rect_expand(&bounds, &b->point1);
+    d2d_rect_expand(&bounds, &b->point2);
+    d2d_rect_expand(&bounds, &b->point3);
+
+    if (bounds.top > sink->tolerance || bounds.bottom < -sink->tolerance || bounds.right < -sink->tolerance)
+        return;
+    if (bounds.left > sink->tolerance)
+    {
+        d2d_contains_sink_line(sink, p0, &b->point3);
+        return;
+    }
+
+    /* The deviation from the chord, see d2d_geometry_flatten_cubic(). */
+    d2d_point_lerp(&q, p0, &b->point2, 0.5f);
+    d2d_point_subtract(&q, &b->point1, &q);
+    d = fabsf(q.x) + fabsf(q.y);
+    d2d_point_lerp(&q, &b->point1, &b->point3, 0.5f);
+    d2d_point_subtract(&q, &b->point2, &q);
+    d += fabsf(q.x) + fabsf(q.y);
+    limit = 0.01f * sink->tolerance;
+
+    /* Written so that a NaN ends the recursion. */
+    if (depth >= D2D_CONTAINS_MAX_DEPTH || !(d > limit))
+    {
+        d2d_contains_sink_line(sink, p0, &b->point3);
+        return;
+    }
+
+    d2d_point_lerp(&q, &b->point1, &b->point2, 0.5f);
+
+    b1.point3 = b->point3;
+    d2d_point_lerp(&b1.point2, &b1.point3, &b->point2, 0.5f);
+    d2d_point_lerp(&b1.point1, &b1.point2, &q, 0.5f);
+
+    d2d_point_lerp(&b0.point1, p0, &b->point1, 0.5f);
+    d2d_point_lerp(&b0.point2, &b0.point1, &q, 0.5f);
+    d2d_point_lerp(&b0.point3, &b0.point2, &b1.point1, 0.5f);
+
+    d2d_contains_sink_cubic(sink, p0, &b0, depth + 1);
+    d2d_contains_sink_cubic(sink, &b0.point3, &b1, depth + 1);
+}
+
+static HRESULT STDMETHODCALLTYPE d2d_contains_sink_QueryInterface(ID2D1SimplifiedGeometrySink *iface,
+        REFIID iid, void **out)
+{
+    if (IsEqualGUID(iid, &IID_ID2D1SimplifiedGeometrySink)
+            || IsEqualGUID(iid, &IID_IUnknown))
+    {
+        *out = iface;
+        return S_OK;
+    }
+
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+/* The sink lives on the stack of the caller. */
+static ULONG STDMETHODCALLTYPE d2d_contains_sink_AddRef(ID2D1SimplifiedGeometrySink *iface)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE d2d_contains_sink_Release(ID2D1SimplifiedGeometrySink *iface)
+{
+    return 1;
+}
+
+static void STDMETHODCALLTYPE d2d_contains_sink_SetFillMode(ID2D1SimplifiedGeometrySink *iface, D2D1_FILL_MODE mode)
+{
+    contains_sink_from_ID2D1SimplifiedGeometrySink(iface)->fill_mode = mode;
+}
+
+static void STDMETHODCALLTYPE d2d_contains_sink_SetSegmentFlags(ID2D1SimplifiedGeometrySink *iface,
+        D2D1_PATH_SEGMENT flags)
+{
+}
+
+static void STDMETHODCALLTYPE d2d_contains_sink_BeginFigure(ID2D1SimplifiedGeometrySink *iface,
+        D2D1_POINT_2F start_point, D2D1_FIGURE_BEGIN figure_begin)
+{
+    struct d2d_contains_sink *sink = contains_sink_from_ID2D1SimplifiedGeometrySink(iface);
+
+    sink->filled = figure_begin == D2D1_FIGURE_BEGIN_FILLED;
+    d2d_point_subtract(&sink->first, &start_point, &sink->point);
+    sink->last = sink->first;
+}
+
+static void STDMETHODCALLTYPE d2d_contains_sink_AddLines(ID2D1SimplifiedGeometrySink *iface,
+        const D2D1_POINT_2F *points, UINT32 count)
+{
+    struct d2d_contains_sink *sink = contains_sink_from_ID2D1SimplifiedGeometrySink(iface);
+    D2D1_POINT_2F p;
+
+    if (!sink->filled || sink->on_outline)
+        return;
+
+    for (UINT32 i = 0; i < count; ++i)
+    {
+        d2d_point_subtract(&p, &points[i], &sink->point);
+        d2d_contains_sink_line(sink, &sink->last, &p);
+        sink->last = p;
+    }
+}
+
+static void STDMETHODCALLTYPE d2d_contains_sink_AddBeziers(ID2D1SimplifiedGeometrySink *iface,
+        const D2D1_BEZIER_SEGMENT *beziers, UINT32 count)
+{
+    struct d2d_contains_sink *sink = contains_sink_from_ID2D1SimplifiedGeometrySink(iface);
+    D2D1_BEZIER_SEGMENT b;
+
+    if (!sink->filled || sink->on_outline)
+        return;
+
+    for (UINT32 i = 0; i < count; ++i)
+    {
+        d2d_point_subtract(&b.point1, &beziers[i].point1, &sink->point);
+        d2d_point_subtract(&b.point2, &beziers[i].point2, &sink->point);
+        d2d_point_subtract(&b.point3, &beziers[i].point3, &sink->point);
+        d2d_contains_sink_cubic(sink, &sink->last, &b, 0);
+        sink->last = b.point3;
+    }
+}
+
+static void STDMETHODCALLTYPE d2d_contains_sink_EndFigure(ID2D1SimplifiedGeometrySink *iface,
+        D2D1_FIGURE_END figure_end)
+{
+    struct d2d_contains_sink *sink = contains_sink_from_ID2D1SimplifiedGeometrySink(iface);
+
+    if (sink->filled && !sink->on_outline)
+        d2d_contains_sink_line(sink, &sink->last, &sink->first);
+}
+
+static HRESULT STDMETHODCALLTYPE d2d_contains_sink_Close(ID2D1SimplifiedGeometrySink *iface)
+{
+    return S_OK;
+}
+
+static const struct ID2D1SimplifiedGeometrySinkVtbl d2d_contains_sink_vtbl =
+{
+    d2d_contains_sink_QueryInterface,
+    d2d_contains_sink_AddRef,
+    d2d_contains_sink_Release,
+    d2d_contains_sink_SetFillMode,
+    d2d_contains_sink_SetSegmentFlags,
+    d2d_contains_sink_BeginFigure,
+    d2d_contains_sink_AddLines,
+    d2d_contains_sink_AddBeziers,
+    d2d_contains_sink_EndFigure,
+    d2d_contains_sink_Close,
+};
+
+static BOOL d2d_contains_point_is_nan(const D2D1_POINT_2F *point, const D2D1_MATRIX_3X2_F *transform)
+{
+    if (isnan(point->x) || isnan(point->y))
+        return TRUE;
+    return transform && (isnan(transform->_11) || isnan(transform->_12) || isnan(transform->_21)
+            || isnan(transform->_22) || isnan(transform->_31) || isnan(transform->_32));
+}
+
+static HRESULT d2d_geometry_fill_contains_point(ID2D1Geometry *geometry, D2D1_POINT_2F point,
+        const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
+{
+    struct d2d_contains_sink sink =
+    {
+        .ID2D1SimplifiedGeometrySink_iface.lpVtbl = &d2d_contains_sink_vtbl,
+        .fill_mode = D2D1_FILL_MODE_ALTERNATE,
+        .point = point,
+        .tolerance = tolerance > 0.0f ? tolerance : D2D1_DEFAULT_FLATTENING_TOLERANCE,
+    };
+    HRESULT hr;
+
+    if (d2d_contains_point_is_nan(&point, transform))
+        return D2DERR_BAD_NUMBER;
+
+    if (FAILED(hr = ID2D1Geometry_Simplify(geometry, D2D1_GEOMETRY_SIMPLIFICATION_OPTION_CUBICS_AND_LINES,
+            transform, sink.tolerance, &sink.ID2D1SimplifiedGeometrySink_iface)))
+        return hr;
+
+    *contains = sink.on_outline
+            || (sink.fill_mode == D2D1_FILL_MODE_ALTERNATE ? sink.crossings & 1 : !!sink.winding);
+    TRACE("-> %#x.\n", *contains);
+
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_FillContainsPoint(ID2D1PathGeometry1 *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
     struct d2d_geometry *geometry = impl_from_ID2D1PathGeometry1(iface);
-    D2D1_MATRIX_3X2_F g_i;
 
     TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    if (transform)
-    {
-        if (!d2d_matrix_invert(&g_i, transform))
-            return D2DERR_UNSUPPORTED_OPERATION;
-        d2d_point_transform(&point, &g_i, point.x, point.y);
-    }
+    if (geometry->u.path.state != D2D_GEOMETRY_STATE_CLOSED)
+        return D2DERR_WRONG_STATE;
 
-    *contains = !!d2d_path_geometry_point_inside(geometry, &point, FALSE);
-
-    TRACE("-> %#x.\n", *contains);
-
-    return S_OK;
+    return d2d_geometry_fill_contains_point(&geometry->ID2D1Geometry_iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_path_geometry_CompareWithGeometry(ID2D1PathGeometry1 *iface,
@@ -9615,10 +9865,12 @@ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_StrokeContainsPoint(ID2D1E
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_FillContainsPoint(ID2D1EllipseGeometry *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    FIXME("iface %p, point %s, transform %p, tolerance %.8e, contains %p stub!\n",
+    struct d2d_geometry *geometry = impl_from_ID2D1EllipseGeometry(iface);
+
+    TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    return E_NOTIMPL;
+    return d2d_geometry_fill_contains_point(&geometry->ID2D1Geometry_iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_CompareWithGeometry(ID2D1EllipseGeometry *iface,
@@ -10111,19 +10363,16 @@ static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_FillContainsPoint(ID2D1R
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
     if (transform)
-    {
-        D2D1_MATRIX_3X2_F g_i;
+        return d2d_geometry_fill_contains_point(&geometry->ID2D1Geometry_iface, point, transform, tolerance, contains);
 
-        if (!d2d_matrix_invert(&g_i, transform))
-            return D2DERR_UNSUPPORTED_OPERATION;
-        d2d_point_transform(&point, &g_i, point.x, point.y);
-    }
+    if (d2d_contains_point_is_nan(&point, NULL))
+        return D2DERR_BAD_NUMBER;
 
-    if (tolerance == 0.0f)
+    if (!(tolerance > 0.0f))
         tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
 
-    dx = max(fabsf((rect->right  + rect->left) / 2.0f - point.x) - (rect->right  - rect->left) / 2.0f, 0.0f);
-    dy = max(fabsf((rect->bottom + rect->top)  / 2.0f - point.y) - (rect->bottom - rect->top)  / 2.0f, 0.0f);
+    dx = max(fabsf((rect->right  + rect->left) / 2.0f - point.x) - fabsf(rect->right  - rect->left) / 2.0f, 0.0f);
+    dy = max(fabsf((rect->bottom + rect->top)  / 2.0f - point.y) - fabsf(rect->bottom - rect->top)  / 2.0f, 0.0f);
 
     *contains = tolerance * tolerance > (dx * dx + dy * dy);
     return S_OK;
@@ -10584,10 +10833,12 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_StrokeContainsPo
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_FillContainsPoint(ID2D1RoundedRectangleGeometry *iface,
         D2D1_POINT_2F point, const D2D1_MATRIX_3X2_F *transform, float tolerance, BOOL *contains)
 {
-    FIXME("iface %p, point %s, transform %p, tolerance %.8e, contains %p stub!\n",
+    struct d2d_geometry *geometry = impl_from_ID2D1RoundedRectangleGeometry(iface);
+
+    TRACE("iface %p, point %s, transform %p, tolerance %.8e, contains %p.\n",
             iface, debug_d2d_point_2f(&point), transform, tolerance, contains);
 
-    return E_NOTIMPL;
+    return d2d_geometry_fill_contains_point(&geometry->ID2D1Geometry_iface, point, transform, tolerance, contains);
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_CompareWithGeometry(
