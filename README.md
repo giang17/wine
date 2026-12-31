@@ -239,8 +239,11 @@ takes about the same time on all three builds:
 
 On Wine 11.0 Surge XT 1.3.4 ended with exit code 3 before its window appeared.
 
-<details>
-<summary>Where the differences come from, and what did not change</summary>
+Medians of five alternating runs, three for the installation and the Lua builds, on 29 December
+2026, one new prefix per build, on the eight performance cores of a Core Ultra 7 265. The programs
+and how to repeat the measurement are in [scripts/system-performance](scripts/system-performance/README.md).
+
+### Where the differences come from, and what did not change
 
 - **Process start:** the first process of a session records the font list, the others take it over;
   without that it takes 36 ms.
@@ -256,12 +259,6 @@ On Wine 11.0 Surge XT 1.3.4 ended with exit code 3 before its window appeared.
 This fork and Wine 11.0 are equal within a few percent for messages without a hook, uncontended
 locks, events, mutexes, TCP on the loopback, the registry, `VirtualAlloc()`, loading a DLL, creating,
 writing, reading and deleting a file, and for plain computing.
-
-</details>
-
-Medians of five alternating runs, three for the installation and the Lua builds, on 29 December
-2026, one new prefix per build, on the eight performance cores of a Core Ultra 7 265. The programs
-and how to repeat the measurement are in [scripts/system-performance](scripts/system-performance/README.md).
 
 ## Install
 
