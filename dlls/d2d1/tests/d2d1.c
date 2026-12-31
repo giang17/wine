@@ -20543,6 +20543,233 @@ static void test_fill_two_curve_figure(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static void test_fill_contains_point(BOOL d3d11)
+{
+    static const D2D1_MATRIX_3X2_F scale = {{{4.0f, 0.0f, 0.0f, 4.0f}}};
+    static const D2D1_MATRIX_3X2_F mirror = {{{-1.0f, 0.0f, 0.0f, 1.0f}}};
+    static const D2D1_MATRIX_3X2_F collapse = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
+    enum shape
+    {
+        SHAPE_RECTANGLE,
+        SHAPE_ELLIPSE,
+        SHAPE_ROUNDED_RECTANGLE,
+        SHAPE_CIRCLE_PATH,
+        SHAPE_OPEN_SQUARE,
+        SHAPE_HOLE,
+        SHAPE_LINE,
+        SHAPE_TWICE,
+        SHAPE_COUNT,
+    };
+    static const struct
+    {
+        enum shape shape;
+        const D2D1_MATRIX_3X2_F *transform;
+        D2D1_POINT_2F point;
+        float tolerance;
+        BOOL contains;
+    }
+    tests[] =
+    {
+        /* 0. The tolerance reaches around corners; zero and negative values select the default. */
+        {SHAPE_RECTANGLE,         NULL, {200.24f, 150.0f},  0.0f, TRUE},
+        {SHAPE_RECTANGLE,         NULL, {200.26f, 150.0f},  0.0f, FALSE},
+        {SHAPE_RECTANGLE,         NULL, {200.24f, 150.0f}, -1.0f, TRUE},
+        {SHAPE_RECTANGLE,         NULL, {200.26f, 150.0f}, -1.0f, FALSE},
+        {SHAPE_OPEN_SQUARE,       NULL, {200.24f, 150.0f},  0.0f, TRUE},
+        {SHAPE_OPEN_SQUARE,       NULL, {200.26f, 150.0f},  0.0f, FALSE},
+        {SHAPE_OPEN_SQUARE,       NULL, {200.24f, 150.0f}, -1.0f, TRUE},
+        {SHAPE_OPEN_SQUARE,       NULL, {200.26f, 150.0f}, -1.0f, FALSE},
+        {SHAPE_OPEN_SQUARE,       NULL, {203.5f,  203.5f},  5.0f, TRUE},
+        {SHAPE_OPEN_SQUARE,       NULL, {203.6f,  203.6f},  5.0f, FALSE},
+        /* 10. The missing side of an open figure. */
+        {SHAPE_OPEN_SQUARE,       NULL, { 99.8f,  150.0f},  0.25f, TRUE},
+        {SHAPE_OPEN_SQUARE,       NULL, { 99.7f,  150.0f},  0.25f, FALSE},
+        {SHAPE_OPEN_SQUARE,       NULL, {150.0f,  150.0f},  0.001f, TRUE},
+        /* 13. Between a curve and its chord. */
+        {SHAPE_CIRCLE_PATH,       NULL, {197.8f,  162.8f},  0.05f, TRUE},
+        {SHAPE_CIRCLE_PATH,       NULL, {198.8f,  163.1f},  0.05f, FALSE},
+        {SHAPE_CIRCLE_PATH,       NULL, {185.5f,  185.5f},  0.25f, TRUE},
+        {SHAPE_CIRCLE_PATH,       NULL, {185.6f,  185.6f},  0.25f, FALSE},
+        {SHAPE_CIRCLE_PATH,       NULL, {204.9f,  150.0f},  5.0f, TRUE},
+        {SHAPE_CIRCLE_PATH,       NULL, {205.1f,  150.0f},  5.0f, FALSE},
+        /* 19. */
+        {SHAPE_ELLIPSE,           NULL, {150.0f,  150.0f},  0.0f, TRUE},
+        {SHAPE_ELLIPSE,           NULL, {197.8f,  162.8f},  0.05f, TRUE},
+        {SHAPE_ELLIPSE,           NULL, {198.8f,  163.1f},  0.05f, FALSE},
+        {SHAPE_ELLIPSE,           NULL, {185.5f,  185.5f},  0.25f, TRUE},
+        {SHAPE_ELLIPSE,           NULL, {185.6f,  185.6f},  0.25f, FALSE},
+        /* 24. */
+        {SHAPE_ROUNDED_RECTANGLE, NULL, {150.0f,  150.0f},  0.0f, TRUE},
+        {SHAPE_ROUNDED_RECTANGLE, NULL, {200.2f,  150.0f},  0.25f, TRUE},
+        {SHAPE_ROUNDED_RECTANGLE, NULL, {200.3f,  150.0f},  0.25f, FALSE},
+        {SHAPE_ROUNDED_RECTANGLE, NULL, {191.3f,  191.3f},  0.25f, TRUE},
+        {SHAPE_ROUNDED_RECTANGLE, NULL, {191.5f,  191.5f},  0.25f, FALSE},
+        /* 29. The outline of a hole has a tolerance as well. */
+        {SHAPE_HOLE,              NULL, {169.8f,  150.0f},  0.25f, TRUE},
+        {SHAPE_HOLE,              NULL, {169.7f,  150.0f},  0.25f, FALSE},
+        /* 31. Outlines that enclose no area. */
+        {SHAPE_LINE,              NULL, {150.0f,  150.0f},  0.25f, TRUE},
+        {SHAPE_LINE,              NULL, {150.0f,  150.2f},  0.25f, TRUE},
+        {SHAPE_LINE,              NULL, {150.0f,  150.3f},  0.25f, FALSE},
+        {SHAPE_TWICE,             NULL, {199.8f,  150.0f},  0.25f, TRUE},
+        {SHAPE_TWICE,             NULL, {150.0f,  150.0f},  0.25f, FALSE},
+        /* 36. The tolerance applies after the transform. */
+        {SHAPE_RECTANGLE,         &scale, {800.2f, 600.0f}, 0.25f, TRUE},
+        {SHAPE_RECTANGLE,         &scale, {800.3f, 600.0f}, 0.25f, FALSE},
+        {SHAPE_OPEN_SQUARE,       &scale, {800.2f, 600.0f}, 0.25f, TRUE},
+        {SHAPE_OPEN_SQUARE,       &scale, {800.3f, 600.0f}, 0.25f, FALSE},
+        {SHAPE_ELLIPSE,           &scale, {800.2f, 600.0f}, 0.25f, TRUE},
+        {SHAPE_ELLIPSE,           &scale, {800.3f, 600.0f}, 0.25f, FALSE},
+        /* 42. */
+        {SHAPE_CIRCLE_PATH,       &mirror, {-150.0f, 150.0f}, 0.25f, TRUE},
+        {SHAPE_CIRCLE_PATH,       &mirror, { 150.0f, 150.0f}, 0.25f, FALSE},
+        {SHAPE_RECTANGLE,         &collapse, {0.0f, 150.0f}, 0.25f, TRUE},
+        {SHAPE_RECTANGLE,         &collapse, {0.0f,  50.0f}, 0.25f, FALSE},
+        {SHAPE_CIRCLE_PATH,       &collapse, {0.0f, 150.0f}, 0.25f, TRUE},
+        {SHAPE_CIRCLE_PATH,       &collapse, {1.0f, 150.0f}, 0.25f, FALSE},
+    };
+    ID2D1TransformedGeometry *transformed;
+    ID2D1Geometry *shapes[SHAPE_COUNT];
+    D2D1_ROUNDED_RECT rounded_rect;
+    struct d2d1_test_context ctx;
+    D2D1_MATRIX_3X2_F matrix;
+    ID2D1PathGeometry *path;
+    ID2D1GeometryGroup *group;
+    ID2D1GeometrySink *sink;
+    D2D1_ELLIPSE ellipse;
+    D2D1_POINT_2F point;
+    D2D1_RECT_F rect;
+    unsigned int i;
+    BOOL contains;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    set_rect(&rect, 100.0f, 100.0f, 200.0f, 200.0f);
+    hr = ID2D1Factory_CreateRectangleGeometry(ctx.factory, &rect,
+            (ID2D1RectangleGeometry **)&shapes[SHAPE_RECTANGLE]);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_ellipse(&ellipse, 150.0f, 150.0f, 50.0f, 50.0f);
+    hr = ID2D1Factory_CreateEllipseGeometry(ctx.factory, &ellipse,
+            (ID2D1EllipseGeometry **)&shapes[SHAPE_ELLIPSE]);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_rounded_rect(&rounded_rect, 100.0f, 100.0f, 200.0f, 200.0f, 30.0f, 30.0f);
+    hr = ID2D1Factory_CreateRoundedRectangleGeometry(ctx.factory, &rounded_rect,
+            (ID2D1RoundedRectangleGeometry **)&shapes[SHAPE_ROUNDED_RECTANGLE]);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    for (i = SHAPE_CIRCLE_PATH; i < SHAPE_COUNT; ++i)
+    {
+        hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        shapes[i] = (ID2D1Geometry *)path;
+
+        set_point(&point, 0.0f, 0.0f);
+        hr = ID2D1PathGeometry_FillContainsPoint(path, point, NULL, 0.0f, &contains);
+        ok(hr == D2DERR_WRONG_STATE, "Got unexpected hr %#lx.\n", hr);
+
+        hr = ID2D1PathGeometry_Open(path, &sink);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        if (i == SHAPE_CIRCLE_PATH)
+        {
+            set_point(&point, 200.0f, 150.0f);
+            ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+            cubic_to(sink, 200.0f, 177.61424f, 177.61424f, 200.0f, 150.0f, 200.0f);
+            cubic_to(sink, 122.38576f, 200.0f, 100.0f, 177.61424f, 100.0f, 150.0f);
+            cubic_to(sink, 100.0f, 122.38576f, 122.38576f, 100.0f, 150.0f, 100.0f);
+            cubic_to(sink, 177.61424f, 100.0f, 200.0f, 122.38576f, 200.0f, 150.0f);
+            ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+        }
+        else if (i == SHAPE_LINE)
+        {
+            set_point(&point, 100.0f, 150.0f);
+            ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+            line_to(sink, 200.0f, 150.0f);
+            ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
+        }
+        else
+        {
+            add_hollow_test_square(sink, 100.0f, 200.0f, FALSE, D2D1_FIGURE_BEGIN_FILLED);
+            if (i == SHAPE_HOLE)
+                add_hollow_test_square(sink, 130.0f, 170.0f, FALSE, D2D1_FIGURE_BEGIN_FILLED);
+            if (i == SHAPE_TWICE)
+                add_hollow_test_square(sink, 100.0f, 200.0f, FALSE, D2D1_FIGURE_BEGIN_FILLED);
+        }
+        hr = ID2D1GeometrySink_Close(sink);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ID2D1GeometrySink_Release(sink);
+    }
+
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        ID2D1Geometry *shape = shapes[tests[i].shape];
+
+        winetest_push_context("Test %u", i);
+
+        contains = !tests[i].contains;
+        hr = ID2D1Geometry_FillContainsPoint(shape, tests[i].point, tests[i].transform,
+                tests[i].tolerance, &contains);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        ok(contains == tests[i].contains, "Got contains %d.\n", contains);
+
+        /* The same through a transformed geometry and a group. */
+        if (tests[i].transform)
+        {
+            hr = ID2D1Factory_CreateTransformedGeometry(ctx.factory, shape, tests[i].transform, &transformed);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            contains = !tests[i].contains;
+            hr = ID2D1TransformedGeometry_FillContainsPoint(transformed, tests[i].point, NULL,
+                    tests[i].tolerance, &contains);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ok(contains == tests[i].contains, "Got contains %d.\n", contains);
+            ID2D1TransformedGeometry_Release(transformed);
+        }
+        else
+        {
+            hr = ID2D1Factory_CreateGeometryGroup(ctx.factory, D2D1_FILL_MODE_ALTERNATE, &shape, 1, &group);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            contains = !tests[i].contains;
+            hr = ID2D1GeometryGroup_FillContainsPoint(group, tests[i].point, NULL, tests[i].tolerance, &contains);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ok(contains == tests[i].contains, "Got contains %d.\n", contains);
+            ID2D1GeometryGroup_Release(group);
+        }
+
+        winetest_pop_context();
+    }
+
+    for (i = 0; i < SHAPE_COUNT; ++i)
+    {
+        winetest_push_context("Shape %u", i);
+
+        set_point(&point, NAN, 150.0f);
+        hr = ID2D1Geometry_FillContainsPoint(shapes[i], point, NULL, 0.0f, &contains);
+        ok(hr == D2DERR_BAD_NUMBER, "Got unexpected hr %#lx.\n", hr);
+        set_point(&point, 150.0f, 150.0f);
+        set_matrix_identity(&matrix);
+        matrix._11 = NAN;
+        hr = ID2D1Geometry_FillContainsPoint(shapes[i], point, &matrix, 0.0f, &contains);
+        ok(hr == D2DERR_BAD_NUMBER, "Got unexpected hr %#lx.\n", hr);
+
+        ID2D1Geometry_Release(shapes[i]);
+        winetest_pop_context();
+    }
+
+    set_rect(&rect, 200.0f, 200.0f, 100.0f, 100.0f);
+    hr = ID2D1Factory_CreateRectangleGeometry(ctx.factory, &rect,
+            (ID2D1RectangleGeometry **)&shapes[SHAPE_RECTANGLE]);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 150.0f, 150.0f);
+    contains = FALSE;
+    hr = ID2D1Geometry_FillContainsPoint(shapes[SHAPE_RECTANGLE], point, NULL, 0.0f, &contains);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ok(contains, "Got contains %d.\n", contains);
+    ID2D1Geometry_Release(shapes[SHAPE_RECTANGLE]);
+
+    release_test_context(&ctx);
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -20970,6 +21197,7 @@ START_TEST(d2d1)
     queue_test(test_fill_mesh_cache);
     queue_test(test_fill_hollow_figures);
     queue_test(test_fill_two_curve_figure);
+    queue_test(test_fill_contains_point);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
