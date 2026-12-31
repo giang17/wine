@@ -21323,6 +21323,141 @@ static void test_fill_collinear_vertices(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+/* Straight edges that pass between a curve and its control point. */
+static void test_fill_curve_beside_edge(BOOL d3d11)
+{
+    static const struct
+    {
+        D2D1_POINT_2F point;
+        BOOL filled;
+    }
+    /* A bar with one side curved inwards. */
+    bar_points[] =
+    {
+        {{235.0f, 200.0f}, TRUE},  {{270.0f, 200.0f}, TRUE},  {{290.0f, 200.0f}, FALSE}, {{350.0f, 200.0f}, FALSE},
+        {{300.0f, 100.0f}, TRUE},  {{350.0f, 100.0f}, FALSE}, {{300.0f, 300.0f}, TRUE},  {{350.0f, 300.0f}, FALSE},
+        {{215.0f, 200.0f}, FALSE},
+    },
+    /* The same curve, with a corner that points at it from the other side. */
+    corner_points[] =
+    {
+        {{250.0f, 200.0f}, TRUE},  {{270.0f, 200.0f}, TRUE},  {{290.0f, 200.0f}, FALSE}, {{350.0f, 200.0f}, FALSE},
+        {{220.0f, 200.0f}, FALSE}, {{300.0f, 100.0f}, TRUE},  {{350.0f, 100.0f}, FALSE}, {{300.0f, 300.0f}, TRUE},
+        {{350.0f, 300.0f}, FALSE},
+    },
+    /* A curve that bulges towards the side of a second figure. */
+    bulge_points[] =
+    {
+        {{150.0f, 200.0f}, TRUE},  {{270.0f, 200.0f}, TRUE},  {{290.0f, 200.0f}, FALSE}, {{310.0f, 200.0f}, TRUE},
+        {{340.0f, 200.0f}, TRUE},  {{290.0f, 100.0f}, FALSE}, {{290.0f, 300.0f}, FALSE}, {{390.0f, 200.0f}, FALSE},
+    };
+    static const struct
+    {
+        const char *name;
+        unsigned int count;
+        const void *points;
+    }
+    tests[] =
+    {
+        {"bar",    ARRAY_SIZE(bar_points),    bar_points},
+        {"corner", ARRAY_SIZE(corner_points), corner_points},
+        {"bulge",  ARRAY_SIZE(bulge_points),  bulge_points},
+    };
+    static const D2D1_FILL_MODE modes[] = {D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING};
+    struct d2d1_test_context ctx;
+    struct resource_readback rb;
+    ID2D1SolidColorBrush *brush;
+    ID2D1PathGeometry *path;
+    ID2D1GeometrySink *sink;
+    unsigned int i, j, k;
+    D2D1_POINT_2F point;
+    D2D1_COLOR_F color;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+
+    ID2D1RenderTarget_SetDpi(ctx.rt, 96.0f, 96.0f);
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(ctx.rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+
+    for (j = 0; j < ARRAY_SIZE(modes); ++j)
+    {
+        for (i = 0; i < ARRAY_SIZE(tests); ++i)
+        {
+            const struct { D2D1_POINT_2F point; BOOL filled; } *points = tests[i].points;
+
+            winetest_push_context("Mode %u, %s", modes[j], tests[i].name);
+
+            hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &path);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            hr = ID2D1PathGeometry_Open(path, &sink);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ID2D1GeometrySink_SetFillMode(sink, modes[j]);
+            if (i < 2)
+            {
+                set_point(&point, 360.0f, 80.0f);
+                ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+                quadratic_to(sink, 200.0f, 200.0f, 360.0f, 320.0f);
+                if (!i)
+                {
+                    line_to(sink, 230.0f, 320.0f);
+                    line_to(sink, 230.0f, 80.0f);
+                }
+                else
+                {
+                    line_to(sink, 80.0f, 360.0f);
+                    line_to(sink, 240.0f, 200.0f);
+                    line_to(sink, 80.0f, 40.0f);
+                }
+                ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+            }
+            else
+            {
+                set_point(&point, 120.0f, 80.0f);
+                ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+                line_to(sink, 200.0f, 80.0f);
+                quadratic_to(sink, 360.0f, 200.0f, 200.0f, 320.0f);
+                line_to(sink, 120.0f, 320.0f);
+                ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+                set_point(&point, 300.0f, 40.0f);
+                ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+                line_to(sink, 380.0f, 40.0f);
+                line_to(sink, 380.0f, 360.0f);
+                line_to(sink, 300.0f, 360.0f);
+                ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+            }
+            hr = ID2D1GeometrySink_Close(sink);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ID2D1GeometrySink_Release(sink);
+
+            ID2D1RenderTarget_BeginDraw(ctx.rt);
+            ID2D1RenderTarget_Clear(ctx.rt, &color);
+            ID2D1RenderTarget_FillGeometry(ctx.rt, (ID2D1Geometry *)path, (ID2D1Brush *)brush, NULL);
+            hr = ID2D1RenderTarget_EndDraw(ctx.rt, NULL, NULL);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            ID2D1PathGeometry_Release(path);
+
+            get_surface_readback(&ctx, &rb);
+            for (k = 0; k < tests[i].count; ++k)
+            {
+                DWORD colour = get_readback_colour(&rb, points[k].point.x, points[k].point.y);
+
+                ok(colour == (points[k].filled ? 0xffffffff : 0xff000000),
+                        "Point %u: got unexpected colour 0x%08lx.\n", k, colour);
+            }
+            release_resource_readback(&rb);
+
+            winetest_pop_context();
+        }
+    }
+
+    ID2D1SolidColorBrush_Release(brush);
+    release_test_context(&ctx);
+}
+
 static void test_path_geometry_stream(BOOL d3d11)
 {
     static const struct geometry_segment expected_segments[] =
@@ -22479,6 +22614,7 @@ START_TEST(d2d1)
     queue_test(test_fill_two_curve_figure);
     queue_test(test_fill_contains_point);
     queue_test(test_fill_collinear_vertices);
+    queue_test(test_fill_curve_beside_edge);
     queue_d3d10_test(test_path_geometry_stream);
     queue_d3d10_test(test_transformed_geometry);
     queue_d3d10_test(test_glyph_run_world_bounds);
