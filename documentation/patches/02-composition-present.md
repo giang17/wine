@@ -747,3 +747,13 @@ each. *Above* and *below* refer to this file.
   closed its handle. On 12.0-rc3 the signal comes from the semaphore in wined3d, and the presents
   with which the fork repeats a picture no longer add a signal to it.
   `WINE_DXGI_COMPOSITION_PACING=0` turns the pacing off (issue 836)
+- **wined3d**: a 32-bit process that runs out of address space no longer crashes when it maps a
+  resource. wined3d maps the chunks that dynamic resources live in, 64 MiB each. When there was no
+  address space for one, `Map()` returned `S_OK` with a NULL pointer, for buffers and textures
+  alike, or an assertion ended the process. Now system memory is used, which takes the size of the
+  resource only: for every map of a buffer, and for a `WRITE_DISCARD` map of a texture with a single
+  sub-resource. Without memory for that either, `Map()` returns `E_OUTOFMEMORY`. Copies within
+  wined3d check their mappings too. Once address space is released everything can be mapped again.
+  Checked with a program that uses up the address space, on llvmpipe and on NVIDIA, including that
+  the written data arrives; the Vulkan renderer was not tested. The failures of the d3d8, d3d9,
+  d3d10core, d3d11 and ddraw7 tests are the same as before (issue 838)
