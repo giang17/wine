@@ -1,5 +1,5 @@
 <p>
-  <a href="#graphics-performance"><img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/wine-overview-gradient.png" width="100%" alt="Wine with DirectComposition and Direct2D. Windows DAWs and plugins on Linux. Compared with unmodified Wine 11.0: Direct2D draws a list with icons and texts at 278 instead of 12 frames per second, scrolling in Serum 2 takes 77% less CPU time per update, a process with user32 starts and exits in 13 instead of 60 ms."></a>
+  <a href="#graphics-performance"><img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/wine-overview-glass.png" width="100%" alt="Wine with DirectComposition and Direct2D. Windows DAWs and plugins on Linux. Compared with unmodified Wine 11.0: Direct2D draws a list with icons and texts at 278 instead of 12 frames per second, scrolling in Serum 2 takes 77% less CPU time per update, a process with user32 starts and exits in 13 instead of 60 ms."></a>
 </p>
 
 <p>
@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fork-changes-box-gradient.png" width="100%" alt="What the fork changes. Compared with Wine 11.0, as of 30 December 2026: more than 90 functions that are stubs there are implemented, about half of them in Direct2D. DirectComposition, three stubs there, is more than 10,000 lines of code. More than 180 commits from later Wine versions are backported. PATCHES.md describes the changes in more than 340 entries.">
+  <img src="https://raw.githubusercontent.com/giang17/wine/assets/readme-screenshots/fork-changes-box-glass.png" width="100%" alt="What the fork changes. Compared with Wine 11.0, as of 30 December 2026: more than 90 functions that are stubs there are implemented, about half of them in Direct2D. DirectComposition, three stubs there, is more than 10,000 lines of code. More than 180 commits from later Wine versions are backported. PATCHES.md describes the changes in more than 340 entries.">
 </p>
 
 ## What this fork makes possible
