@@ -4435,6 +4435,26 @@ static void adapter_gl_flush_bo_address(struct wined3d_context *context,
     wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
 }
 
+struct wined3d_bo_gl_destroy_ctx
+{
+    struct wined3d_device *device;
+    struct wined3d_bo_gl *bo_gl;
+};
+
+static void wined3d_bo_gl_destroy_object(void *object)
+{
+    struct wined3d_bo_gl_destroy_ctx *ctx = object;
+    struct wined3d_context *context;
+
+    TRACE("ctx %p.\n", ctx);
+
+    context = context_acquire(ctx->device, NULL, 0);
+    wined3d_context_gl_destroy_bo(wined3d_context_gl(context), ctx->bo_gl);
+    context_release(context);
+    free(ctx->bo_gl);
+    free(ctx);
+}
+
 static bool adapter_gl_alloc_bo(struct wined3d_device *device, struct wined3d_resource *resource,
         unsigned int sub_resource_idx, struct wined3d_bo_address *addr)
 {
@@ -4514,6 +4534,24 @@ static bool adapter_gl_alloc_bo(struct wined3d_device *device, struct wined3d_re
         WARN_(d3d_perf)("BO %p (chunk %p) is not persistently mapped.\n",
                 bo_gl, bo_gl->memory ? bo_gl->memory->chunk : NULL);
         wined3d_cs_map_bo_address(device->cs, addr, resource->size, WINED3D_MAP_WRITE | WINED3D_MAP_DISCARD);
+
+        /* The caller writes through the mapping. There is none when the
+         * address space of the process is used up. */
+        if (!bo_gl->b.map_ptr)
+        {
+            struct wined3d_bo_gl_destroy_ctx *ctx;
+
+            WARN("Failed to map bo %p.\n", bo_gl);
+            /* The GL context belongs to the CS thread; destroy the BO there. */
+            if ((ctx = malloc(sizeof(*ctx))))
+            {
+                ctx->device = device;
+                ctx->bo_gl = bo_gl;
+                wined3d_cs_destroy_object(device->cs, wined3d_bo_gl_destroy_object, ctx);
+            }
+            addr->buffer_object = NULL;
+            return false;
+        }
     }
 
     return true;

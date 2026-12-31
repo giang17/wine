@@ -2832,6 +2832,17 @@ GLuint wined3d_context_gl_allocate_vram_chunk_buffer(struct wined3d_context_gl *
         flags |= GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
     GL_EXTCALL(glBufferStorage(binding, size, NULL, flags));
 
+    /* With some drivers WoW64 takes the address space for the mapping here. If
+     * there is none, the buffer can never be mapped; do not hand it out. */
+    if (sizeof(void *) == 4 && (flags & GL_MAP_PERSISTENT_BIT)
+            && gl_info->gl_ops.gl.p_glGetError() == GL_OUT_OF_MEMORY)
+    {
+        WARN("No memory for a buffer of %Iu bytes.\n", size);
+        wined3d_context_gl_bind_bo(context_gl, binding, 0);
+        GL_EXTCALL(glDeleteBuffers(1, &id));
+        return 0;
+    }
+
     checkGLcall("buffer object creation");
 
     return id;
@@ -3316,9 +3327,10 @@ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
     }
     else if (dst_bo && !src_bo)
     {
-        if ((map_flags & WINED3D_MAP_DISCARD) && (dst_bo->flags & GL_MAP_WRITE_BIT))
+        /* Without address space to map the BO, let GL copy the data. */
+        if ((map_flags & WINED3D_MAP_DISCARD) && (dst_bo->flags & GL_MAP_WRITE_BIT)
+                && (dst_ptr = wined3d_context_gl_map_bo_address(context_gl, dst, dst_bo->size, map_flags)))
         {
-            dst_ptr = wined3d_context_gl_map_bo_address(context_gl, dst, dst_bo->size, map_flags);
             memcpy(dst_ptr, src->addr, dst_bo->size);
             wined3d_context_gl_unmap_bo_address(context_gl, dst, range_count, ranges);
         }
