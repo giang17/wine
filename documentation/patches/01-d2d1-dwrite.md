@@ -1363,3 +1363,15 @@ each. *Above* and *below* refer to this file.
   now 1 has, as with `WINE_D2D_FILL_GROUPS=0`. The error came with the closing by groups on
   16.11.2026. No application is known that shows it. New test `test_fill_two_curve_figure()`,
   which passes on Windows 10 (issue 840)
+- **d2d1**: `FillContainsPoint()` follows the curves of a path and uses the tolerance. It took
+  every curve for the line between its ends, so points between the two got the wrong answer, and
+  it ignored the tolerance. For ellipses and rounded rectangles it was a stub that returned
+  `E_NOTIMPL`, and for rectangles the tolerance applied before the transform. Now a point is
+  inside, as on Windows 10, when it lies in the filled area or less than the tolerance away from
+  the outline of a filled figure, after the transform. Of 624554 points in 400 random paths 12427
+  were wrong, now none is. Near a curve the limit is met more exactly than on Windows, which
+  flattens the outline first and is up to 0.9 off for a tolerance of 5. A call takes 0.02 us for a
+  square and 10 us for a ring of 1000 curves in a 64-bit process, where it took 0.006 and 0.4 us.
+  Hit tests of curved shapes depend on this method; no application is known that showed the
+  error. Upstream has it too. New test `test_fill_contains_point()`, which passes on Windows 10
+  (issue 841)
