@@ -1375,3 +1375,14 @@ each. *Above* and *below* refer to this file.
   Hit tests of curved shapes depend on this method; no application is known that showed the
   error. Upstream has it too. New test `test_fill_contains_point()`, which passes on Windows 10
   (issue 841)
+- **d2d1**: a curve followed by a line in the direction of its chord is filled correctly, and so is
+  a path in very small units. `ID2D1GeometrySink::Close()` leaves out vertices that lie on a line.
+  It also left out the end of such a curve, which then ran on to the end of the line: of 100 random
+  paths with such corners all were drawn wrong, by 115082 pixels altogether. 21654 are left, which
+  have another cause (issue 843). Its limit was an area in the units of the path, so a square of
+  side 0.0009 had no fill, whatever the transform. The limit is the rounding of the coordinates now,
+  and the end of a curve stays. The antialiasing no longer depends on the units either: polygons
+  are drawn alike from pixels down to a millionth of the size; curves in paths 0.0001 wide still
+  have some errors. The 2192 pictures of the antialiasing corpus are byte-identical, and
+  unmodified Wine 11.0 does not have the two errors of `Close()`. No application is known that
+  showed them. New test `test_fill_collinear_vertices()`, which passes on Windows 10 (issue 842)
