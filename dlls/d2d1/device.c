@@ -2489,7 +2489,7 @@ static BOOL d2d_fill_aa_seam_params(const struct d2d_fill *fill, const struct d2
     dy = n->y - s->y;
     if (!((l2 = dx * dx + dy * dy) > 0.0f))
         return FALSE;
-    if (!((h = d2d_fill_aa_line_distance(o, s, n)) > 1e-6f))
+    if (!((h = d2d_fill_aa_line_distance(o, s, n)) > 1e-6f * min(1.0f, sqrtf(l2))))
         return FALSE;
 
     for (j = 0; j < 3; ++j)
@@ -6284,12 +6284,20 @@ static BOOL d2d_device_context_fill_aa_expand_mesh(struct d2d_device_context *re
                 {
                     int ia = (e + 1 + end) % 3, ib = (e + 2 - end) % 3;
                     D2D1_POINT_2F n;
-                    float dk, db;
+                    float dk, db, scale;
 
                     if (edge_cnt[slots[ib]] == 1 || taken[ib])
                         continue;
                     if (!d2d_fill_aa_neighbour_plane(&outline, f->v[e], f->v[ia], f->v[ib], own_control, &n, &dk, &db))
                         continue;
+                    /* Only their ratio counts. The distances of a path in very
+                     * small units change by less per pixel than the pixel
+                     * shader tells apart from nothing. */
+                    if ((scale = max(dk, db)) < 1.0f)
+                    {
+                        dk /= scale;
+                        db /= scale;
+                    }
                     w[ib][e] = dk;
                     w[ib][ia] = 0.0f;
                     w[ib][ib] = db;
@@ -6371,7 +6379,7 @@ static BOOL d2d_device_context_fill_aa_expand_mesh(struct d2d_device_context *re
             UINT32 lo = ai < bi ? ai : bi, hi = ai < bi ? bi : ai;
             UINT64 key = ((UINT64)lo << 32) + hi + 1u;
             UINT32 slot = d2d_fill_aa_edge_slot(key, map_size);
-            D2D1_POINT_2F pa, pb, pc, edge_dir, outward;
+            D2D1_POINT_2F pa, pb, pc, px, edge_dir, outward;
             float dot_test, edge_len;
 
             while (edge_keys[slot] != key)
@@ -6386,9 +6394,13 @@ static BOOL d2d_device_context_fill_aa_expand_mesh(struct d2d_device_context *re
             edge_dir.x = pb.x - pa.x;
             edge_dir.y = pb.y - pa.y;
             edge_len = sqrtf(edge_dir.x * edge_dir.x + edge_dir.y * edge_dir.y);
-            if (edge_len < 0.0001f)
+            px.x = m[0] * edge_dir.x + m[1] * edge_dir.y;
+            px.y = m[2] * edge_dir.x + m[3] * edge_dir.y;
+            if (!(edge_len > 0.0f) || (edge_len < 0.0001f && px.x * px.x + px.y * px.y < 0.0001f * 0.0001f))
             {
-                /* Degenerate edge: mark processed and skip without writing vertices. */
+                /* Degenerate edge: mark processed and skip without writing vertices.
+                 * A path in very small units has edges that are short only before
+                 * the transform. */
                 edge_processed[slot] = 1;
                 continue;
             }
