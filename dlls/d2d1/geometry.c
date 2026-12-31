@@ -5807,6 +5807,238 @@ static BOOL d2d_bezier_pieces_split(struct d2d_bezier_pieces *pieces, struct d2d
     return d2d_bezier_pieces_register(pieces, half_idx);
 }
 
+/* Splitting curves at straight edges.
+ *
+ * A curve is filled by its control triangle and the triangulation by the
+ * other two sides of that triangle or by its chord, depending on the side the
+ * control point lies on. Both assume that nothing else of the outline passes
+ * through the triangle. An edge that crosses the curve was found before and
+ * ends in a vertex on it now, but one that runs through the triangle beside
+ * the curve was not: a curve that bulges into the shape next to such an edge
+ * was filled up to its chord (wine-dev issue 843). Split the curve until the
+ * triangles of its pieces are clear of the edges. An edge that ends on the
+ * curve leaves them once the chord of the last piece is close enough to the
+ * tangent. WINE_D2D_CURVE_EDGES=0 leaves this out. */
+struct d2d_straight_edge
+{
+    D2D1_POINT_2F p0, p1;
+};
+
+static BOOL d2d_curve_edges_enabled(void)
+{
+    static int enabled = -1;
+    char buf[8];
+
+    if (enabled < 0)
+        enabled = !(GetEnvironmentVariableA("WINE_D2D_CURVE_EDGES", buf, sizeof(buf)) && !strcmp(buf, "0"));
+    return enabled;
+}
+
+/* The straight edges of the filled figures, copied because splitting a curve
+ * moves the vertices behind it. */
+static BOOL d2d_geometry_get_straight_edges(const struct d2d_geometry *geometry,
+        struct d2d_straight_edge **edges, size_t *count)
+{
+    size_t i, j, n = 0;
+
+    *edges = NULL;
+    *count = 0;
+    for (i = 0; i < geometry->u.path.figure_count; ++i)
+    {
+        const struct d2d_figure *figure = &geometry->u.path.figures[i];
+
+        if (!(figure->flags & D2D_FIGURE_FLAG_HOLLOW))
+            n += figure->vertex_count;
+    }
+    if (!(*edges = malloc(max(n, 1) * sizeof(**edges))))
+        return FALSE;
+    for (i = 0; i < geometry->u.path.figure_count; ++i)
+    {
+        const struct d2d_figure *figure = &geometry->u.path.figures[i];
+
+        if (figure->flags & D2D_FIGURE_FLAG_HOLLOW)
+            continue;
+        for (j = 0; j < figure->vertex_count; ++j)
+        {
+            const D2D1_POINT_2F *p0 = &figure->vertices[j];
+            const D2D1_POINT_2F *p1 = &figure->vertices[j + 1 < figure->vertex_count ? j + 1 : 0];
+
+            if (d2d_vertex_type_is_bezier(figure->vertex_types[j]) || !memcmp(p0, p1, sizeof(*p0)))
+                continue;
+            (*edges)[*count].p0 = *p0;
+            (*edges)[(*count)++].p1 = *p1;
+        }
+    }
+    return TRUE;
+}
+
+/* Whether the edge enters the control triangle of the piece, by more than the
+ * rounding of the coordinates and by more than a thousandth of the height of
+ * the triangle. */
+static BOOL d2d_bezier_piece_meets_edge(const struct d2d_geometry *geometry, const struct d2d_bezier_piece *piece,
+        const struct d2d_straight_edge *edge)
+{
+    const struct d2d_figure *figure = &geometry->u.path.figures[piece->idx.figure_idx];
+    double area, longest = 0.0, lo = 0.0, hi = 1.0, extent, tolerance, length[3], d0, d1;
+    const D2D1_POINT_2F *a[3];
+    unsigned int i;
+
+    if (max(edge->p0.x, edge->p1.x) < piece->bounds.left || min(edge->p0.x, edge->p1.x) > piece->bounds.right
+            || max(edge->p0.y, edge->p1.y) < piece->bounds.top || min(edge->p0.y, edge->p1.y) > piece->bounds.bottom)
+        return FALSE;
+
+    a[0] = &figure->vertices[piece->idx.vertex_idx];
+    a[1] = &figure->bezier_controls[piece->idx.control_idx];
+    a[2] = &figure->vertices[piece->idx.vertex_idx + 1];
+
+    area = ((double)a[1]->x - a[0]->x) * ((double)a[2]->y - a[0]->y)
+            - ((double)a[1]->y - a[0]->y) * ((double)a[2]->x - a[0]->x);
+    for (i = 0; i < 3; ++i)
+    {
+        const D2D1_POINT_2F *b = a[i], *c = a[(i + 1) % 3];
+
+        length[i] = sqrt(((double)c->x - b->x) * ((double)c->x - b->x) + ((double)c->y - b->y) * ((double)c->y - b->y));
+        longest = max(longest, length[i]);
+    }
+    /* Also for an area that is not a number. */
+    if (!(fabs(area) > 0.0) || !isfinite(area) || !(length[0] > 0.0) || !(length[1] > 0.0) || !(length[2] > 0.0))
+        return FALSE;
+    extent = max(max(fabsf(piece->bounds.left), fabsf(piece->bounds.right)),
+            max(fabsf(piece->bounds.top), fabsf(piece->bounds.bottom)));
+    tolerance = max(4.0 * FLT_EPSILON * extent, 1e-3 * fabs(area) / longest);
+
+    /* Clip the edge to the points further inside than the tolerance. */
+    for (i = 0; i < 3; ++i)
+    {
+        const D2D1_POINT_2F *b = a[i], *c = a[(i + 1) % 3];
+        double nx = -((double)c->y - b->y) / length[i], ny = ((double)c->x - b->x) / length[i];
+
+        if (area < 0.0)
+        {
+            nx = -nx;
+            ny = -ny;
+        }
+        d0 = nx * ((double)edge->p0.x - b->x) + ny * ((double)edge->p0.y - b->y) - tolerance;
+        d1 = nx * ((double)edge->p1.x - b->x) + ny * ((double)edge->p1.y - b->y) - tolerance;
+        if (!(d0 > 0.0) && !(d1 > 0.0))
+            return FALSE;
+        if (!(d0 > 0.0))
+            lo = max(lo, d0 / (d0 - d1));
+        else if (!(d1 > 0.0))
+            hi = min(hi, d0 / (d0 - d1));
+    }
+    return lo < hi;
+}
+
+/* Split the piece, and the halves that come of it, until the edge does not
+ * enter their control triangles. */
+static BOOL d2d_bezier_pieces_split_at_edge(struct d2d_bezier_pieces *pieces, struct d2d_geometry *geometry,
+        size_t p, const struct d2d_straight_edge *edge, size_t budget)
+{
+    size_t q, stop = pieces->pieces[p].next;
+
+    for (q = p; q != stop; q = pieces->pieces[q].next)
+    {
+        while (d2d_bezier_piece_meets_edge(geometry, &pieces->pieces[q], edge))
+        {
+            if (pieces->pieces[q].depth >= D2D_BEZIER_MAX_SPLIT_DEPTH || pieces->count >= budget
+                    || !d2d_geometry_bezier_split_progresses(geometry, &pieces->pieces[q].idx))
+                break;
+            if (!d2d_bezier_pieces_split(pieces, geometry, q))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* The grid cells of a row the edge passes through, with one more on either
+ * side against rounding. */
+static void d2d_grid_get_edge_columns(const struct d2d_grid *grid, const struct d2d_straight_edge *edge,
+        size_t row, size_t *cx0, size_t *cx1)
+{
+    float top = grid->origin_y + (float)row * grid->cell_h, bottom = top + grid->cell_h;
+    float dy = edge->p1.y - edge->p0.y, t0 = 0.0f, t1 = 1.0f, x0, x1;
+
+    if (dy != 0.0f)
+    {
+        t0 = (top - edge->p0.y) / dy;
+        t1 = (bottom - edge->p0.y) / dy;
+        if (t0 > t1)
+        {
+            x0 = t0;
+            t0 = t1;
+            t1 = x0;
+        }
+        t0 = min(max(t0, 0.0f), 1.0f);
+        t1 = min(max(t1, 0.0f), 1.0f);
+    }
+    x0 = edge->p0.x + t0 * (edge->p1.x - edge->p0.x);
+    x1 = edge->p0.x + t1 * (edge->p1.x - edge->p0.x);
+    x0 = (min(x0, x1) - grid->origin_x) / grid->cell_w - 1.0f;
+    x1 = (max(edge->p0.x + t0 * (edge->p1.x - edge->p0.x), x1) - grid->origin_x) / grid->cell_w + 1.0f;
+    *cx0 = x0 > 0.0f ? min((size_t)min(x0, (float)grid->cols), grid->cols - 1) : 0;
+    *cx1 = x1 > 0.0f ? min((size_t)min(x1, (float)grid->cols), grid->cols - 1) : 0;
+}
+
+static BOOL d2d_bezier_pieces_split_at_edges(struct d2d_bezier_pieces *pieces, struct d2d_geometry *geometry,
+        size_t budget)
+{
+    size_t edge_count, e, p, i, cx, cx0, cx1, cy, cy0, cy1;
+    struct d2d_straight_edge *edges;
+    BOOL ret = FALSE;
+
+    if (!d2d_geometry_get_straight_edges(geometry, &edges, &edge_count))
+        return FALSE;
+
+    for (e = 0; e < edge_count; ++e)
+    {
+        const struct d2d_straight_edge *edge = &edges[e];
+        D2D_RECT_F bounds;
+
+        if (!isfinite(edge->p0.x) || !isfinite(edge->p0.y) || !isfinite(edge->p1.x) || !isfinite(edge->p1.y))
+            continue;
+
+        if (!pieces->use_grid)
+        {
+            /* The halves of a split follow their piece, and find the edge gone. */
+            for (p = 0; p != SIZE_MAX; p = pieces->pieces[p].next)
+            {
+                if (!pieces->pieces[p].unbounded
+                        && !d2d_bezier_pieces_split_at_edge(pieces, geometry, p, edge, budget))
+                    goto done;
+            }
+            continue;
+        }
+
+        d2d_segment_get_line_bounds(&bounds, &edge->p0, &edge->p1);
+        d2d_grid_get_cell_range(&pieces->grid, &bounds, &cx0, &cy0, &cx1, &cy1);
+        ++pieces->query;
+        for (cy = cy0; cy <= cy1; ++cy)
+        {
+            d2d_grid_get_edge_columns(&pieces->grid, edge, cy, &cx0, &cx1);
+            for (cx = cx0; cx <= cx1; ++cx)
+            {
+                /* A split enters its second half before the entries walked here. */
+                for (i = pieces->grid.cells[cy * pieces->grid.cols + cx]; i != SIZE_MAX;
+                        i = pieces->grid.entries[i].next)
+                {
+                    p = pieces->grid.entries[i].segment_idx;
+                    if (pieces->pieces[p].stamp == pieces->query)
+                        continue;
+                    pieces->pieces[p].stamp = pieces->query;
+                    if (!d2d_bezier_pieces_split_at_edge(pieces, geometry, p, edge, budget))
+                        goto done;
+                }
+            }
+        }
+    }
+    ret = TRUE;
+
+done:
+    free(edges);
+    return ret;
+}
+
 /* Split overlapping Bézier control triangles.
  *
  * Every piece is tested against the pieces before it, in order, and the
@@ -5831,6 +6063,10 @@ static HRESULT d2d_geometry_split_bezier_overlaps(struct d2d_geometry *geometry,
     if (!d2d_bezier_pieces_init(&pieces, geometry, initial))
         goto oom;
     budget = max(initial * D2D_BEZIER_MAX_SEGMENT_FACTOR, D2D_BEZIER_MIN_SEGMENT_BUDGET);
+
+    /* The pieces only get smaller below, so they stay clear of the edges. */
+    if (d2d_curve_edges_enabled() && !d2d_bezier_pieces_split_at_edges(&pieces, geometry, budget))
+        goto oom;
 
     for (p = pieces.pieces[0].next; p != SIZE_MAX; p = pieces.pieces[p].next)
     {
