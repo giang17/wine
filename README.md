@@ -44,8 +44,8 @@ DirectComposition in unmodified Wine, as of 30 December 2026:
   longer preferring a native DLL. Neither adds a function.
 - **Merge requests:** a search of the open ones at WineHQ for "DirectComposition" finds none.
 
-Here is a selection of the fixes in this fork, with examples from each area; the complete lists
-are linked below the table.
+The table below is a selection of the fixes in this fork, with examples from each area; the
+complete lists are linked below it.
 
 | | With this fork | Without its fixes |
 |---|---|---|
