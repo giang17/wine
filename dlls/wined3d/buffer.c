@@ -589,7 +589,8 @@ static HRESULT buffer_resource_sub_resource_map(struct wined3d_resource *resourc
     if (((flags & WINED3D_MAP_WRITE) && !(flags & (WINED3D_MAP_NOOVERWRITE | WINED3D_MAP_DISCARD)))
             || (!(flags & WINED3D_MAP_WRITE) && (buffer->locations & WINED3D_LOCATION_SYSMEM))
             || buffer->resource.pin_sysmem
-            || !(buffer->flags & WINED3D_BUFFER_USE_BO))
+            || !(buffer->flags & WINED3D_BUFFER_USE_BO)
+            || (count > 1 && !buffer->map_ptr))
     {
         if (!(buffer->locations & WINED3D_LOCATION_SYSMEM))
         {
@@ -607,33 +608,63 @@ static HRESULT buffer_resource_sub_resource_map(struct wined3d_resource *resourc
 
         if (flags & WINED3D_MAP_DISCARD)
         {
-            if (!wined3d_buffer_prepare_location(buffer, context, WINED3D_LOCATION_BUFFER))
-            {
-                context_release(context);
-                return E_OUTOFMEMORY;
-            }
-            wined3d_buffer_validate_location(buffer, WINED3D_LOCATION_BUFFER);
+            /* Without a BO the buffer goes to system memory below. */
+            if (wined3d_buffer_prepare_location(buffer, context, WINED3D_LOCATION_BUFFER))
+                wined3d_buffer_validate_location(buffer, WINED3D_LOCATION_BUFFER);
         }
         else
         {
             wined3d_buffer_load_location(buffer, context, WINED3D_LOCATION_BUFFER);
         }
 
-        if (flags & WINED3D_MAP_WRITE)
+        if ((flags & WINED3D_MAP_WRITE) && buffer->buffer_object)
         {
             wined3d_buffer_acquire_bo_for_write(buffer, context);
             wined3d_buffer_invalidate_location(buffer, ~WINED3D_LOCATION_BUFFER);
             buffer_invalidate_bo_range(buffer, dirty_offset, dirty_size);
         }
 
-        if ((flags & WINED3D_MAP_DISCARD) && resource->heap_memory)
+        if ((flags & WINED3D_MAP_DISCARD) && resource->heap_memory && buffer->buffer_object)
             wined3d_buffer_evict_sysmem(buffer);
 
         if (count == 1)
         {
             addr.buffer_object = buffer->buffer_object;
             addr.addr = 0;
-            buffer->map_ptr = wined3d_context_map_bo_address(context, &addr, resource->size, flags);
+            if (!(buffer->map_ptr = wined3d_context_map_bo_address(context, &addr, resource->size, flags)))
+            {
+                BOOL ret;
+
+                /* The address space of the process is used up. System memory
+                 * takes the size of the buffer, where mapping it can take a
+                 * whole chunk, and GL copies between the two without a
+                 * mapping. */
+                if (flags & WINED3D_MAP_DISCARD)
+                {
+                    if ((ret = wined3d_buffer_prepare_location(buffer, context, WINED3D_LOCATION_SYSMEM)))
+                        wined3d_buffer_validate_location(buffer, WINED3D_LOCATION_SYSMEM);
+                }
+                else
+                {
+                    ret = wined3d_buffer_load_location(buffer, context, WINED3D_LOCATION_SYSMEM);
+                }
+
+                if (!ret)
+                {
+                    WARN("Failed to map buffer %p.\n", buffer);
+                    buffer_clear_dirty_areas(buffer);
+                    --resource->map_count;
+                    context_release(context);
+                    return E_OUTOFMEMORY;
+                }
+
+                if (flags & WINED3D_MAP_WRITE)
+                    wined3d_buffer_invalidate_range(buffer, ~WINED3D_LOCATION_SYSMEM, dirty_offset, dirty_size);
+                context_release(context);
+                *map_ptr = (uint8_t *)resource->heap_memory + offset;
+                TRACE("Returning system memory at %p.\n", *map_ptr);
+                return WINED3D_OK;
+            }
 
             /* We are accessing buffer->resource.client from the CS thread,
              * but it's safe because the client thread will wait for the
@@ -670,7 +701,12 @@ static HRESULT buffer_resource_sub_resource_map(struct wined3d_resource *resourc
         context_release(context);
     }
 
-    base = buffer->map_ptr ? buffer->map_ptr : resource->heap_memory;
+    if (!(base = buffer->map_ptr ? buffer->map_ptr : resource->heap_memory))
+    {
+        WARN("No memory to map buffer %p.\n", buffer);
+        --resource->map_count;
+        return E_OUTOFMEMORY;
+    }
     *map_ptr = base + offset;
 
     TRACE("Returning memory at %p (base %p, offset %u).\n", *map_ptr, base, offset);

@@ -1862,7 +1862,13 @@ static void wined3d_texture_gl_upload_data(struct wined3d_context *context,
             return;
         }
 
-        src_mem = wined3d_context_gl_map_bo_address(context_gl, &bo, src_slice_pitch * update_d, WINED3D_MAP_READ);
+        if (!(src_mem = wined3d_context_gl_map_bo_address(context_gl,
+                &bo, src_slice_pitch * update_d, WINED3D_MAP_READ)))
+        {
+            WARN("Failed to map the source data.\n");
+            free(converted_mem);
+            return;
+        }
 
         GL_EXTCALL(glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
         checkGLcall("glBindBuffer");
@@ -2659,7 +2665,7 @@ static BOOL wined3d_texture_gl_prepare_location(struct wined3d_texture *texture,
 
         case WINED3D_LOCATION_BUFFER:
             wined3d_texture_gl_prepare_buffer_object(texture_gl, sub_resource_idx, context_gl);
-            return TRUE;
+            return !!texture->sub_resources[sub_resource_idx].bo;
 
         case WINED3D_LOCATION_TEXTURE_RGB:
             wined3d_texture_gl_prepare_texture(texture_gl, context_gl, false);

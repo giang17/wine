@@ -312,13 +312,18 @@ static struct wined3d_texture *surface_convert_format(struct wined3d_texture *sr
         dst = wined3d_context_map_bo_address(context, &dst_data,
                 dst_texture->sub_resources[0].size, WINED3D_MAP_WRITE);
 
-        conv->convert(src, dst, src_row_pitch, dst_row_pitch, desc.width, desc.height);
+        if (src && dst)
+            conv->convert(src, dst, src_row_pitch, dst_row_pitch, desc.width, desc.height);
+        else
+            WARN("Failed to map the textures.\n");
 
         range.offset = 0;
         range.size = dst_texture->sub_resources[0].size;
         wined3d_texture_invalidate_location(dst_texture, 0, ~map_binding);
-        wined3d_context_unmap_bo_address(context, &dst_data, 1, &range);
-        wined3d_context_unmap_bo_address(context, &src_data, 0, NULL);
+        if (dst)
+            wined3d_context_unmap_bo_address(context, &dst_data, 1, &range);
+        if (src)
+            wined3d_context_unmap_bo_address(context, &src_data, 0, NULL);
     }
     else
     {
@@ -717,6 +722,13 @@ static HRESULT surface_cpu_blt(struct wined3d_texture *dst_texture, unsigned int
 
     bpp = dst_format->byte_count;
     row_byte_count = dst_width * bpp;
+
+    if (!src_map.data || !dst_map.data)
+    {
+        WARN("Failed to map the textures.\n");
+        hr = E_OUTOFMEMORY;
+        goto release;
+    }
 
     sbase = (BYTE *)src_map.data
             + ((src_box->top / src_format->block_height) * src_map.row_pitch)
@@ -1134,12 +1146,12 @@ release:
     {
         free(dst_map.data);
     }
-    else
+    else if (dst_map.data)
     {
         wined3d_context_unmap_bo_address(context, &dst_data, 1, &dst_range);
     }
 
-    if (!same_sub_resource)
+    if (!same_sub_resource && src_map.data)
         wined3d_context_unmap_bo_address(context, &src_data, 0, NULL);
     if (SUCCEEDED(hr) && dst_texture->swapchain && dst_texture->swapchain->front_buffer == dst_texture)
     {
@@ -1188,8 +1200,13 @@ void cpu_blitter_clear_texture(struct wined3d_texture *texture, unsigned int sub
     wined3d_texture_invalidate_location(texture, sub_resource_idx, ~map_binding);
     wined3d_texture_get_pitch(texture, level, &map.row_pitch, &map.slice_pitch);
     wined3d_texture_get_bo_address(texture, sub_resource_idx, &data, map_binding);
-    map.data = wined3d_context_map_bo_address(context, &data,
-            texture->sub_resources[sub_resource_idx].size, WINED3D_MAP_WRITE);
+    if (!(map.data = wined3d_context_map_bo_address(context, &data,
+            texture->sub_resources[sub_resource_idx].size, WINED3D_MAP_WRITE)))
+    {
+        WARN("Failed to map texture %p.\n", texture);
+        context_release(context);
+        return;
+    }
     range.offset = 0;
     range.size = texture->sub_resources[sub_resource_idx].size;
 

@@ -316,6 +316,12 @@ BOOL wined3d_texture_load_location(struct wined3d_texture *texture,
             else
                 map.data = destination.addr;
 
+            if (!map.data)
+            {
+                WARN("Failed to map sub-resource %u of texture %p.\n", sub_resource_idx, texture);
+                return FALSE;
+            }
+
             wined3d_texture_get_level_box(texture, level_idx, &box);
             wined3d_resource_memory_colour_fill(&texture->resource, &map, &c, &box, true);
 
@@ -1202,8 +1208,11 @@ static HRESULT texture_resource_sub_resource_map(struct wined3d_resource *resour
     {
         TRACE("WINED3D_MAP_DISCARD flag passed, marking %s as up to date.\n",
                 wined3d_debug_location(resource->map_binding));
-        if ((ret = wined3d_texture_prepare_location(texture, sub_resource_idx, context, resource->map_binding)))
+        /* Without a BO the texture goes to system memory below. */
+        if (wined3d_texture_prepare_location(texture, sub_resource_idx, context, resource->map_binding))
             wined3d_texture_validate_location(texture, sub_resource_idx, resource->map_binding);
+        else if (resource->map_binding != WINED3D_LOCATION_BUFFER)
+            ret = FALSE;
     }
     else
     {
@@ -1253,7 +1262,29 @@ static HRESULT texture_resource_sub_resource_map(struct wined3d_resource *resour
     }
 
     wined3d_texture_get_bo_address(texture, sub_resource_idx, &data, resource->map_binding);
-    base_memory = wined3d_context_map_bo_address(context, &data, sub_resource->size, flags);
+    if (!(base_memory = wined3d_context_map_bo_address(context, &data, sub_resource->size, flags)))
+    {
+        /* The address space of the process is used up. System memory takes the
+         * size of the texture, where mapping its BO can take a whole chunk.
+         * Keep to it from now on: some drivers cannot map a chunk that was
+         * created in this state later either. */
+        if (!(flags & WINED3D_MAP_DISCARD) || resource->map_binding != WINED3D_LOCATION_BUFFER
+                || texture->level_count * texture->layer_count != 1 || texture->swapchain
+                || !wined3d_texture_prepare_location(texture, sub_resource_idx, context, WINED3D_LOCATION_SYSMEM))
+        {
+            WARN("Failed to map texture %p, sub-resource %u.\n", texture, sub_resource_idx);
+            context_release(context);
+            return E_OUTOFMEMORY;
+        }
+
+        wined3d_texture_validate_location(texture, sub_resource_idx, WINED3D_LOCATION_SYSMEM);
+        wined3d_texture_invalidate_location(texture, sub_resource_idx, ~WINED3D_LOCATION_SYSMEM);
+        wined3d_texture_unload_location(texture, context, WINED3D_LOCATION_BUFFER);
+        resource->map_binding = WINED3D_LOCATION_SYSMEM;
+        texture->update_map_binding = 0;
+        wined3d_texture_get_bo_address(texture, sub_resource_idx, &data, resource->map_binding);
+        base_memory = data.addr;
+    }
     sub_resource->map_flags = flags;
     TRACE("Base memory pointer %p.\n", base_memory);
 
