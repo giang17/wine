@@ -1386,3 +1386,15 @@ each. *Above* and *below* refer to this file.
   have some errors. The 2192 pictures of the antialiasing corpus are byte-identical, and
   unmodified Wine 11.0 does not have the two errors of `Close()`. No application is known that
   showed them. New test `test_fill_collinear_vertices()`, which passes on Windows 10 (issue 842)
+- **d2d1**: a curve that bulges into a shape is no longer filled up to its chord when its control
+  point lies beyond a straight edge on the other side, as in a narrow bar with one side curved
+  inwards. A curve is filled by the triangle of its ends and its control point, and nothing else of
+  the outline may pass through that triangle; curves were split where two such triangles overlap,
+  but not where a straight edge runs through one. They are now. In 100 random paths of up to four
+  figures with curved corners 25127 pixels were more than 64 of 255 off the computed coverage, and
+  2245 are, single pixels at the edges; Windows 10 has 5. `ID2D1GeometrySink::Close()` takes as long
+  as before for rounded rectangles and up to 16 % longer for a tangle of curves and lines. Of the
+  2192 pictures of the antialiasing corpus 8 change, by 4 or 5 pixels in three paths, which are
+  slightly further off than before. Unmodified Wine 11.0 has the error too. No application is
+  known that shows it. `WINE_D2D_CURVE_EDGES=0` switches it off. New test
+  `test_fill_curve_beside_edge()`, which passes on Windows 10 (issue 843)
