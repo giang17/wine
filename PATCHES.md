@@ -219,6 +219,11 @@ This branch therefore hides `wine_get_version` from `GetProcAddress`. Doing so r
 the complete UI of a WebView2-based JUCE plugin whose artwork, icons and content had been
 missing, and removed flicker that had been chased for weeks in the wrong place.
 
+A blank white Evoke window under yabridge has another cause: yabridge started an unpatched Wine
+instead of this build, see
+[Windows plugins in Linux DAWs](README.md#windows-plugins-in-linux-daws-yabridge). Without the
+`HideWineVersion` entry the window is dark, with parts missing.
+
 The switch is a per-process registry value. `wine.inf` (section `[JuceHosts]`) sets it for
 the plug-in hosts listed below (not every version and edition was tested; Studio One and
 Bitwig were added by name only), so a prefix created or updated with this branch has it

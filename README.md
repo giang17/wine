@@ -339,6 +339,17 @@ for yabridgectl:
 export WINELOADER=/opt/wine-d2d1-dcomp-<version>/bin/wine
 ```
 
+An `export` in `.bashrc` only reaches programs started from a terminal. For a DAW started from
+the desktop menu, set the variable in its menu entry, for Bitwig Studio:
+
+```ini
+Exec=env WINELOADER=/opt/wine-d2d1-dcomp-<version>/bin/wine bitwig-studio
+```
+
+Without the variable yabridge uses the `wine` in `PATH` and shows no message. To see which Wine
+runs, start the DAW with `YABRIDGE_DEBUG_FILE=/tmp/yabridge.log` and look for `wine version` in
+that file.
+
 [giang17/yabridge](https://github.com/giang17/yabridge) is a fork of it with fixes for Bitwig
 Studio and REAPER, and has [releases](https://github.com/giang17/yabridge/releases) with an
 installer. Only 64-bit plugins work with the release builds of this repository: they have no
