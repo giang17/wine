@@ -1396,3 +1396,15 @@ each. *Above* and *below* refer to this file.
   slightly further off than before. Unmodified Wine 11.0 has the error too. No application is
   known that shows it. `WINE_D2D_CURVE_EDGES=0` switches it off. New test
   `test_fill_curve_beside_edge()`, which passes on Windows 10 (issue 843)
+- **d2d1: the ConvolveMatrix effect adds up its kernel for runs of pixels** (from GoranKovac,
+  giang17/wine pull request 60): JUCE 8 and 9 blur the shadow of a component with 2 x radius
+  ConvolveMatrix effects, again for every frame that shows it, and the effect walked the kernel
+  for each pixel. In SWAM Percussion Designer this took most of a core while the settings menu
+  was open, according to the pull request. The kernel is now added up for a run of up to 256
+  pixels at a time, with SSE2 in the 64-bit build, and the passes swap their two buffers instead
+  of copying them. The shadow of a 440x800 panel on an i7-5600U with Intel HD 5500, 64-bit: 70.2,
+  130.1, 254.9 and 498.4 ms per frame before at a radius of 5, 10, 20 and 40, 15.6, 25.3, 42.9 and
+  77.5 ms now; 32-bit: 117.1 to 887.4 ms before, 52.7 to 373.0 ms now. 20000 random pictures and
+  kernels give the same result with and without SSE2; with x87 arithmetic, which the 32-bit build
+  uses, 579 of them differ by 1 of 255, since the old code rounded in x87 precision. The `d2d1`
+  test fails in the same lines as before in both architectures
