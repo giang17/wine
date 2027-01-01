@@ -17,6 +17,9 @@
  */
 
 #include "d2d1_private.h"
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include <d3dcompiler.h>
 #include <float.h>
 
@@ -12098,11 +12101,63 @@ static BYTE d2d_effect_clamp_byte(float value)
     return value + 0.5f;
 }
 
+/* Add "count" source bytes, multiplied by "weight", to the sums. */
+static void d2d_convolve_matrix_add(float *sums, const BYTE *src, unsigned int count, float weight)
+{
+    unsigned int i = 0;
+
+#ifdef __SSE2__
+    const __m128i zero = _mm_setzero_si128();
+    const __m128 w = _mm_set1_ps(weight);
+
+    for (; i + 8 <= count; i += 8)
+    {
+        __m128i v = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)&src[i]), zero);
+        __m128 lo = _mm_cvtepi32_ps(_mm_unpacklo_epi16(v, zero));
+        __m128 hi = _mm_cvtepi32_ps(_mm_unpackhi_epi16(v, zero));
+
+        _mm_storeu_ps(&sums[i], _mm_add_ps(_mm_loadu_ps(&sums[i]), _mm_mul_ps(lo, w)));
+        _mm_storeu_ps(&sums[i + 4], _mm_add_ps(_mm_loadu_ps(&sums[i + 4]), _mm_mul_ps(hi, w)));
+    }
+#endif
+    for (; i < count; ++i)
+        sums[i] += src[i] * weight;
+}
+
+/* Divide the sums, add the bias and store them as d2d_effect_clamp_byte() does. */
+static void d2d_convolve_matrix_store(BYTE *dst, const float *sums, unsigned int count, float divisor, float bias)
+{
+    unsigned int i = 0;
+
+#ifdef __SSE2__
+    const __m128 d = _mm_set1_ps(divisor), b = _mm_set1_ps(bias), half = _mm_set1_ps(0.5f);
+    const __m128 min = _mm_setzero_ps(), max = _mm_set1_ps(255.0f);
+
+    for (; i + 8 <= count; i += 8)
+    {
+        __m128 lo = _mm_add_ps(_mm_div_ps(_mm_loadu_ps(&sums[i]), d), b);
+        __m128 hi = _mm_add_ps(_mm_div_ps(_mm_loadu_ps(&sums[i + 4]), d), b);
+        __m128i v;
+
+        lo = _mm_add_ps(_mm_min_ps(_mm_max_ps(lo, min), max), half);
+        hi = _mm_add_ps(_mm_min_ps(_mm_max_ps(hi, min), max), half);
+        v = _mm_packs_epi32(_mm_cvttps_epi32(lo), _mm_cvttps_epi32(hi));
+        _mm_storel_epi64((__m128i *)&dst[i], _mm_packus_epi16(v, v));
+    }
+#endif
+    for (; i < count; ++i)
+        dst[i] = d2d_effect_clamp_byte(sums[i] / divisor + bias);
+}
+
+/* JUCE blurs the shadow of a component with 2 x radius passes, again for every
+ * frame that shows it, so this adds up the kernel for a run of pixels at a time
+ * instead of walking it for each pixel. The order of the additions is the same. */
 static void d2d_convolve_matrix_apply_pass(const BYTE *src, BYTE *dst, UINT32 width, UINT32 height,
         const struct d2d_convolve_matrix_pass *pass)
 {
-    unsigned int x, y, kx, ky;
+    unsigned int x, y, kx, ky, count;
     float divisor = pass->divisor;
+    float sums[256];
 
     if (divisor == 0.0f)
     {
@@ -12114,9 +12169,10 @@ static void d2d_convolve_matrix_apply_pass(const BYTE *src, BYTE *dst, UINT32 wi
 
     for (y = 0; y < height; ++y)
     {
-        for (x = 0; x < width; ++x)
+        for (x = 0; x < width; x += count)
         {
-            float sum = 0.0f;
+            count = min(width - x, ARRAY_SIZE(sums));
+            memset(sums, 0, count * sizeof(*sums));
 
             for (ky = 0; ky < pass->kernel_size_y; ++ky)
             {
@@ -12131,16 +12187,17 @@ static void d2d_convolve_matrix_apply_pass(const BYTE *src, BYTE *dst, UINT32 wi
 
                 for (kx = 0; kx < pass->kernel_size_x; ++kx)
                 {
-                    int sx = (int)x + (int)kx - (int)(pass->kernel_size_x / 2);
+                    int offset = (int)kx - (int)(pass->kernel_size_x / 2);
+                    int begin = max((int)x, -offset);
+                    int end = min((int)(x + count), (int)width - offset);
 
-                    if (sx < 0 || sx >= (int)width)
-                        continue;
-
-                    sum += src[sy * width + sx] * pass->kernel[ky * pass->kernel_size_x + kx];
+                    if (begin < end)
+                        d2d_convolve_matrix_add(&sums[begin - (int)x], &src[sy * width + begin + offset],
+                                end - begin, pass->kernel[ky * pass->kernel_size_x + kx]);
                 }
             }
 
-            dst[y * width + x] = d2d_effect_clamp_byte(sum / divisor + pass->bias * 255.0f);
+            d2d_convolve_matrix_store(&dst[y * width + x], sums, count, divisor, pass->bias * 255.0f);
         }
     }
 }
@@ -12275,7 +12332,7 @@ static HRESULT d2d_device_context_draw_convolve_matrix(struct d2d_device_context
     D2D1_SIZE_U size;
     D2D1_PIXEL_FORMAT format;
     ID2D1Bitmap *bitmap;
-    BYTE *buffers[2];
+    BYTE *buffers[2], *tmp;
     float dpi_x, dpi_y;
     unsigned int pass_count, i;
     UINT32 y;
@@ -12340,7 +12397,9 @@ static HRESULT d2d_device_context_draw_convolve_matrix(struct d2d_device_context
     for (;;)
     {
         d2d_convolve_matrix_apply_pass(buffers[0], buffers[1], size.width, size.height, &passes[i]);
-        memcpy(buffers[0], buffers[1], size.width * size.height);
+        tmp = buffers[0];
+        buffers[0] = buffers[1];
+        buffers[1] = tmp;
         if (!i)
             break;
         --i;
