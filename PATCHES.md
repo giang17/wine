@@ -150,7 +150,7 @@ swapchains*. The code has moved past its own description — since the fix for D
 composition case. What is missing on that route is the other half: something has to
 composite the result, and upstream Wine's `dcomp` does not. This branch's `dcomp` does: a
 swapchain that publishes no composition window of this `dxgi` is read back through public
-D3D11 (buffer 0 into a staging texture, fetched per readback and never held) and composited
+D3D11 (one of its buffers into a staging texture, fetched per readback and never held) and composited
 like a composition texture, with `WM_PAINT` passed on to the application, which draws into
 its swapchain from there. Measured with the option set: a reproducer shows the swapchain
 colour over the whole client area where it showed the window's own before, and a JUCE 8
@@ -164,10 +164,19 @@ rects after a single full `Present` composed over black — a deferred-clear reg
 shared images, `8438318`. And the back buffers stayed incomplete across `Present1` with
 dirty rects, which is how JUCE 8 paints, so a readback alternated between two partial
 frames (KORG Trinity flickered at 60 Hz) — `ba62c42` writes the composed frame back into
-the last back buffer, as native D3D does, measured against Windows 10. With a DXVK build
-from master at or past `ba62c42`, Trinity through this branch's readback is stable; with
-3.1.1 the per-application switch above remains the answer for JUCE plug-ins. The readback
-path costs nothing while no foreign swapchain is set as content.
+a back buffer. With a DXVK build from master at or past `ba62c42`, Trinity through this
+branch's readback is stable; with 3.1.1 the per-application switch above remains the answer
+for JUCE plug-ins. The readback path costs nothing while no foreign swapchain is set as
+content.
+
+One difference to Windows is left in DXVK 3.2.1: Windows has the frame in the last buffer
+after every present, DXVK only after a whole one; after a `Present1()` with dirty rects it is
+one buffer earlier. With such a DXVK `dcomp` reads buffer 0, which is right after partial
+presents with two buffers and one frame behind after whole ones: in SWAM Percussion Designer
+a menu appears only when the pointer moves. A one-line change for DXVK is proposed in DXVK
+issue 6133. `dcomp` measures which of the two it has in front of it and reads the last buffer
+of a DXVK with that change; the numbers are in the entry on issue 845 in
+[02-composition-present.md](documentation/patches/02-composition-present.md).
 
 **GL present for top-level windows** (default ON): D3D11 swapchains on top-level windows
 present through the driver's SwapBuffers (EGL by default in Wine 11) directly from the GPU
