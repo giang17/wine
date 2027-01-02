@@ -757,3 +757,17 @@ each. *Above* and *below* refer to this file.
   Checked with a program that uses up the address space, on llvmpipe and on NVIDIA, including that
   the written data arrives; the Vulkan renderer was not tested. The failures of the d3d8, d3d9,
   d3d10core, d3d11 and ddraw7 tests are the same as before (issue 838)
+- **dcomp**: the swapchain of another dxgi, DXVK in practice, is read from the buffer that holds
+  its frame. It was always buffer 0. A present of a sequential swapchain rotates the buffers, and
+  on Windows the frame is in the last one afterwards. DXVK 3.2.1 does that for a whole present,
+  but leaves the frame one buffer earlier after a `Present1()` with dirty rectangles; a change for
+  that is proposed in DXVK issue 6133. dcomp now finds out once per process what the DXVK at hand
+  does, with a 16x16 swapchain on a device of its own, and reads the last buffer or buffer 0. Eight
+  whole and partial presents of a test program on NVIDIA, 64-bit and 32-bit, right in the window
+  with 2 and with 3 buffers: with DXVK 3.2.1 5 and 0, before and now, and with that change added to
+  it 0 and 0 before, 8 and 8 now. So the window of SWAM Percussion Designer and PolySWAM, which
+  showed the frame before the current one after a whole present, is only right with a DXVK that has
+  the change. Korg Trinity, Evoke, Cymatics Hotline and EPROM in REAPER show no faults with it, and
+  Trinity none with DXVK 3.2.1. The first `SetContent()` with such a swapchain takes 180 to 290 ms
+  on NVIDIA. Swapchains of the builtin dxgi are not measured and not affected. Reported and
+  analysed by GoranKovac (giang17/wine issue 61, issue 845)
