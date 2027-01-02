@@ -83,7 +83,9 @@ each. *Above* and *below* refer to this file.
   the old size, their rows read back empty, and every call returned success. In a test database
   a table of 9000 rows came back as 6000 bad ones after another table had grown. The missing
   tables are now read before anything is written. dguedry/vstenv describes the defect for the
-  setups of Native Instruments (Kontakt 8 8.15.2, Absynth 5); they were not run here (issue 750)
+  setups of Native Instruments (Kontakt 8 8.15.2, Absynth 5); they were not run here (issue 750).
+  The setup of Kontakt 8 8.15.2 completes on build 1746, as manub5 reports in
+  [giang17/wine issue 62](https://github.com/giang17/wine/issues/62); Absynth 5 was not run
 - **msi**: a `DELETE` query deletes the rows it selected. Every deleted row moves the ones after
   it up, and the rows were deleted from the first to the last: without a `WHERE` clause half of
   the table stayed, with one that selects several rows others were deleted in their place (of 1
