@@ -1646,8 +1646,9 @@ struct dcomp_texture
     IDCompositionTexture IDCompositionTexture_iface;
     LONG refcount;
     ID3D11Texture2D *texture;         /* wrapped app texture */
-    IDXGISwapChain1 *swapchain;       /* foreign composition swapchain: buffer 0 stands in for
-                                       * the texture, fetched per readback and never held */
+    IDXGISwapChain1 *swapchain;       /* foreign composition swapchain: one of its buffers stands in
+                                       * for the texture, fetched per readback and never held */
+    BOOL frame_in_last_buffer;        /* which one: the last, or buffer 0 */
     D3D11_TEXTURE2D_DESC desc;        /* cached at creation */
     D2D_RECT_U source_rect;
     BOOL has_source_rect;
@@ -1934,18 +1935,26 @@ done:
 
 /* A composition swapchain this dxgi did not create -- DXVK's, in practice -- has no
  * composition window to hand over, so its content is read back like a texture's.
- * Buffer 0 holds the frame of the last Present, in DXVK as in wined3d.  The
- * reference lasts for one readback only: a back buffer held across frames makes
- * the application's ResizeBuffers() fail. */
+ * dcomp_foreign_frame_in_last_buffer() tells which buffer holds the frame of the
+ * last Present.  The reference lasts for one readback only: a back buffer held
+ * across frames makes the application's ResizeBuffers() fail. */
 static BOOL dcomp_texture_acquire_swapchain_buffer(struct dcomp_texture *texture)
 {
+    DXGI_SWAP_CHAIN_DESC1 chain_desc;
     D3D11_TEXTURE2D_DESC desc;
+    UINT buffer = 0;
     HRESULT hr;
 
-    if (FAILED(hr = IDXGISwapChain1_GetBuffer(texture->swapchain, 0, &IID_ID3D11Texture2D,
+    /* ResizeBuffers() can change the number of buffers. */
+    if (texture->frame_in_last_buffer
+            && SUCCEEDED(IDXGISwapChain1_GetDesc1(texture->swapchain, &chain_desc))
+            && chain_desc.BufferCount)
+        buffer = chain_desc.BufferCount - 1;
+
+    if (FAILED(hr = IDXGISwapChain1_GetBuffer(texture->swapchain, buffer, &IID_ID3D11Texture2D,
             (void **)&texture->texture)))
     {
-        WARN("Failed to get buffer 0 of swapchain %p, hr %#lx.\n", texture->swapchain, hr);
+        WARN("Failed to get buffer %u of swapchain %p, hr %#lx.\n", buffer, texture->swapchain, hr);
         texture->texture = NULL;
         return FALSE;
     }
@@ -3027,6 +3036,181 @@ static IDXGISwapChain1 *dcomp_content_as_foreign_swapchain(IUnknown *content)
     return swapchain;
 }
 
+static BOOL dcomp_probe_read_last_buffer(ID3D11Device *device, ID3D11DeviceContext *context,
+        IDXGISwapChain1 *swapchain, DWORD *first, DWORD *last)
+{
+    D3D11_MAPPED_SUBRESOURCE map;
+    ID3D11Texture2D *buffer, *staging;
+    D3D11_TEXTURE2D_DESC desc;
+    BOOL ret = FALSE;
+
+    if (FAILED(IDXGISwapChain1_GetBuffer(swapchain, 1, &IID_ID3D11Texture2D, (void **)&buffer)))
+        return FALSE;
+    ID3D11Texture2D_GetDesc(buffer, &desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &staging)))
+    {
+        ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)staging, (ID3D11Resource *)buffer);
+        if (SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)staging, 0,
+                D3D11_MAP_READ, 0, &map)))
+        {
+            *first = *(const DWORD *)map.pData;
+            *last = ((const DWORD *)((const BYTE *)map.pData + (desc.Height - 1) * map.RowPitch))[desc.Width - 1];
+            ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
+            ret = TRUE;
+        }
+        ID3D11Texture2D_Release(staging);
+    }
+    ID3D11Texture2D_Release(buffer);
+    return ret;
+}
+
+static BOOL dcomp_probe_draw(ID3D11DeviceContext *context, IDXGISwapChain1 *swapchain,
+        DWORD colour, UINT size, BOOL partial)
+{
+    D3D11_BOX box = {0, 0, 0, size, size, 1};
+    DXGI_PRESENT_PARAMETERS params = {0};
+    RECT rect = {0, 0, size, size};
+    ID3D11Texture2D *buffer;
+    DWORD pixels[16 * 16];
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(pixels); ++i)
+        pixels[i] = colour;
+    if (partial)
+    {
+        params.DirtyRectsCount = 1;
+        params.pDirtyRects = &rect;
+    }
+    if (FAILED(IDXGISwapChain1_GetBuffer(swapchain, 0, &IID_ID3D11Texture2D, (void **)&buffer)))
+        return FALSE;
+    ID3D11DeviceContext_UpdateSubresource(context, (ID3D11Resource *)buffer, 0, &box,
+            pixels, 16 * sizeof(*pixels), 0);
+    ID3D11Texture2D_Release(buffer);
+    return SUCCEEDED(IDXGISwapChain1_Present1(swapchain, 0, 0, &params));
+}
+
+/* Present a whole frame and one with a dirty rectangle, and see whether the
+ * last buffer holds the complete result.  This runs on a device of its own: the
+ * immediate context of the application may be in use by another thread. */
+static BOOL dcomp_probe_frame_in_last_buffer(HMODULE d3d11, IDXGIAdapter *adapter)
+{
+    static const DWORD whole = 0xff204060, part = 0xff80a0c0;
+    DXGI_SWAP_CHAIN_DESC1 desc = {0};
+    PFN_D3D11_CREATE_DEVICE create_device;
+    IDXGISwapChain1 *swapchain = NULL;
+    ID3D11DeviceContext *context;
+    DWORD first = 0, last = 0;
+    IDXGIFactory2 *factory;
+    ID3D11Device *device;
+    BOOL ret = FALSE;
+    HRESULT hr;
+
+    if (!(create_device = (void *)GetProcAddress(d3d11, "D3D11CreateDevice")))
+        return FALSE;
+    if (FAILED(hr = create_device(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            NULL, 0, D3D11_SDK_VERSION, &device, NULL, &context)))
+    {
+        WARN("Failed to create a device, hr %#lx.\n", hr);
+        return FALSE;
+    }
+
+    desc.Width = 16;
+    desc.Height = 16;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    if (SUCCEEDED(hr = IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory2, (void **)&factory)))
+    {
+        hr = IDXGIFactory2_CreateSwapChainForComposition(factory, (IUnknown *)device, &desc, NULL, &swapchain);
+        IDXGIFactory2_Release(factory);
+    }
+    if (FAILED(hr))
+        WARN("Failed to create a swapchain, hr %#lx.\n", hr);
+    else
+    {
+        ret = dcomp_probe_draw(context, swapchain, whole, 16, FALSE)
+                && dcomp_probe_draw(context, swapchain, part, 8, TRUE)
+                && dcomp_probe_read_last_buffer(device, context, swapchain, &first, &last)
+                && first == part && last == whole;
+        IDXGISwapChain1_Release(swapchain);
+    }
+    ID3D11DeviceContext_Release(context);
+    ID3D11Device_Release(device);
+
+    TRACE("last buffer %#lx/%#lx, ret %d.\n", first, last, ret);
+    return ret;
+}
+
+/* Which buffer of a foreign swapchain holds the frame of the last Present?
+ *
+ * A present of a sequential swapchain rotates the buffers, and on Windows the
+ * frame is in the last one afterwards.  DXVK does the same for a whole frame,
+ * but up to 3.2.1 a Present1() with dirty rectangles leaves the complete frame
+ * one buffer earlier, and the last buffer only holds what the application drew
+ * itself.
+ * With two buffers that is buffer 0, and JUCE presents most of its frames that
+ * way, so for such a version buffer 0 remains the better choice.  The version
+ * cannot be asked for; the answer is measured once per module.
+ * DXVK creates a single buffer for a discard swapchain, and wined3d does not
+ * rotate the buffers of a flip model swapchain: buffer 0 is right for both. */
+static BOOL dcomp_foreign_frame_in_last_buffer(IDXGISwapChain1 *swapchain, const DXGI_SWAP_CHAIN_DESC1 *desc)
+{
+    static HMODULE probed_module;
+    static BOOL probed_last;
+    IWineDXGIDevice *wine_device;
+    IDXGIDevice *dxgi_device;
+    IDXGIAdapter *adapter;
+    BOOL cached, ret = FALSE;
+    ID3D11Device *device;
+    HMODULE module;
+
+    if (desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL && desc->SwapEffect != DXGI_SWAP_EFFECT_SEQUENTIAL)
+        return FALSE;
+
+    if (FAILED(IDXGISwapChain1_GetDevice(swapchain, &IID_ID3D11Device, (void **)&device)))
+        return FALSE;
+    if (SUCCEEDED(ID3D11Device_QueryInterface(device, &IID_IWineDXGIDevice, (void **)&wine_device)))
+    {
+        IWineDXGIDevice_Release(wine_device);
+        ID3D11Device_Release(device);
+        return FALSE;
+    }
+
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            (const WCHAR *)device->lpVtbl, &module))
+    {
+        EnterCriticalSection(&dcomp_content_cs);
+        if ((cached = probed_module == module))
+            ret = probed_last;
+        LeaveCriticalSection(&dcomp_content_cs);
+
+        if (!cached && SUCCEEDED(ID3D11Device_QueryInterface(device, &IID_IDXGIDevice, (void **)&dxgi_device)))
+        {
+            if (SUCCEEDED(IDXGIDevice_GetAdapter(dxgi_device, &adapter)))
+            {
+                ret = dcomp_probe_frame_in_last_buffer(module, adapter);
+                IDXGIAdapter_Release(adapter);
+
+                EnterCriticalSection(&dcomp_content_cs);
+                probed_module = module;
+                probed_last = ret;
+                LeaveCriticalSection(&dcomp_content_cs);
+            }
+            IDXGIDevice_Release(dxgi_device);
+        }
+    }
+    ID3D11Device_Release(device);
+    return ret;
+}
+
 /* Show a foreign swapchain through an internal child at the bottom of the
  * visual's children, where the content of a visual belongs.  The child is an
  * ordinary texture visual in every respect but its source, so the composite
@@ -3060,6 +3244,7 @@ static BOOL dcomp_visual_attach_foreign_swapchain(struct dcomp_visual *visual, I
         texture->desc.Format = desc.Format;
         if (desc.AlphaMode == DXGI_ALPHA_MODE_IGNORE)
             texture->alpha_mode = DXGI_ALPHA_MODE_IGNORE;
+        texture->frame_in_last_buffer = dcomp_foreign_frame_in_last_buffer(swapchain, &desc);
     }
 
     proxy->IDCompositionVisual_iface.lpVtbl = (const IDCompositionVisualVtbl *)&dcomp_visual_vtbl;
